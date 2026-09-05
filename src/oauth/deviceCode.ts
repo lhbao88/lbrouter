@@ -27,6 +27,49 @@ export interface DeviceCodeResponse {
 }
 
 /**
+ * POST a form to an OAuth endpoint and read the JSON back.
+ *
+ * Wrapped because every call site needs the same three guards: a ceiling on how
+ * long a dead endpoint can hang the login, a readable message when the network
+ * is the problem, and a readable message when a proxy or captive portal answers
+ * with HTML instead of JSON.
+ */
+async function postForm(
+  url: string,
+  params: URLSearchParams,
+  what: string
+): Promise<{ response: Response; data: OAuthPayload }> {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        // GitHub replies form-encoded unless JSON is requested explicitly.
+        Accept: "application/json",
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (error: any) {
+    const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;
+    throw new Error(`${what} could not reach ${url}: ${detail}`);
+  }
+
+  const text = await response.text();
+  let data: OAuthPayload;
+  try {
+    data = JSON.parse(text) as OAuthPayload;
+  } catch {
+    throw new Error(
+      `${what} returned a non-JSON response (${response.status}): ${text.slice(0, 200)}`
+    );
+  }
+
+  return { response, data };
+}
+
+/**
  * Request device code
  */
 export async function requestDeviceCode(
@@ -39,22 +82,15 @@ export async function requestDeviceCode(
     scope: scopes.join(" "),
   });
 
-  const response = await fetch(deviceCodeUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      // GitHub replies form-encoded unless JSON is requested explicitly.
-      Accept: "application/json",
-    },
-    body: params.toString(),
-  });
+  const { response, data } = await postForm(deviceCodeUrl, params, "Device code request");
 
   if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Device code request failed: ${response.status} ${text}`);
+    throw new Error(
+      `Device code request failed: ${response.status} ${
+        data.error_description || data.error || ""
+      }`.trim()
+    );
   }
-
-  const data = (await response.json()) as OAuthPayload;
 
   if (!data.device_code || !data.user_code || !data.verification_uri) {
     throw new Error(
@@ -97,30 +133,25 @@ export async function pollDeviceToken(
     device_code: deviceCode,
   });
 
-  const response = await fetch(tokenUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-    },
-    body: params.toString(),
-  });
-
-  const data = (await response.json()) as OAuthPayload;
+  const { response, data } = await postForm(tokenUrl, params, "Device token poll");
 
   // GitHub answers 200 with an `error` body while the user has not approved yet,
   // so the error keys must be checked before treating a 2xx as success.
   if (response.ok && data.access_token) {
-    const result: any = {
-      status: "success",
-      accessToken: data.access_token,
-      refreshToken: data.refresh_token,
-      idToken: data.id_token,
-    };
+    const result: {
+      status: "success";
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: string;
+      idToken?: string;
+    } = { status: "success", accessToken: data.access_token };
 
+    // Only what the response carried: the caller merges this onto stored
+    // credentials, where an explicit undefined would erase them.
+    if (data.refresh_token) result.refreshToken = data.refresh_token;
+    if (data.id_token) result.idToken = data.id_token;
     if (data.expires_in) {
-      const expiresAt = new Date(Date.now() + data.expires_in * 1000);
-      result.expiresAt = expiresAt.toISOString();
+      result.expiresAt = new Date(Date.now() + data.expires_in * 1000).toISOString();
     }
 
     return result;
@@ -131,13 +162,18 @@ export async function pollDeviceToken(
     return { status: "pending" };
   }
 
-  // Slow down
+  // Slow down: the server may name the new interval, otherwise RFC 8628 §3.5
+  // says to add 5 seconds to the current one.
   if (data.error === "slow_down") {
-    return { status: "slow_down", retryAfter: 10 };
+    return { status: "slow_down", retryAfter: data.interval || 10 };
   }
 
   if (data.error === "access_denied") {
     return { status: "error", error: "Login was denied in the browser" };
+  }
+
+  if (data.error === "expired_token") {
+    return { status: "error", error: "The device code expired — start the login again" };
   }
 
   // Error

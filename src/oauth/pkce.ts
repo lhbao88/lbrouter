@@ -76,41 +76,61 @@ export async function exchangeCode(
     code_verifier: codeVerifier,
   });
 
-  const response = await fetch(tokenUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
-    },
-    body: params.toString(),
-  });
+  let response: Response;
+  try {
+    const res = await fetch(tokenUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: params.toString(),
+      // A token endpoint that never answers would otherwise hold the browser's
+      // callback request open forever, with the login stuck on "pending".
+      signal: AbortSignal.timeout(30_000),
+    });
+    response = res;
+  } catch (error: any) {
+    const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;
+    throw new Error(`Token exchange could not reach ${tokenUrl}: ${detail}`);
+  }
 
   if (!response.ok) {
     const text = await response.text();
-    throw new Error(`Token exchange failed: ${response.status} ${text}`);
+    throw new Error(`Token exchange failed: ${response.status} ${text.slice(0, 300)}`);
   }
 
-  const data = (await response.json()) as {
+  let data: {
     access_token?: string;
     refresh_token?: string;
     id_token?: string;
     expires_in?: number;
   };
+  try {
+    data = (await response.json()) as typeof data;
+  } catch {
+    // A captive portal or a misconfigured proxy answers 200 with HTML; the raw
+    // parse error ("Unexpected token <") says nothing useful to the user.
+    throw new Error(`Token exchange returned a non-JSON response from ${tokenUrl}`);
+  }
 
   if (!data.access_token) {
     throw new Error("Token exchange succeeded but returned no access_token");
   }
 
-  const result: any = {
-    accessToken: data.access_token,
-    refreshToken: data.refresh_token,
-    idToken: data.id_token,
-  };
+  const result: {
+    accessToken: string;
+    refreshToken?: string;
+    expiresAt?: string;
+    idToken?: string;
+  } = { accessToken: data.access_token };
 
-  // Calculate expiry
+  // Absent fields are left out rather than written as undefined: the caller
+  // merges this onto stored credentials, and an explicit undefined erases them.
+  if (data.refresh_token) result.refreshToken = data.refresh_token;
+  if (data.id_token) result.idToken = data.id_token;
   if (data.expires_in) {
-    const expiresAt = new Date(Date.now() + data.expires_in * 1000);
-    result.expiresAt = expiresAt.toISOString();
+    result.expiresAt = new Date(Date.now() + data.expires_in * 1000).toISOString();
   }
 
   return result;

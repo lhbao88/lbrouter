@@ -8,12 +8,22 @@
  */
 import { createServer, type Server } from "node:http";
 import { createConnection, deleteConnection, getConnectionById, updateConnection } from "../src/store/repos.js";
+import { getRegistryEntry } from "../src/providers/index.js";
 import {
   refreshToken,
   refreshConnectionToken,
   maybeRefreshConnection,
   OAuthRefreshError,
 } from "../src/oauth/refresh.js";
+import { exchangeCode } from "../src/oauth/pkce.js";
+import { requestDeviceCode, pollDeviceToken } from "../src/oauth/deviceCode.js";
+import {
+  startLogin,
+  startReauth,
+  pollLogin,
+  completeCallback,
+  publicSession,
+} from "../src/services/oauthService.js";
 
 let pass = 0;
 let fail = 0;
@@ -31,6 +41,7 @@ function check(label: string, cond: boolean, detail = "") {
 // The path selects the reply so one server can play every provider behaviour.
 
 let hits = 0;
+let pollCount = 0;
 let lastForm: URLSearchParams = new URLSearchParams();
 
 const server: Server = createServer((req, res) => {
@@ -65,6 +76,50 @@ const server: Server = createServer((req, res) => {
         return json(200, { token_type: "bearer" });
       case "slow":
         return setTimeout(() => json(200, { access_token: "late" }), 5000);
+
+      // ── login flow ──
+      case "exchange-ok":
+        return json(200, {
+          access_token: "code-access",
+          refresh_token: "code-refresh",
+          id_token: "code-id",
+          expires_in: 7200,
+        });
+      case "exchange-sparse":
+        return json(200, { access_token: "reauth-access", expires_in: 7200 });
+      case "exchange-bad":
+        return json(400, { error: "invalid_request", error_description: "bad verifier" });
+      case "html":
+        // A captive portal or misconfigured proxy: 200 with HTML.
+        res.writeHead(200, { "Content-Type": "text/html" });
+        return res.end("<html><body>Sign in to the network</body></html>");
+      case "devicecode":
+        return json(200, {
+          device_code: "dev-code-1",
+          user_code: "WDJB-MJHT",
+          verification_uri: "https://example.test/activate",
+          verification_uri_complete: "https://example.test/activate?user_code=WDJB-MJHT",
+          expires_in: 600,
+          interval: 5,
+        });
+      case "devicecode-bad":
+        return json(200, { user_code: "WDJB-MJHT" }); // no device_code
+      case "poll":
+        // The real sequence a user produces: not yet, slow down, then approved.
+        pollCount++;
+        if (pollCount === 1) return json(200, { error: "authorization_pending" });
+        if (pollCount === 2) return json(200, { error: "slow_down", interval: 7 });
+        return json(200, {
+          access_token: "device-access",
+          refresh_token: "device-refresh",
+          expires_in: 3600,
+        });
+      case "poll-sparse":
+        return json(200, { access_token: "device-reauth-access", expires_in: 3600 });
+      case "denied":
+        return json(200, { error: "access_denied" });
+      case "expired":
+        return json(200, { error: "expired_token" });
       default:
         return json(404, {});
     }
@@ -300,6 +355,177 @@ try {
     const stored = getConnectionById(blip.id)!;
     check("but records the reason", /refresh failed/i.test(stored.lastError ?? ""), (stored.lastError ?? "").slice(0, 60));
     check("and does not park the connection", !stored.cooldownUntil, stored.cooldownUntil ?? "none");
+  }
+
+  // ── the authorisation-code exchange ───────────────────────────────────────
+  {
+    const tokens = await exchangeCode(tokenUrl("exchange-ok"), "cid", "http://127.0.0.1/cb", "the-code", "the-verifier");
+    check("a code exchange returns the tokens", tokens.accessToken === "code-access", tokens.accessToken);
+    check("the verifier is sent", lastForm.get("code_verifier") === "the-verifier");
+    check("the redirect uri is echoed back to the provider", lastForm.get("redirect_uri") === "http://127.0.0.1/cb");
+    check("the grant type is authorization_code", lastForm.get("grant_type") === "authorization_code");
+
+    const sparse = await exchangeCode(tokenUrl("exchange-sparse"), "cid", "u", "c", "v");
+    check("an omitted refresh token is left out, not undefined", !("refreshToken" in sparse), JSON.stringify(sparse));
+
+    let bad: any;
+    try {
+      await exchangeCode(tokenUrl("exchange-bad"), "cid", "u", "c", "v");
+    } catch (e: any) {
+      bad = e;
+    }
+    check("a rejected exchange reports the provider's reason", /bad verifier/.test(bad?.message ?? ""), bad?.message?.slice(0, 70));
+
+    let html: any;
+    try {
+      await exchangeCode(tokenUrl("html"), "cid", "u", "c", "v");
+    } catch (e: any) {
+      html = e;
+    }
+    // "Unexpected token <" tells the user nothing about what went wrong.
+    check("an HTML reply is reported as non-JSON", /non-JSON/.test(html?.message ?? ""), html?.message?.slice(0, 70));
+  }
+
+  // ── the device-code flow ──────────────────────────────────────────────────
+  {
+    const device = await requestDeviceCode(tokenUrl("devicecode"), "cid", ["read:user"]);
+    check("a device code request returns the user code", device.userCode === "WDJB-MJHT", device.userCode);
+    check("and the complete verification uri", device.verificationUriComplete?.includes("WDJB-MJHT") === true);
+    check("and the poll interval", device.interval === 5, String(device.interval));
+    check("scopes are sent space-separated", lastForm.get("scope") === "read:user", lastForm.get("scope") ?? "");
+
+    let missing: any;
+    try {
+      await requestDeviceCode(tokenUrl("devicecode-bad"), "cid", []);
+    } catch (e: any) {
+      missing = e;
+    }
+    check("a device response missing device_code is rejected", /missing fields/.test(missing?.message ?? ""), missing?.message?.slice(0, 60));
+
+    let unreachable: any;
+    try {
+      await requestDeviceCode("http://127.0.0.1:1/t/devicecode", "cid", []);
+    } catch (e: any) {
+      unreachable = e;
+    }
+    check("an unreachable device endpoint says so", /could not reach/.test(unreachable?.message ?? ""), unreachable?.message?.slice(0, 60));
+  }
+
+  {
+    pollCount = 0;
+    const first = await pollDeviceToken(tokenUrl("poll"), "cid", "dev-code-1");
+    check("an unapproved poll is pending", first.status === "pending", first.status);
+
+    const second = await pollDeviceToken(tokenUrl("poll"), "cid", "dev-code-1");
+    check("slow_down is honoured", second.status === "slow_down", second.status);
+    check("and uses the interval the server named", second.status === "slow_down" && second.retryAfter === 7, JSON.stringify(second));
+
+    const third = await pollDeviceToken(tokenUrl("poll"), "cid", "dev-code-1");
+    check("approval yields the token", third.status === "success" && third.accessToken === "device-access", JSON.stringify(third).slice(0, 60));
+
+    const denied = await pollDeviceToken(tokenUrl("denied"), "cid", "d");
+    check("a denied login is reported plainly", denied.status === "error" && /denied/i.test(denied.error), JSON.stringify(denied));
+
+    const expired = await pollDeviceToken(tokenUrl("expired"), "cid", "d");
+    check("an expired device code says to start again", expired.status === "error" && /start the login again/i.test(expired.error), JSON.stringify(expired));
+  }
+
+  // ── the service, end to end ───────────────────────────────────────────────
+  // The registry entries are pointed at the fake server so the whole path runs.
+  {
+    const copilot = getRegistryEntry("copilot")!;
+    const original = { ...copilot.oauth! };
+    copilot.oauth!.deviceCodeUrl = tokenUrl("devicecode");
+    copilot.oauth!.tokenUrl = tokenUrl("poll");
+
+    try {
+      pollCount = 0;
+      const session = await startLogin("copilot", "device-login-test");
+      check("a device login hands back a code to type", session.userCode === "WDJB-MJHT", session.userCode);
+      check("and where to type it", !!session.verificationUri, session.verificationUri);
+      check("the code is never exposed to the browser", !("deviceCode" in publicSession(session)), Object.keys(publicSession(session)).join(","));
+
+      const pending = await pollLogin(session.id);
+      check("polling before approval stays pending", pending.status === "pending", pending.status);
+
+      const slowed = await pollLogin(session.id);
+      check("a slow_down raises the polling interval", slowed.interval === 7, String(slowed.interval));
+
+      const done = await pollLogin(session.id);
+      check("approval completes the login", done.status === "success", done.status);
+      check("and creates a connection", !!done.connectionId, done.connectionId);
+
+      const created = getConnectionById(done.connectionId!)!;
+      made.push(created.id);
+      check("the connection is stored as oauth", created.authType === "oauth", created.authType);
+      check("with the tokens from the flow", created.credentials.accessToken === "device-access");
+      check("and the provider's own model list", created.models.length > 0, `${created.models.length} models`);
+
+      /**
+       * Re-authorising keeps the same connection id — and must keep the refresh
+       * token, which providers routinely only send on the first consent.
+       */
+      copilot.oauth!.tokenUrl = tokenUrl("poll-sparse");
+      const reauth = await startReauth(created.id);
+      check("re-auth reuses the existing connection", reauth.connectionId === created.id);
+      const redone = await pollLogin(reauth.id);
+      check("re-auth completes", redone.status === "success", redone.error ?? redone.status);
+
+      const after = getConnectionById(created.id)!;
+      check("re-auth stores the new access token", after.credentials.accessToken === "device-reauth-access", after.credentials.accessToken);
+      check("re-auth does not wipe the refresh token", after.credentials.refreshToken === "device-refresh", after.credentials.refreshToken ?? "(gone)");
+      check("re-auth does not create a duplicate connection", getConnectionById(created.id)?.id === created.id);
+    } finally {
+      Object.assign(copilot.oauth!, original);
+    }
+  }
+
+  {
+    const claude = getRegistryEntry("claudecode")!;
+    const original = { ...claude.oauth! };
+    claude.oauth!.authorizeUrl = "https://example.test/authorize";
+    claude.oauth!.tokenUrl = tokenUrl("exchange-ok");
+
+    try {
+      const session = await startLogin("claudecode", "pkce-login-test");
+      const url = new URL(session.authUrl!);
+      check("a pkce login hands back an authorize url", url.origin === "https://example.test", url.origin);
+      check("with a code challenge", !!url.searchParams.get("code_challenge"));
+      check("declaring the method that derived it", url.searchParams.get("code_challenge_method") === "S256", url.searchParams.get("code_challenge_method") ?? "");
+      check("and a state tied to the session", url.searchParams.get("state") === session.id);
+      check("the verifier is never exposed to the browser", !("codeVerifier" in publicSession(session)));
+      check("the redirect uri is a browsable address", /^http:\/\/(127\.0\.0\.1|localhost)/.test(url.searchParams.get("redirect_uri") ?? ""), url.searchParams.get("redirect_uri") ?? "");
+
+      const done = await completeCallback(session.id, "auth-code-1");
+      check("the callback completes the login", done.status === "success", done.error ?? done.status);
+      const created = getConnectionById(done.connectionId!)!;
+      made.push(created.id);
+      check("and stores the exchanged tokens", created.credentials.accessToken === "code-access", created.credentials.accessToken);
+      check("including the refresh token", created.credentials.refreshToken === "code-refresh");
+
+      // A second callback with the same state must not create a second
+      // connection — browsers replay redirects on refresh.
+      const replayed = await completeCallback(session.id, "auth-code-1");
+      check("a replayed callback is a no-op", replayed.connectionId === created.id, replayed.connectionId);
+
+      let expiredSession: any;
+      try {
+        await completeCallback("not-a-session", "code");
+      } catch (e: any) {
+        expiredSession = e;
+      }
+      check("an unknown state is rejected", /expired|start again/i.test(expiredSession?.message ?? ""), expiredSession?.message);
+
+      // A failed exchange must mark the session, not throw the callback route
+      // into a 500 with no trace of what happened.
+      claude.oauth!.tokenUrl = tokenUrl("exchange-bad");
+      const failing = await startLogin("claudecode", "pkce-fail-test");
+      const failed = await completeCallback(failing.id, "bad-code");
+      check("a failed exchange is recorded on the session", failed.status === "error", failed.status);
+      check("with the provider's reason", /bad verifier/.test(failed.error ?? ""), (failed.error ?? "").slice(0, 60));
+    } finally {
+      Object.assign(claude.oauth!, original);
+    }
   }
 } finally {
   for (const id of made) {

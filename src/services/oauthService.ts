@@ -78,7 +78,7 @@ export async function startLogin(
   } else {
     if (!oauth.authorizeUrl) throw new Error("Provider is missing authorizeUrl");
 
-    const pkce = generatePKCE();
+    const pkce = generatePKCE(oauth.codeChallengeMethod ?? "S256");
     const redirectUri = redirectUriFor();
     // The state carries the session id so the callback can find its session.
     session.codeVerifier = pkce.codeVerifier;
@@ -91,7 +91,10 @@ export async function startLogin(
       oauth.scopes,
       pkce.codeChallenge,
       id,
-      oauth.extraAuthParams
+      oauth.extraAuthParams,
+      // Must match how the challenge was derived, or the provider rejects the
+      // exchange. Defaulting both ends separately only works while they agree.
+      oauth.codeChallengeMethod ?? "S256"
     );
   }
 
@@ -123,10 +126,25 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
     return session;
   }
 
-  const result = await pollDeviceToken(oauth.tokenUrl, oauth.clientId, session.deviceCode!);
+  let result: Awaited<ReturnType<typeof pollDeviceToken>>;
+  try {
+    result = await pollDeviceToken(oauth.tokenUrl, oauth.clientId, session.deviceCode!);
+  } catch (error: any) {
+    /**
+     * A dropped poll is not a failed login. The dashboard polls every few
+     * seconds while the user is off approving in a browser, so one unreachable
+     * request must leave the session pending and simply be tried again; the
+     * device code has its own expiry to end it if approval never comes.
+     */
+    console.warn(`[pollLogin] Poll failed, will retry: ${error.message}`);
+    session.error = error.message;
+    return session;
+  }
 
   if (result.status === "pending" || result.status === "slow_down") {
     if (result.status === "slow_down") session.interval = result.retryAfter;
+    // Clear any note left by an earlier failed poll now that one got through.
+    session.error = undefined;
     return session;
   }
 
@@ -188,21 +206,31 @@ function persistConnection(
   tokens: { accessToken: string; refreshToken?: string; expiresAt?: string; idToken?: string }
 ): string {
   const entry = getRegistryEntry(session.provider);
+  const existing = session.connectionId ? getConnectionById(session.connectionId) : null;
+
+  /**
+   * Merged, not replaced. Several providers only hand out a refresh token on
+   * the first consent and omit it on every later authorisation; replacing the
+   * whole credential object would drop the one already stored and leave a
+   * connection that works now and cannot be refreshed later.
+   */
   const credentials = {
+    ...(existing?.credentials ?? {}),
     accessToken: tokens.accessToken,
-    refreshToken: tokens.refreshToken,
-    expiresAt: tokens.expiresAt,
-    idToken: tokens.idToken,
+    ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+    ...(tokens.expiresAt ? { expiresAt: tokens.expiresAt } : {}),
+    ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
+    lastRefreshAt: new Date().toISOString(),
   };
 
-  if (session.connectionId && getConnectionById(session.connectionId)) {
-    updateConnection(session.connectionId, {
+  if (existing) {
+    updateConnection(existing.id, {
       credentials,
       lastError: null,
       cooldownUntil: null,
       enabled: true,
     });
-    return session.connectionId;
+    return existing.id;
   }
 
   const connection = createConnection({
