@@ -102,20 +102,6 @@ export class BaseExecutor {
   }
 
   /**
-   * Check if credentials need refresh (OAuth)
-   */
-  needsRefresh(credentials: ConnectionCredentials): boolean {
-    if (!credentials.expiresAt || !credentials.refreshToken) return false;
-
-    const expiresAt = new Date(credentials.expiresAt).getTime();
-    const now = Date.now();
-
-    // Refresh 4 hours before expiry (default lead time)
-    const leadMs = 4 * 60 * 60 * 1000;
-    return expiresAt - now < leadMs;
-  }
-
-  /**
    * Parse error from response
    */
   async parseError(response: Response): Promise<string> {

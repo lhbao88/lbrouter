@@ -22,6 +22,7 @@ const SCRIPTS = [
   "verify-gateway",
   "verify-stream",
   "verify-fusion",
+  "verify-oauth",
 ];
 
 /** Counts bare PASS/FAIL tokens, not whole lines: some scripts print "label: PASS". */
