@@ -7,6 +7,7 @@ import {
   getStreamTransformer,
   parseUsage,
 } from "../translate/index.js";
+import { assembleCompletion } from "../translate/stream.js";
 import { classifyError, calculateCooldownUntil, resolveCooldownUntil } from "./errors.js";
 import { updateConnection, logUsage, recordConnectionResult } from "../store/repos.js";
 import { ensureFreshConnection } from "../oauth/refresh.js";
@@ -152,6 +153,46 @@ export async function executeFallback(
       }
 
       const isStreaming = body.stream || false;
+
+      /**
+       * The client wants one object but the upstream only speaks SSE.
+       *
+       * Reading such a response with .json() throws on the first `data:` line,
+       * so the stream is translated to OpenAI chunks and folded back into the
+       * completion the client asked for. Usage comes from the transformer's sink
+       * because streamed counts only appear in the final events.
+       */
+      if (!isStreaming && executor.forcesStream()) {
+        const transformer = getStreamTransformer(outboundFormat);
+        let streamUsage: { promptTokens: number; completionTokens: number } | undefined;
+        const assembled = await assembleCompletion(
+          transformer(response, (u) => (streamUsage = u))
+        );
+
+        const usage = streamUsage ?? {
+          promptTokens: assembled.usage?.prompt_tokens ?? 0,
+          completionTokens: assembled.usage?.completion_tokens ?? 0,
+        };
+        if (!assembled.usage) {
+          assembled.usage = {
+            prompt_tokens: usage.promptTokens,
+            completion_tokens: usage.completionTokens,
+            total_tokens: usage.promptTokens + usage.completionTokens,
+          };
+        }
+
+        record(200, Date.now() - startTime, null, usage);
+
+        return {
+          response: new Response(JSON.stringify(assembled), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+          target,
+          attempts: i + 1,
+          errors,
+        };
+      }
 
       if (!isStreaming) {
         const responseJson = await response.json();

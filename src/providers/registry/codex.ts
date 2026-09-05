@@ -16,7 +16,14 @@ export default {
     headers: {
       "OpenAI-Beta": "responses=experimental",
       originator: "codex_cli_rs",
+      // The backend answers in SSE and nothing else; it also wants to be told
+      // that is acceptable.
+      Accept: "text/event-stream",
     },
+    // This endpoint rejects stream:false. The router asks for a stream either
+    // way and reassembles it when the client wanted one object.
+    forceStream: true,
+    executor: "codex",
   },
   oauth: {
     flow: "pkce",

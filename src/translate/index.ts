@@ -2,9 +2,11 @@ import type { ProviderFormat } from "../types.js";
 import { fromOpenAI, toOpenAI, parseOpenAIUsage } from "./openai.js";
 import { toClaude, fromClaude, parseClaudeUsage } from "./claude.js";
 import { toGemini, fromGemini, parseGeminiUsage } from "./gemini.js";
+import { toResponses, fromResponses, parseResponsesUsage } from "./responses.js";
 import {
   transformClaudeStream,
   transformGeminiStream,
+  transformResponsesStream,
   passOpenAIStream,
   type UsageSink,
 } from "./stream.js";
@@ -18,17 +20,21 @@ export function translateRequest(
   outboundFormat: ProviderFormat
 ): any {
   // Step 1: inbound → canonical
-  let canonical;
-  if (inboundFormat === "openai" || inboundFormat === "openai-responses") {
-    canonical = fromOpenAI(body);
-  } else {
-    // Claude/Gemini inbound not implemented yet (clients use OpenAI format)
-    canonical = fromOpenAI(body);
-  }
+  // Clients speak chat completions; the other formats are outbound-only so far.
+  const canonical = fromOpenAI(body);
 
   // Step 2: canonical → outbound
-  if (outboundFormat === "openai" || outboundFormat === "openai-responses") {
+  if (outboundFormat === "openai") {
     return toOpenAI(canonical);
+  } else if (outboundFormat === "openai-responses") {
+    /**
+     * Not an alias for "openai".
+     *
+     * /responses takes `input`, `instructions` and `max_output_tokens`, and
+     * schema-validates the body — a chat-completions payload is a flat 400. This
+     * branch is what makes the OAuth `codex` provider work at all.
+     */
+    return toResponses(canonical);
   } else if (outboundFormat === "claude") {
     return toClaude(canonical);
   } else if (outboundFormat === "gemini") {
@@ -42,8 +48,12 @@ export function translateRequest(
  * Translate response: provider format → OpenAI format (canonical)
  */
 export function translateResponse(response: any, providerFormat: ProviderFormat): any {
-  if (providerFormat === "openai" || providerFormat === "openai-responses") {
+  if (providerFormat === "openai") {
     return response; // Already OpenAI format
+  } else if (providerFormat === "openai-responses") {
+    // `output: [...]` with no `choices`, so a client reading choices[0] sees
+    // nothing at all until this runs.
+    return fromResponses(response);
   } else if (providerFormat === "claude") {
     return fromClaude(response);
   } else if (providerFormat === "gemini") {
@@ -65,6 +75,9 @@ export function getStreamTransformer(
     return transformClaudeStream;
   } else if (providerFormat === "gemini") {
     return transformGeminiStream;
+  } else if (providerFormat === "openai-responses") {
+    // Typed Responses events, which no OpenAI client can read.
+    return transformResponsesStream;
   }
 
   // OpenAI and others
@@ -81,8 +94,11 @@ export function parseUsage(
   response: any,
   providerFormat: ProviderFormat
 ): { promptTokens: number; completionTokens: number } {
-  if (providerFormat === "openai" || providerFormat === "openai-responses") {
+  if (providerFormat === "openai") {
     return parseOpenAIUsage(response);
+  } else if (providerFormat === "openai-responses") {
+    // input_tokens/output_tokens, not prompt_tokens/completion_tokens.
+    return parseResponsesUsage(response);
   } else if (providerFormat === "claude") {
     return parseClaudeUsage(response);
   } else if (providerFormat === "gemini") {

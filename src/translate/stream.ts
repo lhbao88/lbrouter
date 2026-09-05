@@ -227,6 +227,277 @@ export async function* transformGeminiStream(
 }
 
 /**
+ * Transform an OpenAI Responses stream into OpenAI chat chunks.
+ *
+ * The Responses API streams *typed* events — `response.output_text.delta`,
+ * `response.function_call_arguments.delta`, `response.completed` and a dozen
+ * more — none of which an OpenAI client can read. Forwarding them verbatim (the
+ * old behaviour, since this format fell through to passOpenAIStream) produced a
+ * stream that parsed as SSE and contained no content whatsoever.
+ */
+export async function* transformResponsesStream(
+  response: Response,
+  onUsage?: UsageSink
+): AsyncGenerator<string> {
+  const id = `chatcmpl-${Date.now()}`;
+  let model = "openai-responses";
+  const chunk = (delta: any, finishReason: string | null) =>
+    `data: ${JSON.stringify({
+      id,
+      object: "chat.completion.chunk",
+      created: Math.floor(Date.now() / 1000),
+      model,
+      choices: [{ index: 0, delta, finish_reason: finishReason }],
+    })}\n\n`;
+
+  let promptTokens = 0;
+  let completionTokens = 0;
+  /** Whether a `{role:"assistant"}` opener has been sent; clients expect one. */
+  let opened = false;
+  /**
+   * output_index → tool_calls index.
+   *
+   * Responses numbers *all* output items in one sequence — reasoning, messages
+   * and calls alike — while OpenAI's tool_calls array is indexed from 0 across
+   * calls only. Passing the raw index through leaves gaps that make a client
+   * either drop the call or hold a slot open forever.
+   */
+  const toolIndex = new Map<number, number>();
+  let nextToolIndex = 0;
+  let sawToolCall = false;
+  let finishReason: string | null = null;
+
+  const open = (): string | null => {
+    if (opened) return null;
+    opened = true;
+    return chunk({ role: "assistant", content: "" }, null);
+  };
+
+  for await (const { data } of parseSSE(response)) {
+    if (data === "[DONE]") break;
+
+    let event: any;
+    try {
+      event = JSON.parse(data);
+    } catch (error) {
+      console.error("[transformResponsesStream] Parse error:", error);
+      continue;
+    }
+
+    // The event name is in the payload as well as the SSE `event:` field, and
+    // some gateways strip the framing — prefer the payload so both work.
+    const type = event?.type ?? "";
+    if (event?.response?.model) model = event.response.model;
+
+    if (type === "response.output_text.delta" && event.delta) {
+      const first = open();
+      if (first) yield first;
+      yield chunk({ content: event.delta }, null);
+      continue;
+    }
+
+    // Reasoning models emit their summary as its own delta stream.
+    if (
+      (type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") &&
+      event.delta
+    ) {
+      const first = open();
+      if (first) yield first;
+      yield chunk({ reasoning_content: event.delta }, null);
+      continue;
+    }
+
+    if (type === "response.refusal.delta" && event.delta) {
+      const first = open();
+      if (first) yield first;
+      yield chunk({ refusal: event.delta }, null);
+      continue;
+    }
+
+    /**
+     * A call's name and id arrive once, on the item itself; only the arguments
+     * are streamed. A client that never receives the name cannot dispatch the
+     * call no matter how complete the arguments are.
+     */
+    if (type === "response.output_item.added" && event.item?.type === "function_call") {
+      const index = nextToolIndex++;
+      toolIndex.set(event.output_index ?? index, index);
+      sawToolCall = true;
+      const first = open();
+      if (first) yield first;
+      yield chunk(
+        {
+          tool_calls: [
+            {
+              index,
+              id: event.item.call_id || event.item.id,
+              type: "function",
+              function: { name: event.item.name ?? "", arguments: "" },
+            },
+          ],
+        },
+        null
+      );
+      continue;
+    }
+
+    if (type === "response.function_call_arguments.delta" && event.delta) {
+      // An unannounced item still needs a stable slot rather than being dropped.
+      let index = toolIndex.get(event.output_index ?? -1);
+      if (index === undefined) {
+        index = nextToolIndex++;
+        toolIndex.set(event.output_index ?? index, index);
+        sawToolCall = true;
+      }
+      yield chunk(
+        { tool_calls: [{ index, function: { arguments: event.delta } }] },
+        null
+      );
+      continue;
+    }
+
+    if (type === "response.completed" || type === "response.incomplete") {
+      const payload = event.response ?? {};
+      promptTokens = payload.usage?.input_tokens ?? promptTokens;
+      completionTokens = payload.usage?.output_tokens ?? completionTokens;
+      const reason = payload.incomplete_details?.reason;
+      finishReason =
+        reason === "max_output_tokens"
+          ? "length"
+          : reason === "content_filter"
+            ? "content_filter"
+            : sawToolCall
+              ? "tool_calls"
+              : "stop";
+      break;
+    }
+
+    /**
+     * A failed or cancelled response ends the stream too. Without this the
+     * generator runs to EOF and the client is left with a silent truncation
+     * instead of a finish reason.
+     */
+    if (type === "response.failed" || type === "error" || type === "response.cancelled") {
+      const message =
+        event.response?.error?.message || event.message || event.error?.message || "stream failed";
+      const first = open();
+      if (first) yield first;
+      yield chunk({ content: `\n[error] ${message}` }, null);
+      finishReason = "stop";
+      break;
+    }
+  }
+
+  const first = open();
+  if (first) yield first;
+  yield chunk({}, finishReason ?? (sawToolCall ? "tool_calls" : "stop"));
+  yield "data: [DONE]\n\n";
+  onUsage?.({ promptTokens, completionTokens });
+}
+
+/**
+ * Rebuild a whole chat completion from a stream of OpenAI chunks.
+ *
+ * Some upstreams only speak SSE and reject `stream:false` outright — the ChatGPT
+ * Codex backend is one. A client that asked for a plain completion still has to
+ * get one, so the stream is consumed here and folded back into the single object
+ * it would have returned. Because every transformer in this file already emits
+ * OpenAI chunks, one assembler covers every provider format.
+ *
+ * The input is treated as raw SSE text rather than as one frame per yield:
+ * `passOpenAIStream` forwards whatever byte boundaries the upstream used, so a
+ * `data:` line can arrive split across two chunks.
+ */
+export async function assembleCompletion(chunks: AsyncGenerator<string>): Promise<any> {
+  let id = "";
+  let model = "";
+  let created = 0;
+  let content = "";
+  let reasoning = "";
+  let refusal = "";
+  let finishReason: string | null = null;
+  let usage: any = null;
+  let role = "assistant";
+  /** index → accumulating tool call; deltas arrive keyed by position. */
+  const toolCalls = new Map<number, any>();
+
+  const take = (line: string): void => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) return;
+    const payload = trimmed.slice(5).trim();
+    if (payload === "" || payload === "[DONE]") return;
+
+    let chunk: any;
+    try {
+      chunk = JSON.parse(payload);
+    } catch {
+      // A partial frame that never completed carries nothing usable.
+      return;
+    }
+
+    if (chunk.id) id = chunk.id;
+    if (chunk.model) model = chunk.model;
+    if (chunk.created) created = chunk.created;
+    if (chunk.usage) usage = chunk.usage;
+
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    if (choice.finish_reason) finishReason = choice.finish_reason;
+
+    const delta = choice.delta ?? {};
+    if (delta.role) role = delta.role;
+    if (typeof delta.content === "string") content += delta.content;
+    if (typeof delta.reasoning_content === "string") reasoning += delta.reasoning_content;
+    if (typeof delta.refusal === "string") refusal += delta.refusal;
+
+    for (const call of delta.tool_calls ?? []) {
+      const index = call.index ?? toolCalls.size;
+      const existing = toolCalls.get(index) ?? {
+        id: "",
+        type: "function",
+        function: { name: "", arguments: "" },
+      };
+      if (call.id) existing.id = call.id;
+      if (call.type) existing.type = call.type;
+      if (call.function?.name) existing.function.name = call.function.name;
+      if (call.function?.arguments) existing.function.arguments += call.function.arguments;
+      toolCalls.set(index, existing);
+    }
+  };
+
+  let buffer = "";
+  for await (const text of chunks) {
+    buffer += text;
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) take(line);
+  }
+  if (buffer) take(buffer);
+
+  const message: any = { role, content: content || null };
+  if (reasoning) message.reasoning_content = reasoning;
+  if (refusal) message.refusal = refusal;
+  if (toolCalls.size > 0) {
+    message.tool_calls = [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+  }
+
+  return {
+    id: id || `chatcmpl-${Date.now()}`,
+    object: "chat.completion",
+    created: created || Math.floor(Date.now() / 1000),
+    model: model || "unknown",
+    choices: [
+      {
+        index: 0,
+        message,
+        finish_reason: finishReason ?? (message.tool_calls ? "tool_calls" : "stop"),
+      },
+    ],
+    ...(usage ? { usage } : {}),
+  };
+}
+
+/**
  * Pass an OpenAI stream through untouched, reading usage as it goes.
  *
  * The bytes are yielded exactly as received — re-serialising would drop fields

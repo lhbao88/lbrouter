@@ -1,25 +1,34 @@
 import { BaseExecutor } from "./base.js";
 import { DefaultExecutor } from "./default.js";
+import { CodexExecutor } from "./codex.js";
+import { PROVIDERS } from "../providers/index.js";
 
-const executors: Record<string, BaseExecutor> = {};
-const defaultCache = new Map<string, DefaultExecutor>();
+/**
+ * Executors that need behaviour beyond the OpenAI-compatible default, keyed by
+ * the `transport.executor` name in the registry entry.
+ */
+const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
+  codex: CodexExecutor,
+};
+
+const cache = new Map<string, BaseExecutor>();
 
 /**
  * Get executor instance for a provider
  */
 export function getExecutor(provider: string): BaseExecutor {
-  // Check for specialized executor
-  if (executors[provider]) {
-    return executors[provider];
+  if (!cache.has(provider)) {
+    // PROVIDERS is keyed by registry id; an unknown provider throws in the
+    // constructor, which is where that error belongs.
+    const name = PROVIDERS[provider]?.executor;
+    const Executor = (name && SPECIALISED[name]) || DefaultExecutor;
+    cache.set(provider, new Executor(provider));
   }
 
-  // Return cached default executor
-  if (!defaultCache.has(provider)) {
-    defaultCache.set(provider, new DefaultExecutor(provider));
-  }
-
-  return defaultCache.get(provider)!;
+  return cache.get(provider)!;
 }
 
 export { BaseExecutor } from "./base.js";
 export { DefaultExecutor } from "./default.js";
+export { CodexExecutor } from "./codex.js";
+

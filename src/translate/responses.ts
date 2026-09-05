@@ -1,0 +1,325 @@
+import type { CanonicalContentPart, CanonicalMessage, CanonicalRequest } from "../types.js";
+import { contentToText } from "./openai.js";
+
+/**
+ * The OpenAI Responses API (`POST /responses`) — the only dialect the ChatGPT
+ * Codex backend speaks.
+ *
+ * It is not chat completions under another name: the conversation arrives as
+ * `input` rather than `messages`, the system prompt is `instructions`, the token
+ * cap is `max_output_tokens`, tools are flat, and the reply is a list of output
+ * items with no `choices` anywhere. Sending a chat-completions body is a hard
+ * 400, and leaving the reply untranslated shows the client an empty message —
+ * which is what happened to every request through a `codex` connection, because
+ * this format was silently treated as plain `openai` at all four dispatch points.
+ */
+
+/**
+ * Chat-completions parameters that /responses also accepts, spelled the same.
+ *
+ * Unlike `toOpenAI`, the passthrough bag cannot be forwarded wholesale: this
+ * endpoint validates its body and answers `400 Unknown parameter` for anything
+ * it does not recognise. `seed`, `n`, `stop`, `logprobs`, `logit_bias`,
+ * `presence_penalty` and `frequency_penalty` have no equivalent here and are
+ * dropped rather than turned into an error the caller cannot act on.
+ */
+const SAFE_PASSTHROUGH = new Set([
+  "background",
+  "include",
+  "max_tool_calls",
+  "metadata",
+  "parallel_tool_calls",
+  "previous_response_id",
+  "prompt_cache_key",
+  "reasoning",
+  "safety_identifier",
+  "service_tier",
+  "store",
+  "text",
+  "top_logprobs",
+  "truncation",
+  "user",
+]);
+
+/**
+ * Canonical → Responses format
+ */
+export function toResponses(canonical: CanonicalRequest): any {
+  const extra = (canonical._passthrough ?? {}) as Record<string, any>;
+  const input: any[] = [];
+  const instructions: string[] = [];
+
+  if (canonical.system) instructions.push(canonical.system);
+
+  for (const msg of canonical.messages) {
+    /**
+     * `system` is not a role /responses accepts in `input`, so a mid-conversation
+     * system turn folds into the instructions instead of being sent as-is.
+     */
+    if (msg.role === "system") {
+      const text = contentToText(msg.content);
+      if (text) instructions.push(text);
+      continue;
+    }
+
+    /**
+     * A tool result is its own top-level item keyed by `call_id`, not a message
+     * with a role. Passing `role:"tool"` through is rejected outright.
+     */
+    if (msg.role === "tool" || msg.toolCallId) {
+      input.push({
+        type: "function_call_output",
+        call_id: msg.toolCallId ?? "",
+        output: contentToText(msg.content),
+      });
+      continue;
+    }
+
+    const content = toInputContent(msg);
+    if (content.length > 0) {
+      input.push({ type: "message", role: msg.role, content });
+    }
+
+    /**
+     * The assistant's own calls are separate items too — they are not content of
+     * the assistant message. Dropping them leaves a `function_call_output` that
+     * no call precedes, which the endpoint refuses.
+     */
+    for (const tc of msg.toolCalls ?? []) {
+      input.push({
+        type: "function_call",
+        call_id: tc.id,
+        name: tc.function?.name,
+        arguments:
+          typeof tc.function?.arguments === "string"
+            ? tc.function.arguments
+            : JSON.stringify(tc.function?.arguments ?? {}),
+      });
+    }
+  }
+
+  // A caller that sent `instructions` itself meant it as a system prompt; keep
+  // both rather than letting one silently replace the other.
+  if (typeof extra.instructions === "string" && extra.instructions) {
+    instructions.push(extra.instructions);
+  }
+
+  const result: any = {
+    model: canonical.model,
+    input,
+    stream: canonical.stream ?? false,
+  };
+
+  if (instructions.length > 0) result.instructions = instructions.join("\n\n");
+
+  // Spelled differently here, and `max_tokens` is rejected.
+  const maxTokens = canonical.max_tokens ?? extra.max_completion_tokens;
+  if (maxTokens) result.max_output_tokens = maxTokens;
+
+  if (canonical.temperature !== undefined) result.temperature = canonical.temperature;
+  if (canonical.top_p !== undefined) result.top_p = canonical.top_p;
+
+  if (canonical.tools) {
+    // Flat: name, description and parameters sit on the tool itself, with no
+    // nested `function` object.
+    result.tools = canonical.tools.map((t: any) => ({
+      type: "function",
+      name: t.function?.name,
+      description: t.function?.description,
+      parameters: t.function?.parameters ?? { type: "object", properties: {} },
+      strict: t.function?.strict ?? false,
+    }));
+  }
+
+  const choice = canonical.tool_choice;
+  if (choice) {
+    if (typeof choice === "string") {
+      result.tool_choice = choice;
+    } else if (choice.function?.name) {
+      // No nested `function` here either.
+      result.tool_choice = { type: "function", name: choice.function.name };
+    }
+  }
+
+  if (extra.response_format && extra.text === undefined) {
+    result.text = { format: toTextFormat(extra.response_format) };
+  }
+
+  if (extra.reasoning_effort && extra.reasoning === undefined) {
+    result.reasoning = { effort: extra.reasoning_effort };
+  }
+
+  for (const key of SAFE_PASSTHROUGH) {
+    if (extra[key] !== undefined) result[key] = extra[key];
+  }
+
+  /**
+   * Not storing by default. A router forwarding somebody else's conversation
+   * should not opt them into server-side retention they never asked for, and
+   * `store:false` is what the real Codex client sends.
+   */
+  if (result.store === undefined) result.store = false;
+
+  return result;
+}
+
+/**
+ * One message's content parts.
+ *
+ * The part type depends on who is speaking: what the caller supplies is
+ * `input_text`/`input_image`, while an assistant turn being replayed as history
+ * must use `output_text`. Getting this backwards is a 400 on the whole request.
+ */
+function toInputContent(msg: CanonicalMessage): any[] {
+  const textType = msg.role === "assistant" ? "output_text" : "input_text";
+
+  if (typeof msg.content === "string") {
+    return msg.content ? [{ type: textType, text: msg.content }] : [];
+  }
+  if (!Array.isArray(msg.content)) return [];
+
+  const parts: any[] = [];
+  for (const part of msg.content as CanonicalContentPart[]) {
+    if (part.type === "text") {
+      if (part.text) parts.push({ type: textType, text: part.text });
+      continue;
+    }
+    if (part.type === "image_url" && part.image_url?.url) {
+      // A data URL and an https URL go in the same slot here.
+      parts.push({
+        type: "input_image",
+        image_url: part.image_url.url,
+        detail: part.image_url.detail ?? "auto",
+      });
+    }
+  }
+  return parts;
+}
+
+/** OpenAI's `response_format` in the shape /responses wants it. */
+function toTextFormat(responseFormat: any): any {
+  if (responseFormat?.type === "json_schema") {
+    // The json_schema members are hoisted onto the format object itself.
+    const schema = responseFormat.json_schema ?? {};
+    return {
+      type: "json_schema",
+      name: schema.name || "response",
+      ...(schema.description ? { description: schema.description } : {}),
+      ...(schema.schema ? { schema: schema.schema } : {}),
+      ...(schema.strict !== undefined ? { strict: schema.strict } : {}),
+    };
+  }
+  if (responseFormat?.type === "json_object") return { type: "json_object" };
+  return { type: "text" };
+}
+
+/**
+ * Responses → OpenAI chat completion
+ */
+export function fromResponses(response: any): any {
+  // A streamed `response.completed` event carries the same object one level down.
+  const payload =
+    response?.output === undefined && response?.response ? response.response : response;
+
+  let text = "";
+  let reasoning = "";
+  let refusal = "";
+  const toolCalls: any[] = [];
+
+  for (const item of payload?.output ?? []) {
+    if (!item) continue;
+
+    if (item.type === "message") {
+      for (const part of item.content ?? []) {
+        if (part?.type === "output_text" && part.text) text += part.text;
+        if (part?.type === "refusal" && part.refusal) refusal += part.refusal;
+      }
+      continue;
+    }
+
+    /**
+     * Reasoning models return a summary item rather than the raw chain of
+     * thought. Without this a reply that was all reasoning reads as empty.
+     */
+    if (item.type === "reasoning") {
+      for (const part of [...(item.summary ?? []), ...(item.content ?? [])]) {
+        if (part?.text) reasoning += part.text;
+      }
+      continue;
+    }
+
+    if (item.type === "function_call") {
+      toolCalls.push({
+        // `call_id` is what a later function_call_output has to quote; `id`
+        // identifies the output item and is not interchangeable.
+        id: item.call_id || item.id,
+        type: "function",
+        function: {
+          name: item.name,
+          arguments:
+            typeof item.arguments === "string"
+              ? item.arguments
+              : JSON.stringify(item.arguments ?? {}),
+        },
+      });
+    }
+  }
+
+  const message: any = { role: "assistant", content: text || null };
+  if (reasoning) message.reasoning_content = reasoning;
+  if (refusal) message.refusal = refusal;
+  if (toolCalls.length > 0) message.tool_calls = toolCalls;
+
+  const usage = payload?.usage ?? {};
+
+  return {
+    id: payload?.id || `resp-${Date.now()}`,
+    object: "chat.completion",
+    created: payload?.created_at || Math.floor(Date.now() / 1000),
+    model: payload?.model || "openai-responses",
+    choices: [
+      {
+        index: 0,
+        message,
+        finish_reason: mapFinishReason(payload, toolCalls.length > 0),
+      },
+    ],
+    usage: {
+      prompt_tokens: usage.input_tokens ?? 0,
+      completion_tokens: usage.output_tokens ?? 0,
+      total_tokens: usage.total_tokens ?? (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0),
+    },
+  };
+}
+
+/**
+ * Why the model stopped, in the vocabulary clients switch on.
+ *
+ * A truncated reply is reported as `status:"incomplete"` with a reason, not as a
+ * finish reason — so without this mapping a cut-off answer looks like a clean
+ * stop and the client never knows to continue.
+ */
+function mapFinishReason(payload: any, hasToolCalls: boolean): string {
+  const reason = payload?.incomplete_details?.reason;
+  if (reason === "max_output_tokens") return "length";
+  if (reason === "content_filter") return "content_filter";
+  if (hasToolCalls) return "tool_calls";
+  return "stop";
+}
+
+/**
+ * Parse Responses usage.
+ *
+ * The counters are named `input_tokens`/`output_tokens` here, so reading them
+ * with the chat-completions parser logged zero tokens for every request.
+ */
+export function parseResponsesUsage(response: any): {
+  promptTokens: number;
+  completionTokens: number;
+} {
+  const payload = response?.usage ? response : response?.response ?? response;
+  return {
+    promptTokens: payload?.usage?.input_tokens || 0,
+    completionTokens: payload?.usage?.output_tokens || 0,
+  };
+}

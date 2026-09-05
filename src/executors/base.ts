@@ -25,6 +25,17 @@ export class BaseExecutor {
   }
 
   /**
+   * Whether this endpoint only answers in SSE.
+   *
+   * The ChatGPT Codex backend is one: it rejects `stream:false` outright. The
+   * strategy layer asks so it knows the body it gets back is a stream that has
+   * to be reassembled before a non-streaming client can be given a completion.
+   */
+  forcesStream(): boolean {
+    return this.config.forceStream === true;
+  }
+
+  /**
    * Build full URL for request.
    *
    * `baseUrlOverride` lets one provider entry serve many endpoints, which is how
@@ -142,7 +153,10 @@ export class BaseExecutor {
     proxyConfig: ProxyConfig | null,
     baseUrlOverride?: string
   ): Promise<Response> {
-    const stream = body.stream || false;
+    // An endpoint that only speaks SSE is asked for a stream regardless of what
+    // the client wanted; the strategy layer reassembles it. Asking for
+    // stream:false there is a 400, not a plain response.
+    const stream = body.stream || this.forcesStream() || false;
     const url = this.buildUrl(model, stream, baseUrlOverride);
     const headers = this.buildHeaders(credentials, stream);
     const transformedBody = this.transformRequest(model, body, stream, credentials);

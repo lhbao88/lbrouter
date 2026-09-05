@@ -1,0 +1,602 @@
+/**
+ * Regressions for the OpenAI Responses format (`POST /responses`), which is the
+ * only dialect the ChatGPT Codex backend speaks.
+ *
+ * Every assertion here covers something that was broken outright: the format was
+ * aliased to plain chat completions at all four dispatch points, so a `codex`
+ * connection authenticated successfully and then failed every request —
+ * `messages` where `input` was required (a 400), `output` never mapped back to
+ * `choices` (a client sees an empty reply), `input_tokens` never read (zero usage
+ * logged), and typed SSE events forwarded verbatim (an unreadable stream).
+ */
+import { createServer, type Server } from "node:http";
+import { translateRequest, translateResponse, parseUsage, getStreamTransformer } from "../src/translate/index.js";
+import { toResponses, fromResponses, parseResponsesUsage } from "../src/translate/responses.js";
+import { assembleCompletion } from "../src/translate/stream.js";
+import { fromOpenAI } from "../src/translate/openai.js";
+import { getExecutor } from "../src/executors/index.js";
+import { decodeJwtPayload } from "../src/executors/codex.js";
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+const R = (body: any) => translateRequest(body, "openai", "openai-responses");
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 1. Request shape
+// ────────────────────────────────────────────────────────────────────────────────
+
+const simple = R({
+  model: "gpt-5-codex",
+  messages: [
+    { role: "system", content: "You are terse." },
+    { role: "user", content: "Hi" },
+  ],
+  max_tokens: 100,
+  temperature: 0.4,
+});
+
+check("messages become input", Array.isArray(simple.input), JSON.stringify(simple.input).slice(0, 60));
+check("no messages field survives", simple.messages === undefined);
+check("the system prompt becomes instructions", simple.instructions === "You are terse.", String(simple.instructions));
+check("the system message is not left in input", !JSON.stringify(simple.input).includes("system"));
+check("max_tokens becomes max_output_tokens", simple.max_output_tokens === 100, String(simple.max_output_tokens));
+check("max_tokens itself is not sent", simple.max_tokens === undefined);
+check("temperature survives", simple.temperature === 0.4);
+check("the user turn uses input_text", simple.input[0]?.content?.[0]?.type === "input_text", JSON.stringify(simple.input[0]));
+
+/**
+ * The part type depends on the speaker: replaying an assistant turn as
+ * `input_text` is a 400 on the whole request, which breaks every conversation
+ * after the first reply.
+ */
+const withHistory = R({
+  model: "gpt-5-codex",
+  messages: [
+    { role: "user", content: "one" },
+    { role: "assistant", content: "two" },
+    { role: "user", content: "three" },
+  ],
+});
+check(
+  "an assistant turn uses output_text",
+  withHistory.input[1]?.content?.[0]?.type === "output_text",
+  JSON.stringify(withHistory.input[1])
+);
+check("conversation order is preserved", withHistory.input.map((i: any) => i.role).join(",") === "user,assistant,user");
+
+// A mid-conversation system message has no role to occupy here.
+const midSystem = R({
+  model: "m",
+  messages: [
+    { role: "system", content: "lead" },
+    { role: "user", content: "a" },
+    { role: "system", content: "now be terse" },
+    { role: "user", content: "b" },
+  ],
+});
+check("a mid-conversation system turn folds into instructions", midSystem.instructions === "lead\n\nnow be terse", String(midSystem.instructions));
+check("no system role reaches input", midSystem.input.every((i: any) => i.role !== "system"));
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 2. Tools
+// ────────────────────────────────────────────────────────────────────────────────
+// The tool shape is flat here. Sending OpenAI's nested {function:{...}} is
+// "Missing required parameter: tools[0].name".
+
+const tooled = R({
+  model: "m",
+  messages: [{ role: "user", content: "weather?" }],
+  tools: [
+    {
+      type: "function",
+      function: {
+        name: "get_weather",
+        description: "Look up weather",
+        parameters: { type: "object", properties: { city: { type: "string" } } },
+      },
+    },
+  ],
+  tool_choice: { type: "function", function: { name: "get_weather" } },
+});
+check("tools are flattened", tooled.tools?.[0]?.name === "get_weather", JSON.stringify(tooled.tools?.[0]).slice(0, 80));
+check("the nested function object is gone", tooled.tools?.[0]?.function === undefined);
+check("tool parameters survive", tooled.tools?.[0]?.parameters?.properties?.city?.type === "string");
+check("tool_choice is flattened", tooled.tool_choice?.name === "get_weather" && tooled.tool_choice?.type === "function", JSON.stringify(tooled.tool_choice));
+check("a string tool_choice passes through", R({ model: "m", messages: [], tool_choice: "required" }).tool_choice === "required");
+
+// A tool with no schema still has to declare one, or the endpoint refuses it.
+const bareTool = R({
+  model: "m",
+  messages: [],
+  tools: [{ type: "function", function: { name: "noop" } }],
+});
+check("a schemaless tool gets an empty object schema", bareTool.tools[0].parameters?.type === "object", JSON.stringify(bareTool.tools[0]));
+
+/**
+ * A full tool round trip. The assistant's own call and the result are separate
+ * top-level items keyed by call_id — not content of a message, and not a
+ * `role:"tool"` turn, both of which are rejected.
+ */
+const roundTrip = R({
+  model: "m",
+  messages: [
+    { role: "user", content: "weather?" },
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [
+        { id: "call_abc", type: "function", function: { name: "get_weather", arguments: '{"city":"Hanoi"}' } },
+      ],
+    },
+    { role: "tool", tool_call_id: "call_abc", content: "31C" },
+  ],
+});
+const callItem = roundTrip.input.find((i: any) => i.type === "function_call");
+const outputItem = roundTrip.input.find((i: any) => i.type === "function_call_output");
+check("the assistant's call becomes a function_call item", !!callItem, JSON.stringify(roundTrip.input).slice(0, 140));
+check("the call carries call_id, name and arguments", callItem?.call_id === "call_abc" && callItem?.name === "get_weather" && callItem?.arguments === '{"city":"Hanoi"}');
+check("the tool result becomes a function_call_output item", outputItem?.call_id === "call_abc" && outputItem?.output === "31C", JSON.stringify(outputItem));
+check("no tool role reaches input", roundTrip.input.every((i: any) => i.role !== "tool"));
+check("the call precedes its output", roundTrip.input.indexOf(callItem) < roundTrip.input.indexOf(outputItem));
+// An assistant turn with no text must not become an empty content array, which
+// is itself a validation error.
+check(
+  "a content-free assistant turn emits no message item",
+  !roundTrip.input.some((i: any) => i.type === "message" && i.role === "assistant"),
+  JSON.stringify(roundTrip.input.filter((i: any) => i.role === "assistant"))
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 3. Parameters this endpoint validates
+// ────────────────────────────────────────────────────────────────────────────────
+// Unlike chat completions, /responses answers 400 for unknown parameters — so
+// the passthrough bag cannot be forwarded wholesale the way toOpenAI does it.
+
+const noisy = R({
+  model: "m",
+  messages: [{ role: "user", content: "x" }],
+  seed: 42,
+  n: 2,
+  stop: ["\n"],
+  logprobs: true,
+  logit_bias: { 1: 1 },
+  presence_penalty: 0.5,
+  frequency_penalty: 0.5,
+  stream_options: { include_usage: true },
+  // These it does accept.
+  parallel_tool_calls: false,
+  prompt_cache_key: "k1",
+  metadata: { a: "b" },
+  truncation: "auto",
+  user: "u-1",
+});
+for (const dropped of ["seed", "n", "stop", "logprobs", "logit_bias", "presence_penalty", "frequency_penalty", "stream_options"]) {
+  check(`${dropped} is not forwarded`, noisy[dropped] === undefined, JSON.stringify(noisy[dropped]));
+}
+for (const kept of ["parallel_tool_calls", "prompt_cache_key", "metadata", "truncation", "user"]) {
+  check(`${kept} is forwarded`, noisy[kept] !== undefined);
+}
+
+check("response_format becomes text.format", R({ model: "m", messages: [], response_format: { type: "json_object" } }).text?.format?.type === "json_object");
+check("response_format itself is not sent", R({ model: "m", messages: [], response_format: { type: "json_object" } }).response_format === undefined);
+const schema = R({
+  model: "m",
+  messages: [],
+  response_format: {
+    type: "json_schema",
+    json_schema: { name: "out", strict: true, schema: { type: "object", properties: {} } },
+  },
+});
+check("a json_schema is hoisted onto the format", schema.text?.format?.name === "out" && schema.text?.format?.schema?.type === "object", JSON.stringify(schema.text));
+check("strict survives the hoist", schema.text?.format?.strict === true);
+check("reasoning_effort becomes reasoning.effort", R({ model: "m", messages: [], reasoning_effort: "high" }).reasoning?.effort === "high");
+check("an explicit reasoning object wins", R({ model: "m", messages: [], reasoning_effort: "low", reasoning: { effort: "high", summary: "auto" } }).reasoning?.summary === "auto");
+check("max_completion_tokens is accepted as the cap", R({ model: "m", messages: [], max_completion_tokens: 55 }).max_output_tokens === 55);
+
+/**
+ * A router forwarding someone else's conversation must not opt them into
+ * server-side retention. `store:false` is also what the real Codex client sends.
+ */
+check("store defaults to false", noisy.store === false);
+check("an explicit store wins", R({ model: "m", messages: [], store: true }).store === true);
+
+// An image part goes in the same slot as text, under a different type.
+const withImage = R({
+  model: "m",
+  messages: [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "what is this" },
+        { type: "image_url", image_url: { url: "https://example.com/a.png", detail: "low" } },
+      ],
+    },
+  ],
+});
+check("an image part becomes input_image", withImage.input[0].content[1]?.type === "input_image", JSON.stringify(withImage.input[0].content));
+check("the image url is a plain string", withImage.input[0].content[1]?.image_url === "https://example.com/a.png");
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 4. Response mapping
+// ────────────────────────────────────────────────────────────────────────────────
+// The reply has `output`, not `choices`. Passing it through — which is what
+// happened — leaves a client reading choices[0] with nothing at all.
+
+const completed = {
+  id: "resp_1",
+  object: "response",
+  created_at: 1730000000,
+  model: "gpt-5-codex",
+  status: "completed",
+  output: [
+    { type: "reasoning", summary: [{ type: "summary_text", text: "thinking about it" }] },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "Hello there" }] },
+  ],
+  usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 },
+};
+
+const chat = translateResponse(completed, "openai-responses");
+check("the reply becomes a chat.completion", chat.object === "chat.completion", String(chat.object));
+check("output_text becomes message content", chat.choices?.[0]?.message?.content === "Hello there", JSON.stringify(chat.choices?.[0]).slice(0, 100));
+check("the response id survives", chat.id === "resp_1");
+check("the model survives", chat.model === "gpt-5-codex");
+check("created_at becomes created", chat.created === 1730000000);
+check("a reasoning summary is surfaced", chat.choices[0].message.reasoning_content === "thinking about it", String(chat.choices[0].message.reasoning_content));
+check("usage is remapped to prompt/completion", chat.usage?.prompt_tokens === 11 && chat.usage?.completion_tokens === 7, JSON.stringify(chat.usage));
+check("finish_reason is stop", chat.choices[0].finish_reason === "stop");
+
+// The token counters are named differently; reading them with the chat parser
+// logged zero for every request.
+const usage = parseUsage(completed, "openai-responses");
+check("usage parses through the dispatcher", usage.promptTokens === 11 && usage.completionTokens === 7, JSON.stringify(usage));
+check("the chat parser would have read zero", parseUsage(completed, "openai").promptTokens === 0);
+
+const toolReply = fromResponses({
+  id: "resp_2",
+  output: [
+    { type: "function_call", id: "fc_1", call_id: "call_xyz", name: "get_weather", arguments: '{"city":"Hue"}' },
+  ],
+  usage: { input_tokens: 3, output_tokens: 4 },
+});
+check("a function_call becomes tool_calls", toolReply.choices[0].message.tool_calls?.[0]?.function?.name === "get_weather", JSON.stringify(toolReply.choices[0].message));
+check("tool_calls carries call_id, not the item id", toolReply.choices[0].message.tool_calls[0].id === "call_xyz");
+check("a tool reply finishes as tool_calls", toolReply.choices[0].finish_reason === "tool_calls");
+check("a tool-only reply has null content", toolReply.choices[0].message.content === null);
+
+const truncated = fromResponses({
+  id: "r",
+  status: "incomplete",
+  incomplete_details: { reason: "max_output_tokens" },
+  output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "cut" }] }],
+  usage: { input_tokens: 1, output_tokens: 2 },
+});
+check("a truncated reply finishes as length", truncated.choices[0].finish_reason === "length", truncated.choices[0].finish_reason);
+
+const refused = fromResponses({
+  output: [{ type: "message", role: "assistant", content: [{ type: "refusal", refusal: "I cannot" }] }],
+});
+check("a refusal is surfaced", refused.choices[0].message.refusal === "I cannot", JSON.stringify(refused.choices[0].message));
+
+// The same object also arrives wrapped inside a terminal stream event.
+check("a wrapped response object is unwrapped", fromResponses({ response: completed }).choices[0].message.content === "Hello there");
+check("wrapped usage is read too", parseResponsesUsage({ response: completed }).promptTokens === 11);
+
+// Degenerate replies must not throw — the translator sits in front of everything.
+for (const [label, body] of [
+  ["an empty object", {}],
+  ["no output", { id: "x" }],
+  ["output not an array", { output: "oops" }],
+  ["a null item", { output: [null] }],
+  ["an unknown item type", { output: [{ type: "web_search_call" }] }],
+  ["null", null],
+] as Array<[string, any]>) {
+  let ok = true;
+  try {
+    fromResponses(body);
+    parseResponsesUsage(body);
+  } catch (e: any) {
+    ok = false;
+    console.log(`      ${e.message}`);
+  }
+  check(`${label} survives mapping`, ok);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 5. Streaming
+// ────────────────────────────────────────────────────────────────────────────────
+// Responses streams typed events. Forwarding them verbatim produced a stream
+// that parsed as SSE and contained no content whatsoever.
+
+function sse(events: any[]): Response {
+  const body = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
+async function collect(response: Response): Promise<{ text: string; usage: any }> {
+  const transformer = getStreamTransformer("openai-responses");
+  let usage: any = null;
+  let text = "";
+  for await (const chunk of transformer(response, (u) => (usage = u))) text += chunk;
+  return { text, usage };
+}
+
+const textStream = await collect(
+  sse([
+    { type: "response.created", response: { id: "resp_s", model: "gpt-5-codex" } },
+    { type: "response.output_item.added", output_index: 0, item: { type: "reasoning" } },
+    { type: "response.reasoning_summary_text.delta", output_index: 0, delta: "hmm" },
+    { type: "response.output_item.added", output_index: 1, item: { type: "message", role: "assistant" } },
+    { type: "response.output_text.delta", output_index: 1, delta: "Hel" },
+    { type: "response.output_text.delta", output_index: 1, delta: "lo" },
+    { type: "response.completed", response: { id: "resp_s", model: "gpt-5-codex", usage: { input_tokens: 9, output_tokens: 2 } } },
+  ])
+);
+
+check("the stream is chat.completion.chunk shaped", textStream.text.includes('"object":"chat.completion.chunk"'));
+check("no raw response.* event leaks through", !textStream.text.includes("response.output_text.delta"), textStream.text.slice(0, 80));
+check("the stream ends with [DONE]", textStream.text.trimEnd().endsWith("data: [DONE]"));
+check("streamed usage reaches the sink", textStream.usage?.promptTokens === 9 && textStream.usage?.completionTokens === 2, JSON.stringify(textStream.usage));
+
+const assembled = await assembleCompletion(
+  (async function* () {
+    yield textStream.text;
+  })()
+);
+check("the streamed text reassembles", assembled.choices[0].message.content === "Hello", String(assembled.choices[0].message.content));
+check("the streamed reasoning reassembles", assembled.choices[0].message.reasoning_content === "hmm", String(assembled.choices[0].message.reasoning_content));
+check("the reassembled reply finishes as stop", assembled.choices[0].finish_reason === "stop");
+check("the model survives reassembly", assembled.model === "gpt-5-codex", String(assembled.model));
+// A client grouping deltas by id needs one id for the whole response.
+const ids = new Set(
+  textStream.text
+    .split("\n")
+    .filter((l) => l.startsWith("data: {"))
+    .map((l) => JSON.parse(l.slice(6)).id)
+);
+check("every chunk shares one id", ids.size === 1, `${ids.size} distinct id(s)`);
+check("a role opener is emitted", textStream.text.includes('"role":"assistant"'));
+
+/**
+ * A streamed tool call. The name and id arrive once on the item; only the
+ * arguments stream. A client that never gets the name cannot dispatch the call
+ * however complete the arguments are.
+ */
+const toolStream = await collect(
+  sse([
+    { type: "response.output_item.added", output_index: 0, item: { type: "reasoning" } },
+    { type: "response.output_item.added", output_index: 1, item: { type: "function_call", call_id: "call_1", name: "get_weather" } },
+    { type: "response.function_call_arguments.delta", output_index: 1, delta: '{"ci' },
+    { type: "response.function_call_arguments.delta", output_index: 1, delta: 'ty":"Hue"}' },
+    { type: "response.completed", response: { usage: { input_tokens: 4, output_tokens: 5 } } },
+  ])
+);
+const toolAssembled = await assembleCompletion(
+  (async function* () {
+    yield toolStream.text;
+  })()
+);
+const streamedCall = toolAssembled.choices[0].message.tool_calls?.[0];
+check("a streamed tool call keeps its name", streamedCall?.function?.name === "get_weather", JSON.stringify(streamedCall));
+check("a streamed tool call keeps its id", streamedCall?.id === "call_1");
+check("streamed arguments concatenate in order", streamedCall?.function?.arguments === '{"city":"Hue"}', String(streamedCall?.function?.arguments));
+check("a streamed tool call finishes as tool_calls", toolAssembled.choices[0].finish_reason === "tool_calls");
+/**
+ * Responses numbers every output item in one sequence — reasoning included — so
+ * forwarding the raw index would leave tool_calls[0] permanently empty and the
+ * real call at index 1.
+ */
+check("the tool index is renumbered from zero", streamedCall !== undefined && toolAssembled.choices[0].message.tool_calls.length === 1, JSON.stringify(toolAssembled.choices[0].message.tool_calls));
+
+const truncatedStream = await collect(
+  sse([
+    { type: "response.output_text.delta", delta: "cut" },
+    { type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 1, output_tokens: 1 } } },
+  ])
+);
+check("a truncated stream reports length", truncatedStream.text.includes('"finish_reason":"length"'), truncatedStream.text.slice(-120));
+
+const failedStream = await collect(
+  sse([
+    { type: "response.output_text.delta", delta: "partial" },
+    { type: "response.failed", response: { error: { message: "upstream exploded" } } },
+  ])
+);
+check("a failed stream surfaces the error", failedStream.text.includes("upstream exploded"), failedStream.text.slice(-140));
+check("a failed stream still terminates", failedStream.text.trimEnd().endsWith("data: [DONE]"));
+
+// A stream that just stops must still close the response cleanly.
+const abrupt = await collect(sse([{ type: "response.output_text.delta", delta: "hi" }]));
+check("an abrupt stream still ends with a finish_reason", abrupt.text.includes('"finish_reason":"stop"'));
+check("an abrupt stream still ends with [DONE]", abrupt.text.trimEnd().endsWith("data: [DONE]"));
+
+// Nothing at all in, no crash out.
+const empty = await collect(new Response("", { headers: { "content-type": "text/event-stream" } }));
+check("an empty stream produces a terminating chunk", empty.text.includes('"finish_reason":"stop"') && empty.text.includes("[DONE]"));
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 6. assembleCompletion on ordinary OpenAI chunks
+// ────────────────────────────────────────────────────────────────────────────────
+// It also serves any other upstream that only speaks SSE, so it must handle
+// frames split across arbitrary byte boundaries — which is what
+// passOpenAIStream yields.
+
+const split = await assembleCompletion(
+  (async function* () {
+    yield 'data: {"id":"c1","model":"m","choices":[{"delta":{"role":"assistant","content":"He';
+    yield 'l"},"index":0}]}\n\ndata: {"id":"c1","choices":[{"delta":{"content":"lo"},"index":0,"finish_reason":"stop"}]}\n\n';
+    yield 'data: {"id":"c1","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1}}\n\ndata: [DONE]\n\n';
+  })()
+);
+check("a frame split across chunks reassembles", split.choices[0].message.content === "Hello", String(split.choices[0].message.content));
+check("reassembly picks up the usage chunk", split.usage?.prompt_tokens === 2, JSON.stringify(split.usage));
+check("reassembly keeps the finish reason", split.choices[0].finish_reason === "stop");
+check("reassembly of nothing still yields a completion", (await assembleCompletion((async function* () {})())).object === "chat.completion");
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 7. The codex executor
+// ────────────────────────────────────────────────────────────────────────────────
+// The account id is a claim inside the token, not a field in the token response.
+// Without the header the backend answers 401 on every request.
+
+const codex = getExecutor("codex");
+check("codex resolves to the specialised executor", codex.constructor.name === "CodexExecutor", codex.constructor.name);
+check("codex reports the responses format", codex.getFormat() === "openai-responses");
+check("codex forces streaming", codex.forcesStream() === true);
+check("an ordinary provider does not force streaming", getExecutor("openai").forcesStream() === false);
+
+function jwt(payload: any): string {
+  const part = (o: any) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  return `${part({ alg: "none" })}.${part(payload)}.sig`;
+}
+
+const idToken = jwt({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-123" } });
+const headers = codex.buildHeaders({ accessToken: "tok", idToken }, true);
+check("the account id is decoded out of the id token", headers["chatgpt-account-id"] === "acct-123", JSON.stringify(headers["chatgpt-account-id"]));
+check("the bearer token is still sent", headers.Authorization === "Bearer tok");
+check("the registry headers survive", headers.originator === "codex_cli_rs");
+
+const fromAccess = codex.buildHeaders({ accessToken: jwt({ chatgpt_account_id: "acct-flat" }) }, true);
+check("a flat claim on the access token is used", fromAccess["chatgpt-account-id"] === "acct-flat", String(fromAccess["chatgpt-account-id"]));
+
+const explicit = codex.buildHeaders(
+  { accessToken: "tok", idToken, providerSpecificData: { chatgptAccountId: "acct-stored" } },
+  true
+);
+check("a stored account id wins over the token claim", explicit["chatgpt-account-id"] === "acct-stored");
+
+check("no account id means no header", codex.buildHeaders({ accessToken: "plain-token" }, true)["chatgpt-account-id"] === undefined);
+check("a malformed token does not throw", decodeJwtPayload("not-a-jwt") === null);
+check("an undefined token does not throw", decodeJwtPayload(undefined) === null);
+check("a valid payload decodes", decodeJwtPayload(jwt({ a: 1 }))?.a === 1);
+
+const body = codex.transformRequest("gpt-5-codex", toResponses(fromOpenAI({ model: "x", messages: [{ role: "user", content: "hi" }] })), true, {});
+check("a session id is added", typeof body.session_id === "string" && body.session_id.length > 0, String(body.session_id));
+check("store is stripped for this endpoint", body.store === undefined);
+check("the model is set from the target", body.model === "gpt-5-codex");
+check("stream is set", body.stream === true);
+// stream_options is a chat-completions parameter; /responses rejects it.
+check("stream_options is not added for responses", body.stream_options === undefined);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 8. End to end through the router
+// ────────────────────────────────────────────────────────────────────────────────
+// A fake /responses server that behaves like the real one: SSE only, and a 400
+// for a chat-completions body. Before this work every one of these requests hit
+// that 400.
+
+function responsesUpstream(): Promise<{ server: Server; port: number; seen: any[] }> {
+  const seen: any[] = [];
+  return new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (d) => (raw += d));
+      req.on("end", () => {
+        const payload = JSON.parse(raw || "{}");
+        seen.push(payload);
+
+        // What the real endpoint does with a chat-completions body.
+        if (payload.messages || payload.max_tokens !== undefined || payload.stream === false) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "Unsupported parameter", type: "invalid_request_error" } }));
+          return;
+        }
+
+        const text = payload.input?.length ? "ROUTED" : "(no input)";
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ type: "response.created", response: { id: "resp_e2e", model: payload.model } })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: "response.output_text.delta", output_index: 0, delta: text })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({
+            type: "response.completed",
+            response: { id: "resp_e2e", model: payload.model, usage: { input_tokens: 21, output_tokens: 3 } },
+          })}\n\n`
+        );
+        res.end();
+      });
+    });
+    server.listen(0, "127.0.0.1", () => resolve({ server, port: (server.address() as any).port, seen }));
+  });
+}
+
+const { server: upstream, port, seen } = await responsesUpstream();
+
+const repos = await import("../src/store/repos.js");
+const { executeFallback } = await import("../src/strategies/fallback.js");
+const { resolveDirectAll } = await import("../src/strategies/resolve.js");
+
+// A stale fixture from an interrupted run would join the routing pool.
+for (const c of repos.getAllConnections()) {
+  if (c.label.startsWith("verify-responses")) repos.deleteConnection(c.id);
+}
+
+const conn = repos.createConnection({
+  provider: "codex",
+  label: "verify-responses-e2e",
+  authType: "oauth",
+  // No expiry and no refresh token, so the OAuth pre-flight leaves it alone.
+  credentials: { accessToken: "tok", idToken },
+  baseUrl: `http://127.0.0.1:${port}/responses`,
+  models: [{ id: "gpt-5-codex", name: "GPT-5 Codex" }],
+});
+
+try {
+  const targets = resolveDirectAll("codex", "gpt-5-codex").filter((t) => t.connection.id === conn.id);
+  check("the codex connection resolves as a target", targets.length === 1, `${targets.length} target(s)`);
+
+  const nonStreaming = await executeFallback(
+    targets,
+    { model: "gpt-5-codex", messages: [{ role: "user", content: "hi" }], max_tokens: 64 },
+    "openai"
+  );
+  const nonStreamingBody: any = nonStreaming.response ? await nonStreaming.response.json() : null;
+  check(
+    "a non-streaming client gets a completion",
+    nonStreamingBody?.choices?.[0]?.message?.content === "ROUTED",
+    JSON.stringify(nonStreamingBody).slice(0, 200)
+  );
+  check("the reassembled reply is a chat.completion", nonStreamingBody?.object === "chat.completion");
+  check("the reassembled reply reports usage", nonStreamingBody?.usage?.prompt_tokens === 21, JSON.stringify(nonStreamingBody?.usage));
+  check("the upstream received input, not messages", seen[0]?.input !== undefined && seen[0]?.messages === undefined, Object.keys(seen[0] ?? {}).join(","));
+  check("the upstream was asked to stream anyway", seen[0]?.stream === true, String(seen[0]?.stream));
+  check("max_tokens was translated, not forwarded", seen[0]?.max_output_tokens === 64 && seen[0]?.max_tokens === undefined, JSON.stringify(seen[0]?.max_output_tokens));
+  check("the session id reached the upstream", typeof seen[0]?.session_id === "string", String(seen[0]?.session_id));
+  check("store was stripped before sending", seen[0]?.store === undefined);
+
+  const streaming = await executeFallback(
+    targets,
+    { model: "gpt-5-codex", messages: [{ role: "user", content: "hi" }], stream: true },
+    "openai"
+  );
+  const streamedText = streaming.response ? await streaming.response.text() : "";
+  check("a streaming client gets chat chunks", streamedText.includes('"object":"chat.completion.chunk"'), streamedText.slice(0, 90));
+  check("the streamed content is translated", streamedText.includes("ROUTED"));
+  check("no typed responses event reaches the client", !streamedText.includes("response.output_text"));
+  check("the streamed reply terminates", streamedText.trimEnd().endsWith("data: [DONE]"));
+
+  // The usage row for a stream is written by the stream's own flush, just after
+  // the body closes — give that turn a chance to run before reading it back.
+  await new Promise((r) => setTimeout(r, 50));
+
+  // Before the usage mapping every one of these rows said zero tokens.
+  const logged = repos.getUsageLogs(100).filter((l) => l.connectionId === conn.id);
+  check("both codex requests were logged", logged.length >= 2, `${logged.length} row(s)`);
+  check("logged usage is not zero", logged.length > 0 && logged.every((l) => l.promptTokens === 21), logged.map((l) => l.promptTokens).join(",") || "no rows");
+  check("logged requests succeeded", logged.every((l) => l.status === 200), logged.map((l) => l.status).join(","));
+} finally {
+  repos.deleteConnection(conn.id);
+  await new Promise<void>((resolve) => upstream.close(() => resolve()));
+}
+
+console.log("");
+console.log(`${pass} passing, ${fail} failing`);
+process.exitCode = fail > 0 ? 1 : 0;
