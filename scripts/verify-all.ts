@@ -20,6 +20,7 @@ const SCRIPTS = [
   "verify-proxy",
   "verify-custom",
   "verify-gateway",
+  "verify-stream",
 ];
 
 /** Counts bare PASS/FAIL tokens, not whole lines: some scripts print "label: PASS". */

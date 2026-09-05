@@ -36,6 +36,10 @@ export class BaseExecutor {
     if (this.config.format === "gemini") {
       const action = stream ? "streamGenerateContent" : "generateContent";
       url = url.replace("{model}", model) + `:${action}`;
+      // Without alt=sse, streamGenerateContent returns one incrementally
+      // delivered JSON *array* ("[{...}\n,\n{...}]"), which cannot be parsed
+      // chunk by chunk. alt=sse gives normal SSE framing instead.
+      if (stream) url += url.includes("?") ? "&alt=sse" : "?alt=sse";
     }
 
     return url;
@@ -72,11 +76,21 @@ export class BaseExecutor {
     stream: boolean,
     credentials: ConnectionCredentials
   ): any {
-    return {
+    const transformed: any = {
       ...body,
       model,
       stream,
     };
+
+    // An OpenAI-compatible server only reports token counts on a stream when
+    // asked to, so without this every streamed request logs zero usage. The
+    // extra final chunk it produces is part of the OpenAI streaming spec.
+    // A caller that set stream_options itself keeps its own choice.
+    if (stream && this.config.format === "openai" && transformed.stream_options === undefined) {
+      transformed.stream_options = { include_usage: true };
+    }
+
+    return transformed;
   }
 
   /**

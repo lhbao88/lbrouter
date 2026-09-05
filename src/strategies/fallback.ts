@@ -171,15 +171,17 @@ export async function executeFallback(
       // usage row is written by the stream's flush instead of up front.
       const transformer = getStreamTransformer(outboundFormat);
       let clientGone = false;
+      // Filled in by the transformer as the final chunks arrive.
+      let streamUsage: { promptTokens: number; completionTokens: number } | undefined;
       const stream = new ReadableStream({
         async start(controller) {
           let logged = false;
           try {
-            for await (const chunk of transformer(response)) {
+            for await (const chunk of transformer(response, (u) => (streamUsage = u))) {
               controller.enqueue(new TextEncoder().encode(chunk));
             }
             controller.close();
-            record(200, Date.now() - startTime, null);
+            record(200, Date.now() - startTime, null, streamUsage);
             logged = true;
           } catch (error: any) {
             // Enqueueing into a cancelled stream throws, so check for the

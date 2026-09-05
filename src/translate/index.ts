@@ -6,6 +6,7 @@ import {
   transformClaudeStream,
   transformGeminiStream,
   passOpenAIStream,
+  type UsageSink,
 } from "./stream.js";
 
 /**
@@ -53,11 +54,13 @@ export function translateResponse(response: any, providerFormat: ProviderFormat)
 }
 
 /**
- * Get stream transformer for provider format
+ * Get stream transformer for provider format.
+ * Every transformer takes an optional sink that receives the token counts once
+ * the stream ends, since streamed usage is only known at the very end.
  */
 export function getStreamTransformer(
   providerFormat: ProviderFormat
-): (response: Response) => AsyncGenerator<string> {
+): (response: Response, onUsage?: UsageSink) => AsyncGenerator<string> {
   if (providerFormat === "claude") {
     return transformClaudeStream;
   } else if (providerFormat === "gemini") {
@@ -68,8 +71,11 @@ export function getStreamTransformer(
   return passOpenAIStream;
 }
 
+export type { UsageSink, StreamUsage } from "./stream.js";
+
 /**
- * Parse usage tokens from response
+ * Parse usage tokens from a non-streaming response.
+ * Streamed responses report usage through the transformer's sink instead.
  */
 export function parseUsage(
   response: any,

@@ -1,0 +1,238 @@
+/**
+ * Regressions for the streaming layer: SSE framing, per-provider transforms,
+ * and the token accounting that only exists once a stream ends.
+ *
+ * Streaming is how chat clients actually talk to this router, and none of it
+ * was covered — the parser dropped events on CRLF input and Gemini streaming
+ * could not work at all.
+ */
+import { createServer } from "node:http";
+import { parseSSE, transformClaudeStream, transformGeminiStream, passOpenAIStream } from "../src/translate/stream.js";
+import { getExecutor } from "../src/executors/index.js";
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+function sse(text: string): Response {
+  return new Response(new TextEncoder().encode(text), {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+async function collect<T>(gen: AsyncGenerator<T>): Promise<T[]> {
+  const out: T[] = [];
+  for await (const item of gen) out.push(item);
+  return out;
+}
+
+/** Pull the delta text a client would reassemble from OpenAI-shaped chunks. */
+function assemble(chunks: string[]): string {
+  return chunks
+    .join("")
+    .split("\n")
+    .filter((l) => l.startsWith("data:") && !l.includes("[DONE]"))
+    .map((l) => {
+      try { return JSON.parse(l.slice(5).trim())?.choices?.[0]?.delta?.content ?? ""; } catch { return ""; }
+    })
+    .join("");
+}
+
+// ── SSE framing ────────────────────────────────────────────────────────────
+// Each of these dropped or corrupted events before.
+
+const basic = await collect(parseSSE(sse("data: one\n\ndata: two\n\n")));
+check("parses consecutive events", basic.length === 2 && basic[1].data === "two", JSON.stringify(basic));
+
+// Every proxy and many Windows servers emit CRLF; this used to yield nothing.
+const crlf = await collect(parseSSE(sse("data: one\r\n\r\ndata: two\r\n\r\n")));
+check("CRLF framing is understood", crlf.length === 2 && crlf[0].data === "one", JSON.stringify(crlf));
+
+// The spec joins repeated data: fields with a newline; only the last survived.
+const multi = await collect(parseSSE(sse("data: line1\ndata: line2\n\n")));
+check("multi-line data is joined, not overwritten", multi[0]?.data === "line1\nline2", JSON.stringify(multi));
+
+// A stream cut off at EOF without its trailing blank line lost its last event.
+const unterminated = await collect(parseSSE(sse("data: first\n\ndata: last\n")));
+check("a final event without a blank line is emitted", unterminated.length === 2 && unterminated[1].data === "last", JSON.stringify(unterminated));
+
+// JSON payloads always contain colons; only the first may be the field separator.
+const colon = await collect(parseSSE(sse('data: {"a":"b: c"}\n\n')));
+check("a colon inside the payload is preserved", colon[0]?.data === '{"a":"b: c"}', JSON.stringify(colon));
+
+// Heartbeat comments must not be mistaken for data.
+const comment = await collect(parseSSE(sse(": keep-alive\n\ndata: real\n\n")));
+check("comment lines are ignored", comment.length === 1 && comment[0].data === "real", JSON.stringify(comment));
+
+// A multi-byte character split across reads must not be mangled.
+const bytes = new TextEncoder().encode('data: {"t":"日本語"}\n\n');
+const splitStream = new ReadableStream({
+  start(c) { c.enqueue(bytes.slice(0, 14)); c.enqueue(bytes.slice(14)); c.close(); },
+});
+const utf8 = await collect(parseSSE(new Response(splitStream)));
+check("UTF-8 split across chunks survives", utf8[0]?.data === '{"t":"日本語"}', JSON.stringify(utf8));
+
+const named = await collect(parseSSE(sse("event: message_stop\ndata: {}\n\n")));
+check("event names are captured", named[0]?.event === "message_stop", JSON.stringify(named));
+
+// ── Claude ─────────────────────────────────────────────────────────────────
+
+let claudeUsage: any = null;
+const claudeChunks = await collect(
+  transformClaudeStream(
+    sse(
+      'event: message_start\ndata: {"message":{"usage":{"input_tokens":42,"output_tokens":0}}}\n\n' +
+        'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"Hel"}}\n\n' +
+        'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"lo"}}\n\n' +
+        'event: message_delta\ndata: {"delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}\n\n' +
+        "event: message_stop\ndata: {}\n\n"
+    ),
+    (u) => (claudeUsage = u)
+  )
+);
+check("claude deltas reassemble", assemble(claudeChunks) === "Hello", JSON.stringify(assemble(claudeChunks)));
+
+// The OpenAI contract has every chunk of one completion share an id; a fresh
+// Date.now() per chunk made each delta look like a separate completion.
+const claudeIds = new Set(
+  claudeChunks.join("").split("\n").filter((l) => l.startsWith("data:") && !l.includes("[DONE]"))
+    .map((l) => { try { return JSON.parse(l.slice(5).trim()).id; } catch { return null; } })
+);
+check("all claude chunks share one id", claudeIds.size === 1, `${claudeIds.size} distinct id(s)`);
+check("claude stitches usage from both events", claudeUsage?.promptTokens === 42 && claudeUsage?.completionTokens === 7, JSON.stringify(claudeUsage));
+check("claude maps end_turn to stop", claudeChunks.join("").includes('"finish_reason":"stop"'));
+check("claude terminates with [DONE]", claudeChunks.join("").trimEnd().endsWith("data: [DONE]"));
+
+// ── Gemini ─────────────────────────────────────────────────────────────────
+// Gemini streaming was broken both ways: the URL asked for the JSON-array form
+// while the transformer expected newline-delimited JSON.
+
+const geminiExecutor = getExecutor("gemini");
+const streamUrl = geminiExecutor.buildUrl("gemini-2.0-flash", true);
+check("gemini stream URL requests SSE framing", streamUrl.includes("alt=sse"), streamUrl);
+check("gemini non-stream URL is unchanged", !geminiExecutor.buildUrl("gemini-2.0-flash", false).includes("alt=sse"));
+
+let geminiUsage: any = null;
+const geminiChunks = await collect(
+  transformGeminiStream(
+    sse(
+      'data: {"candidates":[{"content":{"parts":[{"text":"Hel"}]}}]}\n\n' +
+        'data: {"candidates":[{"content":{"parts":[{"text":"lo"}]}}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":3}}\n\n'
+    ),
+    (u) => (geminiUsage = u)
+  )
+);
+check("gemini SSE deltas reassemble", assemble(geminiChunks) === "Hello", JSON.stringify(assemble(geminiChunks)));
+check("gemini reports usage", geminiUsage?.promptTokens === 11 && geminiUsage?.completionTokens === 3, JSON.stringify(geminiUsage));
+
+const geminiSafety = await collect(
+  transformGeminiStream(sse('data: {"candidates":[{"finishReason":"SAFETY"}]}\n\n'))
+);
+check("gemini surfaces a non-STOP finish reason", geminiSafety.join("").includes('"finish_reason":"safety"'));
+
+const geminiStop = await collect(
+  transformGeminiStream(sse('data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}\n\n'))
+);
+check("gemini treats STOP as a normal end", !geminiStop.join("").includes('"finish_reason":"stop"'));
+
+// ── OpenAI passthrough ─────────────────────────────────────────────────────
+// Bytes must survive untouched: re-serialising would drop fields this router
+// does not model. A real deepseek stream carries reasoning_content.
+
+const raw =
+  'data: {"choices":[{"delta":{"reasoning_content":"thinking"}}]}\n\n' +
+  'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n' +
+  'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":89,"completion_tokens":9}}\n\n' +
+  "data: [DONE]\n\n";
+
+let openaiUsage: any = null;
+const passed = (await collect(passOpenAIStream(sse(raw), (u) => (openaiUsage = u)))).join("");
+check("openai passthrough is byte-exact", passed === raw, `${passed.length} vs ${raw.length} bytes`);
+check("passthrough keeps fields the router does not model", passed.includes("reasoning_content"));
+check("passthrough extracts usage", openaiUsage?.promptTokens === 89 && openaiUsage?.completionTokens === 9, JSON.stringify(openaiUsage));
+
+// A stream with no usage chunk must simply report nothing, not zeroes.
+let noUsage: any = "untouched";
+await collect(passOpenAIStream(sse('data: {"choices":[{"delta":{"content":"x"}}]}\n\ndata: [DONE]\n\n'), (u) => (noUsage = u)));
+check("no usage chunk leaves the sink unused", noUsage === "untouched", JSON.stringify(noUsage));
+
+// ── include_usage opt-in ───────────────────────────────────────────────────
+
+const openaiExecutor = getExecutor("openai");
+const streamBody = openaiExecutor.transformRequest("gpt-4o", { messages: [] }, true, { apiKey: "k" });
+check("streams ask for usage", streamBody.stream_options?.include_usage === true, JSON.stringify(streamBody.stream_options));
+
+const plainBody = openaiExecutor.transformRequest("gpt-4o", { messages: [] }, false, { apiKey: "k" });
+check("non-streams do not", plainBody.stream_options === undefined);
+
+const callerChoice = openaiExecutor.transformRequest(
+  "gpt-4o", { messages: [], stream_options: { include_usage: false } }, true, { apiKey: "k" }
+);
+check("a caller's own stream_options is respected", callerChoice.stream_options.include_usage === false);
+
+const claudeBody = getExecutor("anthropic").transformRequest("claude-x", { messages: [] }, true, { apiKey: "k" });
+check("stream_options is not sent to a non-OpenAI format", claudeBody.stream_options === undefined);
+
+// ── end to end: streamed usage reaches the usage log ────────────────────────
+
+const upstream = createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    const asked = JSON.parse(body || "{}").stream_options?.include_usage === true;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write('data: {"choices":[{"delta":{"content":"Hi"}}]}\r\n\r\n'); // CRLF on purpose
+    if (asked) {
+      res.write('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":31,"completion_tokens":5}}\r\n\r\n');
+    }
+    res.write("data: [DONE]\r\n\r\n");
+    res.end();
+  });
+});
+await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
+const upPort = (upstream.address() as any).port;
+
+const repos = await import("../src/store/repos.js");
+const conn = repos.createConnection({
+  provider: "custom", label: "stream-usage-fixture", authType: "apikey",
+  credentials: { apiKey: "no-auth" },
+  baseUrl: `http://127.0.0.1:${upPort}/v1/chat/completions`,
+  proxyIds: [], proxyStrategy: "none", enabled: true,
+  cooldownUntil: null, lastError: null, weight: 1, priority: 0,
+  models: [{ id: "stream-fixture", name: "stream-fixture" }],
+});
+
+const { executeFallback } = await import("../src/strategies/fallback.js");
+const { resolveDirectAll } = await import("../src/strategies/resolve.js");
+
+repos.clearUsageLogs();
+const targets = resolveDirectAll("custom", "stream-fixture").filter((t) => t.connection.id === conn.id);
+const streamed = await executeFallback(targets, {
+  model: "stream-fixture", messages: [{ role: "user", content: "hi" }], stream: true,
+});
+const streamedText = await streamed.response.text();
+check("router streams CRLF content through", streamedText.includes("Hi"), JSON.stringify(streamedText.slice(0, 60)));
+
+await new Promise((r) => setTimeout(r, 120));
+const row = repos.getUsageLogs(5)[0];
+check("streamed usage is logged, not zero", row?.promptTokens === 31 && row?.completionTokens === 5, `${row?.promptTokens}/${row?.completionTokens}`);
+
+repos.deleteConnection(conn.id);
+repos.clearUsageLogs();
+
+console.log("");
+console.log(`${pass} passing, ${fail} failing`);
+
+// Release handles and let Node exit on its own: process.exit() while the fake
+// server is closing and stdout is a pipe aborts inside libuv.
+await new Promise<void>((resolve) => upstream.close(() => resolve()));
+(await import("../src/store/db.js")).closeDb();
+process.exitCode = fail > 0 ? 1 : 0;
