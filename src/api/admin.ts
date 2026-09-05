@@ -804,7 +804,26 @@ admin.patch("/combos/:name", async (c) => {
     const invalid = validateCombo(data, existing);
     if (invalid) return c.json({ error: invalid }, 400);
 
+    /**
+     * A combo name is the model id clients send, so renaming has to follow the
+     * same rules as creating one. Omitting `name` keeps the current one.
+     */
+    let nextName = existing.name;
+    if (data.name !== undefined) {
+      nextName = String(data.name).trim();
+      if (!/^[a-zA-Z0-9._-]{1,48}$/.test(nextName)) {
+        return c.json(
+          { error: "Name may only use letters, numbers, dot, dash and underscore (max 48)" },
+          400
+        );
+      }
+      if (nextName !== existing.name && getComboByName(nextName)) {
+        return c.json({ error: `A combo named '${nextName}' already exists` }, 409);
+      }
+    }
+
     const combo = updateCombo(name, {
+      name: nextName,
       strategy: data.strategy ?? existing.strategy,
       models: data.models ?? existing.models,
       judgeModel: data.judgeModel ?? existing.judgeModel,

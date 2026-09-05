@@ -462,11 +462,46 @@ const duplicate = await req("/api/combos", {
 });
 check("a duplicate combo name is a 409", duplicate.status === 409, `got ${duplicate.status}`);
 
+// A combo name is the model id clients send, so renaming has to be reachable —
+// and has to obey the same rules as creating one.
+const comboRenamed = await req("/api/combos/admin-test-combo", {
+  method: "PATCH",
+  body: JSON.stringify({ name: "admin-test-renamed" }),
+});
+check("a combo can be renamed", comboRenamed.status === 200, `got ${comboRenamed.status}`);
+check("the renamed combo is retrievable", repos.getComboByName("admin-test-renamed") !== null);
+check("the old combo name is gone", repos.getComboByName("admin-test-combo") === null);
+
+const patchNoName = await req("/api/combos/admin-test-renamed", {
+  method: "PATCH",
+  body: JSON.stringify({ description: "still here" }),
+});
+check("a patch without a name keeps it", patchNoName.status === 200 && repos.getComboByName("admin-test-renamed")?.description === "still here");
+
+const badRename = await req("/api/combos/admin-test-renamed", {
+  method: "PATCH",
+  body: JSON.stringify({ name: "has spaces!" }),
+});
+check("a rename to an illegal name is rejected", badRename.status === 400, `got ${badRename.status}`);
+check("the rejected rename left the combo alone", repos.getComboByName("admin-test-renamed") !== null);
+
+await req("/api/combos", {
+  method: "POST",
+  body: JSON.stringify({ name: "admin-test-taken", strategy: "fallback", models: ["custom/admin-test-model"] }),
+});
+const collide = await req("/api/combos/admin-test-renamed", {
+  method: "PATCH",
+  body: JSON.stringify({ name: "admin-test-taken" }),
+});
+check("renaming onto an existing combo is a 409", collide.status === 409, `got ${collide.status}`);
+
 // ────────────────────────────────────────────────────────────────────────────────
 // Cleanup
 // ────────────────────────────────────────────────────────────────────────────────
 
 await req("/api/combos/admin-test-combo", { method: "DELETE" });
+await req("/api/combos/admin-test-renamed", { method: "DELETE" });
+await req("/api/combos/admin-test-taken", { method: "DELETE" });
 await req(`/api/proxies/${proxy.id}`, { method: "DELETE" });
 repos.deleteApiKey(key.apiKey.id);
 repos.deleteApiKey(bodylessId);

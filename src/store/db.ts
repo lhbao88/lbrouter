@@ -44,6 +44,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 3");
   }
 
+  if (version < 4) {
+    console.log("Running migration 004...");
+    migration004(db);
+    db.pragma("user_version = 4");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -53,6 +59,13 @@ function addColumn(db: Database.Database, table: string, column: string, definit
   if (!cols.some((c) => c.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+}
+
+function migration004(db: Database.Database) {
+  // Attribute each request to the client API key that made it. Nullable because
+  // existing rows have no answer and internal calls have no client key.
+  addColumn(db, "usage", "apiKeyId", "TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_usage_apikey ON usage(apiKeyId)");
 }
 
 function migration003(db: Database.Database) {
@@ -199,7 +212,8 @@ function migration001(db: Database.Database) {
       latencyMs INTEGER NOT NULL,
       promptTokens INTEGER NOT NULL DEFAULT 0,
       completionTokens INTEGER NOT NULL DEFAULT 0,
-      error TEXT
+      error TEXT,
+      apiKeyId TEXT
     );
 
     -- Settings (key/value)
@@ -212,6 +226,7 @@ function migration001(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage(ts);
     CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage(provider);
     CREATE INDEX IF NOT EXISTS idx_usage_connection ON usage(connectionId);
+    CREATE INDEX IF NOT EXISTS idx_usage_apikey ON usage(apiKeyId);
   `);
 }
 

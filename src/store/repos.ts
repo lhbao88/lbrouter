@@ -81,16 +81,23 @@ function safeParseJson<T>(value: string | null | undefined, fallback: T): T {
 
 function rowToProxy(row: any): Proxy {
   let url = "";
+  let corrupt = false;
   try {
     url = decrypt(row.url);
   } catch {
-    url = "";
+    // Same situation as a connection's credentials: readable again once the
+    // original ENCRYPTION_KEY is restored, so say so instead of showing a proxy
+    // with a mysteriously empty URL.
+    corrupt = true;
   }
   return {
     ...row,
     url,
     isActive: row.isActive === 1,
     strictProxy: row.strictProxy === 1,
+    lastError: corrupt
+      ? "Proxy URL unreadable (ENCRYPTION_KEY changed) — please re-enter it"
+      : row.lastError,
   };
 }
 
@@ -185,11 +192,24 @@ export function createProxy(data: NewProxy): Proxy {
 
 export function updateProxy(id: string, data: Partial<Proxy>): Proxy | null {
   const db = getDb();
-  const existing = getProxyById(id);
-  if (!existing) return null;
+  const row = db.prepare("SELECT * FROM proxies WHERE id = ?").get(id) as any;
+  if (!row) return null;
+  const existing = rowToProxy(row);
 
   const now = new Date().toISOString();
   const updated: Proxy = { ...existing, ...data, updatedAt: now };
+
+  /**
+   * Same rule as connections: an unreadable URL must survive an unrelated edit.
+   *
+   * rowToProxy reports "" when the ciphertext will not decrypt, and encrypting
+   * that back over the row turned "cannot read this yet" into a permanently
+   * blank proxy — which then also fails URL parsing everywhere downstream.
+   */
+  const url = data.url !== undefined ? encrypt(updated.url) : row.url;
+
+  // Synthesized above for a corrupt row, so it must not be written back.
+  const lastError = data.lastError !== undefined ? updated.lastError : row.lastError;
 
   db.prepare(`
     UPDATE proxies SET
@@ -198,7 +218,7 @@ export function updateProxy(id: string, data: Partial<Proxy>): Proxy | null {
     WHERE id = ?
   `).run(
     updated.name,
-    encrypt(updated.url),
+    url,
     updated.type,
     updated.noProxy,
     updated.isActive ? 1 : 0,
@@ -206,12 +226,12 @@ export function updateProxy(id: string, data: Partial<Proxy>): Proxy | null {
     updated.testStatus,
     updated.lastTestedAt,
     updated.lastEgressIp,
-    updated.lastError,
+    lastError,
     now,
     id
   );
 
-  return updated;
+  return { ...updated, lastError };
 }
 
 export function deleteProxy(id: string): boolean {
@@ -373,11 +393,37 @@ export function createConnection(data: NewConnection): Connection {
 
 export function updateConnection(id: string, data: Partial<Connection>): Connection | null {
   const db = getDb();
-  const existing = getConnectionById(id);
-  if (!existing) return null;
+  const row = db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as any;
+  if (!row) return null;
+  const existing = rowToConnection(row);
 
   const now = new Date().toISOString();
   const updated: Connection = { ...existing, ...data, updatedAt: now };
+
+  /**
+   * Never re-encrypt credentials the caller did not supply.
+   *
+   * When the stored ciphertext cannot be decrypted — an ENCRYPTION_KEY that
+   * changed, a restored .env — rowToConnection reports `{}` so one bad row does
+   * not break every list endpoint. Feeding that back through here on an unrelated
+   * update (a rename, an enable toggle, a stats reset) encrypted `{}` over the
+   * original ciphertext and destroyed a credential that was merely unreadable:
+   * putting the right key back could no longer recover it.
+   *
+   * Reusing the stored column verbatim also avoids re-encrypting a working
+   * credential on every single update, which is pointless churn.
+   */
+  const credentials =
+    data.credentials !== undefined
+      ? encrypt(JSON.stringify(updated.credentials))
+      : row.credentials;
+
+  /**
+   * lastError is synthesized for a corrupt row, so it must not be written back
+   * either — otherwise the "please re-enter them" marker becomes the permanent
+   * stored error even after the key is restored.
+   */
+  const lastError = data.lastError !== undefined ? updated.lastError : row.lastError;
 
   db.prepare(`
     UPDATE connections SET
@@ -389,13 +435,13 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     updated.provider,
     updated.label,
     updated.authType,
-    encrypt(JSON.stringify(updated.credentials)),
+    credentials,
     updated.baseUrl ?? "",
     JSON.stringify(updated.proxyIds || []),
     updated.proxyStrategy,
     updated.enabled ? 1 : 0,
     updated.cooldownUntil,
-    updated.lastError,
+    lastError,
     updated.weight ?? 1,
     updated.priority ?? 0,
     JSON.stringify(updated.models ?? []),
@@ -404,7 +450,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     id
   );
 
-  return updated;
+  return { ...updated, lastError };
 }
 
 /**
@@ -512,14 +558,27 @@ export function updateCombo(name: string, data: Partial<Combo>): Combo | null {
   if (!existing) return null;
 
   const now = new Date().toISOString();
-  const updated: Combo = { ...existing, ...data, updatedAt: now };
+  const nextName = typeof data.name === "string" && data.name.trim() ? data.name.trim() : existing.name;
+  const updated: Combo = { ...existing, ...data, name: nextName, updatedAt: now };
+
+  /**
+   * `name` is the primary key, so a rename has to be written explicitly.
+   *
+   * The UPDATE used to leave the column out while this function still returned
+   * the new name: a rename reported success, changed nothing in the database,
+   * and the caller then held a Combo whose name matched no row at all.
+   */
+  if (nextName !== existing.name && getComboByName(nextName)) {
+    throw new Error(`A combo named '${nextName}' already exists`);
+  }
 
   db.prepare(`
     UPDATE combos SET
-      strategy = ?, models = ?, judgeModel = ?, stickyLimit = ?, tuning = ?,
+      name = ?, strategy = ?, models = ?, judgeModel = ?, stickyLimit = ?, tuning = ?,
       weights = ?, description = ?, updatedAt = ?
     WHERE name = ?
   `).run(
+    nextName,
     updated.strategy,
     JSON.stringify(updated.models),
     updated.judgeModel || null,
@@ -643,8 +702,8 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
   db.prepare(`
     INSERT INTO usage (
       id, ts, combo, model, provider, connectionId, proxyId,
-      status, latencyMs, promptTokens, completionTokens, error
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      status, latencyMs, promptTokens, completionTokens, error, apiKeyId
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     data.ts,
@@ -657,15 +716,26 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     data.latencyMs,
     data.promptTokens,
     data.completionTokens,
-    data.error ?? null
+    data.error ?? null,
+    data.apiKeyId ?? null
   );
 }
 
-export function getUsageLogs(limit = 100): UsageLog[] {
+/** A usage row plus the label of the key that made the request, for display. */
+export type UsageLogView = UsageLog & { keyLabel: string | null };
+
+export function getUsageLogs(limit = 100): UsageLogView[] {
   const db = getDb();
+  // Clamped here as well as at the route: a negative LIMIT means *unlimited* in
+  // SQLite, so an unclamped caller anywhere would load the whole table.
+  const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
   return db
-    .prepare("SELECT * FROM usage ORDER BY ts DESC LIMIT ?")
-    .all(limit) as UsageLog[];
+    .prepare(`
+      SELECT u.*, k.label AS keyLabel
+      FROM usage u LEFT JOIN api_keys k ON k.id = u.apiKeyId
+      ORDER BY u.ts DESC LIMIT ?
+    `)
+    .all(safeLimit) as UsageLogView[];
 }
 
 export interface UsageSummary {
@@ -686,12 +756,23 @@ export interface UsageSummary {
     avgLatencyMs: number;
   }>;
   byModel: Array<{ model: string; requests: number; failures: number }>;
+  /** Spend per client key, so a runaway app can be identified from the log. */
+  byKey: Array<{
+    apiKeyId: string | null;
+    keyLabel: string | null;
+    requests: number;
+    failures: number;
+    promptTokens: number;
+    completionTokens: number;
+  }>;
   daily: Array<{ day: string; requests: number; failures: number }>;
 }
 
 export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
   const db = getDb();
-  const since = new Date(Date.now() - sinceHours * 3600_000).toISOString();
+  // new Date(NaN).toISOString() throws, which would surface as a bare 500.
+  const hours = Number.isFinite(sinceHours) && sinceHours > 0 ? sinceHours : 24 * 7;
+  const since = new Date(Date.now() - hours * 3600_000).toISOString();
 
   const totals = db
     .prepare(`
@@ -729,6 +810,19 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
     `)
     .all(since) as any[];
 
+  const byKey = db
+    .prepare(`
+      SELECT u.apiKeyId AS apiKeyId, k.label AS keyLabel,
+        COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
+        COALESCE(SUM(u.completionTokens), 0) AS completionTokens
+      FROM usage u LEFT JOIN api_keys k ON k.id = u.apiKeyId
+      WHERE u.ts >= ?
+      GROUP BY u.apiKeyId ORDER BY requests DESC LIMIT 20
+    `)
+    .all(since) as any[];
+
   const daily = db
     .prepare(`
       SELECT substr(ts, 1, 10) AS day,
@@ -750,6 +844,7 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
     },
     byProvider: byProvider.map((r) => ({ ...r, avgLatencyMs: Math.round(r.avgLatencyMs) })),
     byModel,
+    byKey,
     daily,
   };
 }

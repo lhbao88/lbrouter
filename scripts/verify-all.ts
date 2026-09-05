@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 const SCRIPTS = [
+  "verify-store",
   "verify-balance",
   "verify-strategies",
   "verify-fallback",

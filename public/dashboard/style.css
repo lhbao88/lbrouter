@@ -286,6 +286,57 @@ select { cursor: pointer; appearance: none;
 .usage-stat b { display: block; font-size: 20px; font-weight: 600; letter-spacing: -0.5px; }
 .usage-stat span { color: var(--text-faint); font-size: 12px; }
 
+.usage-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.breakdown {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  min-width: 0;
+}
+.breakdown h4 {
+  margin: 0 0 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-faint);
+}
+.breakdown-row + .breakdown-row { margin-top: 10px; }
+.breakdown-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  margin-bottom: 5px;
+}
+.breakdown-name {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.breakdown-num {
+  flex: none;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.breakdown-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+  display: flex;
+}
+.breakdown-bar i { display: block; height: 100%; background: var(--accent); }
+.breakdown-bar i.fail { background: var(--err); }
+.breakdown-empty { color: var(--text-faint); font-size: 12px; }
+
 table.log {
   width: 100%;
   border-collapse: collapse;

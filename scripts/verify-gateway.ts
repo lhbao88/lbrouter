@@ -144,6 +144,11 @@ check(
 const { key: apiKey, apiKey: keyRow } = repos.createApiKey("gw-verify-key");
 const { app } = await import("../src/index.js");
 
+// Everything logged from here on came through the real route, so it must carry
+// the key. The direct executeFallback call above deliberately has none, and the
+// database may already hold rows from a previous run.
+const preRouteIds = new Set(repos.getUsageLogs(1000).map((l) => l.id));
+
 const res = await app.request("/v1/chat/completions", {
   method: "POST",
   headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
@@ -312,7 +317,37 @@ const retrieveMissing = await app.request("/v1/models/definitely-not-a-model", {
 check("an unknown model retrieve is a 404", retrieveMissing.status === 404, `status ${retrieveMissing.status}`);
 
 // ────────────────────────────────────────────────────────────────────────────────
-// 7. OAuth redirect URI
+// 7. Usage attribution
+// ────────────────────────────────────────────────────────────────────────────────
+// Every row above was written by a real request through the real route. Without
+// the key on the row the log answers "what did brouter spend" but never "which
+// app spent it", so a runaway script cannot be identified from the log at all.
+
+const gwLogs = repos
+  .getUsageLogs(1000)
+  .filter((l) => l.connectionId === conn.id && !preRouteIds.has(l.id));
+check("the gateway logged the requests it served", gwLogs.length > 0, `${gwLogs.length} row(s)`);
+check(
+  "every gateway row names the key that made it",
+  gwLogs.length > 0 && gwLogs.every((l) => l.apiKeyId === keyRow.id),
+  `${gwLogs.filter((l) => l.apiKeyId !== keyRow.id).length} unattributed`
+);
+check(
+  "the key label is joined onto the row",
+  gwLogs.every((l) => l.keyLabel === "gw-verify-key")
+);
+check(
+  "a combo request records the combo it came through",
+  gwLogs.some((l) => l.combo === "gw-bare-combo"),
+  [...new Set(gwLogs.map((l) => l.combo))].join(", ")
+);
+check(
+  "a direct request records no combo",
+  gwLogs.some((l) => l.combo === null)
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 8. OAuth redirect URI
 // ────────────────────────────────────────────────────────────────────────────────
 // A wildcard bind address must not end up in a URL handed to a browser.
 

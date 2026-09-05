@@ -109,10 +109,16 @@ v1.post("/chat/completions", async (c) => {
       );
     }
 
+    /**
+     * Every usage row is attributed to the key that made the request, so spend
+     * can be traced back to the app that caused it.
+     */
+    const apiKeyId = c.get("apiKey")?.id ?? null;
+
     // Direct model — plain fallback across every key of that provider
     if (resolved.type === "direct") {
       const { executeFallback } = await import("../strategies/fallback.js");
-      const result = await executeFallback(resolved.targets, body, "openai");
+      const result = await executeFallback(resolved.targets, body, "openai", { apiKeyId });
       return passthrough(result.response);
     }
 
@@ -129,6 +135,7 @@ v1.post("/chat/completions", async (c) => {
         const { executeFallback } = await import("../strategies/fallback.js");
         const result = await executeFallback(resolved.targets, body, "openai", {
           combo: combo.name,
+          apiKeyId,
         });
         return passthrough(result.response);
       }
@@ -140,14 +147,17 @@ v1.post("/chat/completions", async (c) => {
           resolved.targets,
           body,
           combo.stickyLimit || 1,
-          "openai"
+          "openai",
+          { apiKeyId }
         );
         return passthrough(result.response);
       }
 
       case "weighted": {
         const { executeWeighted } = await import("../strategies/weighted.js");
-        const result = await executeWeighted(combo.name, resolved.targets, body, "openai");
+        const result = await executeWeighted(combo.name, resolved.targets, body, "openai", {
+          apiKeyId,
+        });
         return passthrough(result.response);
       }
 
@@ -183,7 +193,8 @@ v1.post("/chat/completions", async (c) => {
           resolved.judgeTarget,
           body,
           combo.tuning,
-          "openai"
+          "openai",
+          { combo: combo.name, apiKeyId }
         );
         return passthrough(result.response);
       }

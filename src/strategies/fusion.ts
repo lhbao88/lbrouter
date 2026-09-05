@@ -1,5 +1,5 @@
 import type { ResolvedTarget, FusionTuning } from "../types.js";
-import { executeFallback, type FallbackResult } from "./fallback.js";
+import { executeFallback, type FallbackOptions } from "./fallback.js";
 
 export interface FusionResult {
   response: Response;
@@ -52,7 +52,8 @@ export async function executeFusion(
   judgeTarget: ResolvedTarget,
   body: any,
   tuning?: FusionTuning,
-  inboundFormat: "openai" = "openai"
+  inboundFormat: "openai" = "openai",
+  options: FallbackOptions = {}
 ): Promise<FusionResult> {
   const config = { ...DEFAULT_TUNING, ...tuning };
 
@@ -71,7 +72,7 @@ export async function executeFusion(
   const panelPromises: Array<Promise<PanelOutcome>> = targets.map(async (target) => {
     const startTime = Date.now();
     try {
-      const result = await executeFallback([target], body, inboundFormat);
+      const result = await executeFallback([target], body, inboundFormat, options);
       const responseJson = (await result.response.json()) as {
         choices?: unknown[];
         error?: { message?: string };
@@ -194,7 +195,13 @@ export async function executeFusion(
   };
 
   try {
-    const judgeResult = await executeFallback([judgeTarget], judgeBody, inboundFormat);
+    /**
+     * The judge's own tokens are charged to the same combo and client key as the
+     * panel. Passing no options here left the judge's spend — a full extra
+     * request per fusion call — as an unattributed row in the usage log, so the
+     * reported cost of a fusion combo was always short by the judge.
+     */
+    const judgeResult = await executeFallback([judgeTarget], judgeBody, inboundFormat, options);
     const judgeResponse = (await judgeResult.response.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };

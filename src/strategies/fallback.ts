@@ -21,6 +21,8 @@ export interface FallbackResult {
 export interface FallbackOptions {
   /** Combo name recorded in usage logs, when the call came through a combo. */
   combo?: string | null;
+  /** Client API key recorded in usage logs, so spend is attributable. */
+  apiKeyId?: string | null;
 }
 
 /**
@@ -37,6 +39,7 @@ export async function executeFallback(
   }
 
   const combo = options.combo ?? null;
+  const apiKeyId = options.apiKeyId ?? null;
   const errors: string[] = [];
 
   for (let i = 0; i < targets.length; i++) {
@@ -65,6 +68,7 @@ export async function executeFallback(
         provider: target.provider,
         connectionId: target.connection.id,
         proxyId: target.proxy?.id || null,
+        apiKeyId,
         status,
         latencyMs,
         promptTokens: usage?.promptTokens ?? 0,

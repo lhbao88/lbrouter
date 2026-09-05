@@ -1,5 +1,5 @@
 import type { ResolvedTarget } from "../types.js";
-import { executeFallback, type FallbackResult } from "./fallback.js";
+import { executeFallback, type FallbackOptions, type FallbackResult } from "./fallback.js";
 
 // Round-robin state per combo
 const rotateState = new Map<string, number>();
@@ -12,7 +12,8 @@ export async function executeRoundRobin(
   targets: ResolvedTarget[],
   body: any,
   stickyLimit: number = 1,
-  inboundFormat: "openai" = "openai"
+  inboundFormat: "openai" = "openai",
+  options: FallbackOptions = {}
 ): Promise<FallbackResult> {
   if (targets.length === 0) {
     throw new Error("No targets available");
@@ -20,7 +21,7 @@ export async function executeRoundRobin(
 
   // Single target — direct fallback
   if (targets.length === 1) {
-    return executeFallback(targets, body, inboundFormat, { combo: comboName });
+    return executeFallback(targets, body, inboundFormat, { ...options, combo: comboName });
   }
 
   // Get rotation state
@@ -38,7 +39,7 @@ export async function executeRoundRobin(
     ...targets.slice(index + 1),
   ];
 
-  return executeFallback(fallbackList, body, inboundFormat, { combo: comboName });
+  return executeFallback(fallbackList, body, inboundFormat, { ...options, combo: comboName });
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { ResolvedTarget } from "../types.js";
-import { executeFallback, type FallbackResult } from "./fallback.js";
+import { executeFallback, type FallbackOptions, type FallbackResult } from "./fallback.js";
 
 /**
  * Weighted strategy: pick one target at random, biased by weight, then use the
@@ -13,13 +13,15 @@ export async function executeWeighted(
   comboName: string,
   targets: ResolvedTarget[],
   body: any,
-  inboundFormat: "openai" = "openai"
+  inboundFormat: "openai" = "openai",
+  options: FallbackOptions = {}
 ): Promise<FallbackResult> {
   if (targets.length === 0) {
     throw new Error("No targets available");
   }
 
   return executeFallback(weightedOrder(targets), body, inboundFormat, {
+    ...options,
     combo: comboName,
   });
 }

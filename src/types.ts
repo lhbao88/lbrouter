@@ -243,6 +243,15 @@ export interface UsageLog {
   provider: string;
   connectionId: string;
   proxyId: string | null;
+  /**
+   * Which of your own API keys made the request.
+   *
+   * Without it the usage log answers "what did brouter spend" but never "which
+   * app spent it", so a key that has gone rogue — a loop in a script, a leaked
+   * key — cannot be identified from the log at all. Null for requests that
+   * predate the column and for internal calls with no client key.
+   */
+  apiKeyId: string | null;
   status: number;
   latencyMs: number;
   promptTokens: number;

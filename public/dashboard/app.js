@@ -815,17 +815,16 @@ async function comboForm({ mode, groups, combo }) {
   const values = await Modal.form(
     mode === "create" ? "New combo" : `Edit @${combo.name}`,
     [
-      ...(mode === "create"
-        ? [
-            {
-              name: "name",
-              label: "Name",
-              value: "",
-              placeholder: "e.g. smart, cheap, daily-driver",
-              hint: "Your apps will call this as <code>@name</code> in the model field.",
-            },
-          ]
-        : []),
+      {
+        name: "name",
+        label: "Name",
+        value: combo?.name || "",
+        placeholder: "e.g. smart, cheap, daily-driver",
+        hint:
+          mode === "create"
+            ? "Your apps will call this as <code>@name</code> in the model field."
+            : "Renaming changes the model name your apps send — update them too.",
+      },
       {
         name: "strategy",
         label: "Strategy",
@@ -879,8 +878,8 @@ async function comboForm({ mode, groups, combo }) {
       wide: true,
       submitLabel: mode === "create" ? "Create combo" : "Save changes",
       validate: (v) => {
-        if (mode === "create" && !v.name) return "Give the combo a name.";
-        if (mode === "create" && !/^[a-zA-Z0-9._-]+$/.test(v.name)) {
+        if (!v.name) return "Give the combo a name.";
+        if (!/^[a-zA-Z0-9._-]+$/.test(v.name)) {
           return "Name may only use letters, numbers, dot, dash and underscore.";
         }
         if (!v.models || v.models.length === 0) return "Select at least one model.";
@@ -896,6 +895,7 @@ async function comboForm({ mode, groups, combo }) {
   if (!values) return;
 
   const payload = {
+    name: values.name,
     strategy: values.strategy,
     models: values.models,
     judgeModel: values.judgeModel || undefined,
@@ -905,16 +905,20 @@ async function comboForm({ mode, groups, combo }) {
 
   try {
     if (mode === "create") {
-      await apiPost("/combos", { name: values.name, ...payload });
+      await apiPost("/combos", payload);
       Toast.ok(`Created @${values.name}.`);
     } else {
+      // The URL addresses the combo by its current name; the payload carries the
+      // new one, so a rename is just another field on the same request.
       await apiPatch(`/combos/${encodeURIComponent(combo.name)}`, payload);
-      Toast.ok("Combo saved.");
+      Toast.ok(
+        values.name === combo.name ? "Combo saved." : `Renamed to @${values.name}.`
+      );
     }
     await refreshAll();
 
     if (values.strategy === "weighted") {
-      await editComboWeights(mode === "create" ? values.name : combo.name);
+      await editComboWeights(values.name);
     }
   } catch (error) {
     Modal.alert("Could not save combo", error.message);
@@ -1369,6 +1373,14 @@ async function loadUsage() {
       <div class="usage-stat"><b>${t.failures}</b><span>failures</span></div>
     `;
 
+    document.getElementById("usageBreakdown").innerHTML = [
+      breakdownCard("By provider", summary.byProvider, (r) => r.provider),
+      breakdownCard("By model", summary.byModel, (r) => r.model),
+      // Answers "which of my apps is spending this", which the log alone cannot.
+      breakdownCard("By key", summary.byKey, (r) => r.keyLabel || "(no key)"),
+      dailyCard(summary.daily),
+    ].join("");
+
     const host = document.getElementById("usageList");
 
     if (logs.length === 0) {
@@ -1383,7 +1395,7 @@ async function loadUsage() {
     host.innerHTML = `
       <div class="table-wrap"><table class="log">
         <thead><tr>
-          <th>Time</th><th>Model</th><th>Combo</th><th>Status</th><th>Latency</th><th>Tokens</th><th>Error</th>
+          <th>Time</th><th>Model</th><th>Combo</th><th>Key</th><th>Status</th><th>Latency</th><th>Tokens</th><th>Error</th>
         </tr></thead>
         <tbody>
           ${logs
@@ -1393,6 +1405,7 @@ async function loadUsage() {
               <td>${new Date(log.ts).toLocaleTimeString()}</td>
               <td class="mono">${Modal.escape(log.model)}</td>
               <td>${log.combo ? `@${Modal.escape(log.combo)}` : "—"}</td>
+              <td>${log.keyLabel ? Modal.escape(log.keyLabel) : log.apiKeyId ? "(deleted key)" : "—"}</td>
               <td>${statusBadge(log.status)}</td>
               <td>${log.latencyMs}ms</td>
               <td>${log.promptTokens + log.completionTokens || "—"}</td>
@@ -1405,6 +1418,54 @@ async function loadUsage() {
   } catch (error) {
     if (error.message !== "Unauthorized") Toast.err(error.message);
   }
+}
+
+/**
+ * One breakdown panel: rows sorted by volume, each with a proportional bar whose
+ * red segment is the failures. The summary endpoint has always returned these
+ * three groupings; nothing displayed them, so the tab showed 200 raw log lines
+ * and no way to see where the traffic actually went.
+ */
+function breakdownCard(title, rows, labelOf) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return `<div class="breakdown"><h4>${title}</h4><div class="breakdown-empty">No data yet</div></div>`;
+  }
+
+  const max = Math.max(...rows.map((r) => r.requests || 0), 1);
+  const body = rows
+    .slice(0, 8)
+    .map((row) => {
+      const requests = row.requests || 0;
+      const failures = row.failures || 0;
+      const width = (requests / max) * 100;
+      // Split the same bar so a mostly-failing row is obvious at a glance.
+      const failWidth = requests ? (failures / requests) * width : 0;
+      const label = labelOf(row);
+      return `
+        <div class="breakdown-row">
+          <div class="breakdown-head">
+            <span class="breakdown-name" title="${Modal.escape(label)}">${Modal.escape(label)}</span>
+            <span class="breakdown-num">${requests}${failures ? ` · ${failures} fail` : ""}</span>
+          </div>
+          <div class="breakdown-bar">
+            <i style="width:${(width - failWidth).toFixed(1)}%"></i>
+            <i class="fail" style="width:${failWidth.toFixed(1)}%"></i>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  return `<div class="breakdown"><h4>${title}</h4>${body}</div>`;
+}
+
+/** Requests per day over the selected window. */
+function dailyCard(daily) {
+  if (!Array.isArray(daily) || daily.length === 0) {
+    return `<div class="breakdown"><h4>Per day</h4><div class="breakdown-empty">No data yet</div></div>`;
+  }
+  // Newest last reads naturally as a timeline, but the most recent days matter
+  // most, so keep the tail rather than the head when there are many.
+  return breakdownCard("Per day", daily.slice(-8), (r) => r.day);
 }
 
 function statusBadge(status) {

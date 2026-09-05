@@ -1,0 +1,347 @@
+/**
+ * Regressions for the store layer — the file every other module depends on.
+ *
+ * Two of these cover silent *data loss*: a credential or proxy URL that was
+ * merely unreadable (ENCRYPTION_KEY changed, .env restored from a backup) used
+ * to be permanently overwritten by any unrelated update. The rest cover the
+ * places where a bad argument became a 500 instead of a clamped default, the
+ * combo rename that reported success without changing a row, and the usage
+ * attribution that answers "which app spent this".
+ *
+ * Runs against a throwaway database so nothing here touches real data.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes } from "node:crypto";
+
+const TEMP_DATA_DIR = mkdtempSync(join(tmpdir(), "brouter-store-"));
+process.env.DATA_DIR = TEMP_DATA_DIR;
+
+// config.ts reads DATA_DIR at module load, so every src import comes after this.
+const { config } = await import("../src/config.js");
+const repos = await import("../src/store/repos.js");
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+const REAL_KEY = config.ENCRYPTION_KEY;
+const OTHER_KEY = randomBytes(32).toString("hex");
+
+/** Run `fn` as though the process had been started with a different key. */
+function withWrongKey<T>(fn: () => T): T {
+  (config as any).ENCRYPTION_KEY = OTHER_KEY;
+  try {
+    return fn();
+  } finally {
+    (config as any).ENCRYPTION_KEY = REAL_KEY;
+  }
+}
+
+function newConnection(label: string, apiKey: string) {
+  return repos.createConnection({
+    provider: "custom",
+    label,
+    authType: "apikey",
+    credentials: { apiKey },
+    baseUrl: "http://127.0.0.1:1/v1/chat/completions",
+    proxyIds: [],
+    proxyStrategy: "none",
+    enabled: true,
+    cooldownUntil: null,
+    lastError: null,
+    weight: 1,
+    priority: 0,
+    models: [],
+  });
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 1. Credentials survive an unrelated update
+// ────────────────────────────────────────────────────────────────────────────────
+
+const c1 = newConnection("store-creds", "sk-secret-value");
+
+repos.updateConnection(c1.id, { label: "store-creds-renamed" });
+check(
+  "a rename keeps the credential",
+  repos.getConnectionById(c1.id)?.credentials.apiKey === "sk-secret-value"
+);
+
+repos.updateConnection(c1.id, { enabled: false });
+repos.updateConnection(c1.id, { enabled: true });
+check(
+  "an enable toggle keeps the credential",
+  repos.getConnectionById(c1.id)?.credentials.apiKey === "sk-secret-value"
+);
+
+// The data-loss case. Under the wrong key the row reads as `{}`; writing that
+// back destroyed the ciphertext, so restoring the right key recovered nothing.
+withWrongKey(() => {
+  const unreadable = repos.getConnectionById(c1.id);
+  check(
+    "an unreadable credential reads as empty rather than throwing",
+    unreadable !== null && Object.keys(unreadable.credentials).length === 0
+  );
+  check(
+    "an unreadable credential is reported as needing re-entry",
+    /ENCRYPTION_KEY/.test(unreadable?.lastError ?? ""),
+    unreadable?.lastError ?? "(none)"
+  );
+  // Exactly the kind of write the app makes on its own: a cooldown, a stats bump.
+  repos.updateConnection(c1.id, { cooldownUntil: null, enabled: true });
+});
+
+check(
+  "a credential unreadable at update time is not destroyed",
+  repos.getConnectionById(c1.id)?.credentials.apiKey === "sk-secret-value",
+  repos.getConnectionById(c1.id)?.credentials.apiKey ?? "(lost)"
+);
+check(
+  "the re-entry marker is not persisted as the stored error",
+  repos.getConnectionById(c1.id)?.lastError === null,
+  String(repos.getConnectionById(c1.id)?.lastError)
+);
+
+// An explicitly supplied credential is still written.
+repos.updateConnection(c1.id, { credentials: { apiKey: "sk-rotated" } });
+check(
+  "an explicit credential update is written",
+  repos.getConnectionById(c1.id)?.credentials.apiKey === "sk-rotated"
+);
+
+// recordConnectionResult goes through its own UPDATE; it must not clobber either.
+repos.recordConnectionResult(c1.id, { ok: true, latencyMs: 12 });
+check(
+  "recording a result keeps the credential",
+  repos.getConnectionById(c1.id)?.credentials.apiKey === "sk-rotated"
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 2. Proxy URLs survive an unrelated update
+// ────────────────────────────────────────────────────────────────────────────────
+
+const p1 = repos.createProxy({
+  name: "store-proxy",
+  url: "http://user:pass@127.0.0.1:8888",
+  type: "http",
+  noProxy: "",
+  isActive: true,
+  strictProxy: false,
+});
+
+repos.updateProxy(p1.id, { name: "store-proxy-renamed" });
+check(
+  "a proxy rename keeps the URL",
+  repos.getProxyById(p1.id)?.url === "http://user:pass@127.0.0.1:8888"
+);
+
+withWrongKey(() => {
+  const unreadable = repos.getProxyById(p1.id);
+  check("an unreadable proxy URL reads as empty", unreadable?.url === "");
+  check(
+    "an unreadable proxy URL is reported as needing re-entry",
+    /ENCRYPTION_KEY/.test(unreadable?.lastError ?? ""),
+    unreadable?.lastError ?? "(none)"
+  );
+  repos.updateProxy(p1.id, { testStatus: "fail", lastTestedAt: new Date().toISOString() });
+});
+
+check(
+  "a proxy URL unreadable at update time is not destroyed",
+  repos.getProxyById(p1.id)?.url === "http://user:pass@127.0.0.1:8888",
+  repos.getProxyById(p1.id)?.url || "(lost)"
+);
+check(
+  "the proxy re-entry marker is not persisted",
+  repos.getProxyById(p1.id)?.lastError === null,
+  String(repos.getProxyById(p1.id)?.lastError)
+);
+
+repos.updateProxy(p1.id, { url: "socks5://127.0.0.1:1080" });
+check("an explicit proxy URL update is written", repos.getProxyById(p1.id)?.url === "socks5://127.0.0.1:1080");
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 3. Combo rename
+// ────────────────────────────────────────────────────────────────────────────────
+
+repos.createCombo({
+  name: "store-combo",
+  strategy: "fallback",
+  models: ["custom/m1"],
+  judgeModel: undefined,
+  stickyLimit: 1,
+  tuning: undefined,
+  weights: undefined,
+  description: "before",
+});
+
+const renamed = repos.updateCombo("store-combo", { name: "store-combo-2", description: "after" });
+check("updateCombo reports the new name", renamed?.name === "store-combo-2", String(renamed?.name));
+check("the row is actually renamed", repos.getComboByName("store-combo-2") !== null);
+check("the old name no longer resolves", repos.getComboByName("store-combo") === null);
+check(
+  "other fields still update alongside a rename",
+  repos.getComboByName("store-combo-2")?.description === "after"
+);
+
+// Omitting `name` must not blank it out.
+repos.updateCombo("store-combo-2", { description: "kept" });
+check("an update without a name keeps it", repos.getComboByName("store-combo-2") !== null);
+
+repos.createCombo({
+  name: "store-combo-taken",
+  strategy: "fallback",
+  models: ["custom/m1"],
+  judgeModel: undefined,
+  stickyLimit: 1,
+  tuning: undefined,
+  weights: undefined,
+  description: undefined,
+});
+let collided = false;
+try {
+  repos.updateCombo("store-combo-2", { name: "store-combo-taken" });
+} catch {
+  collided = true;
+}
+check("renaming onto an existing name is refused", collided);
+check("the refused rename left both combos intact", repos.getComboByName("store-combo-2") !== null);
+
+check("updating a missing combo returns null", repos.updateCombo("no-such-combo", {}) === null);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 4. Usage attribution
+// ────────────────────────────────────────────────────────────────────────────────
+
+const { apiKey: keyA } = repos.createApiKey("store-key-a");
+const { apiKey: keyB } = repos.createApiKey("store-key-b");
+
+const logRow = (apiKeyId: string | null, status: number, promptTokens: number) =>
+  repos.logUsage({
+    ts: new Date().toISOString(),
+    combo: null,
+    model: "custom/m1",
+    provider: "custom",
+    connectionId: c1.id,
+    proxyId: null,
+    apiKeyId,
+    status,
+    latencyMs: 10,
+    promptTokens,
+    completionTokens: 1,
+    error: status >= 400 ? "boom" : null,
+  });
+
+logRow(keyA.id, 200, 100);
+logRow(keyA.id, 500, 10);
+logRow(keyB.id, 200, 5);
+logRow(null, 200, 1);
+
+const logs = repos.getUsageLogs(10);
+check("a usage row keeps the key that made it", logs.some((l) => l.apiKeyId === keyA.id));
+check(
+  "the key's label is joined for display",
+  logs.find((l) => l.apiKeyId === keyA.id)?.keyLabel === "store-key-a"
+);
+check(
+  "an internal call with no key is still logged",
+  logs.some((l) => l.apiKeyId === null && l.keyLabel === null)
+);
+
+const summary = repos.getUsageSummary(24);
+const rowA = summary.byKey.find((k) => k.apiKeyId === keyA.id);
+check("spend is broken down per key", rowA !== undefined && rowA.requests === 2, `${rowA?.requests} request(s)`);
+check("per-key failures are counted", rowA?.failures === 1, String(rowA?.failures));
+check("per-key tokens are summed", rowA?.promptTokens === 110, String(rowA?.promptTokens));
+check(
+  "unattributed usage gets its own bucket",
+  summary.byKey.some((k) => k.apiKeyId === null),
+  `${summary.byKey.length} bucket(s)`
+);
+check("the per-key breakdown does not distort the totals", summary.totals.requests === 4, String(summary.totals.requests));
+
+// Deleting a key must not take its history with it — that is the audit trail.
+repos.deleteApiKey(keyB.id);
+const afterDelete = repos.getUsageLogs(10);
+check(
+  "history survives deleting the key",
+  afterDelete.some((l) => l.apiKeyId === keyB.id),
+  `${afterDelete.length} row(s)`
+);
+check(
+  "a deleted key's rows have no label rather than failing the join",
+  afterDelete.find((l) => l.apiKeyId === keyB.id)?.keyLabel === null
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 5. Bad arguments are clamped, not fatal
+// ────────────────────────────────────────────────────────────────────────────────
+// A negative LIMIT means *unlimited* in SQLite, and new Date(NaN).toISOString()
+// throws — both of which reached the caller as a bare 500.
+
+check("getUsageLogs(0) falls back to the default", repos.getUsageLogs(0).length <= 100);
+check("getUsageLogs(-1) does not dump the table", repos.getUsageLogs(-1).length <= 100);
+check("getUsageLogs(NaN) does not throw", repos.getUsageLogs(NaN).length <= 100);
+check("getUsageLogs(1) is honoured", repos.getUsageLogs(1).length === 1);
+
+for (const bad of [NaN, -1, 0, Infinity]) {
+  let threw = false;
+  try {
+    repos.getUsageSummary(bad);
+  } catch {
+    threw = true;
+  }
+  check(`getUsageSummary(${bad}) does not throw`, !threw);
+}
+
+check("pruneUsageLogs(NaN) is a no-op", repos.pruneUsageLogs(NaN) === 0);
+check("pruneUsageLogs(-5) is a no-op", repos.pruneUsageLogs(-5) === 0);
+check("pruneUsageLogs keeps rows inside the window", repos.pruneUsageLogs(30) === 0);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 6. Corrupt JSON columns
+// ────────────────────────────────────────────────────────────────────────────────
+// models/stats/proxyIds are JSON text. A hand-edited or truncated value must not
+// take down every list endpoint.
+
+const db = (await import("../src/store/db.js")).getDb();
+db.prepare("UPDATE connections SET models = ?, stats = ?, proxyIds = ? WHERE id = ?").run(
+  "{not json",
+  "also not json",
+  "[",
+  c1.id
+);
+const salvaged = repos.getConnectionById(c1.id);
+check("corrupt models JSON reads as an empty list", Array.isArray(salvaged?.models) && salvaged!.models.length === 0);
+check("corrupt stats JSON falls back to defaults", salvaged?.stats.totalRequests === 0);
+check("corrupt proxyIds JSON reads as an empty list", Array.isArray(salvaged?.proxyIds));
+check("listing connections still works with a corrupt row", repos.getAllConnections().length >= 1);
+
+// ────────────────────────────────────────────────────────────────────────────────
+
+repos.deleteConnection(c1.id);
+repos.deleteProxy(p1.id);
+repos.deleteCombo("store-combo-2");
+repos.deleteCombo("store-combo-taken");
+repos.deleteApiKey(keyA.id);
+
+console.log("");
+console.log(`${pass} passing, ${fail} failing`);
+
+(await import("../src/store/db.js")).closeDb();
+try {
+  rmSync(TEMP_DATA_DIR, { recursive: true, force: true });
+} catch {
+  // Windows can hold the WAL files briefly; a leftover temp dir is harmless.
+}
+process.exitCode = fail > 0 ? 1 : 0;
