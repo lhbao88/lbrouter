@@ -2,7 +2,13 @@
 // Canonical types (hub format)
 // ────────────────────────────────────────────────────────────────────────────────
 
-export type CanonicalRole = "user" | "assistant" | "system";
+/**
+ * "tool" is a real canonical role, not an OpenAI-only quirk: `fromOpenAI` copies
+ * the inbound role verbatim and tool results arrive as their own message. Leaving
+ * it out of the union did not prevent that value at runtime, it only stopped the
+ * compiler from checking the branches that have to handle it.
+ */
+export type CanonicalRole = "user" | "assistant" | "system" | "tool";
 
 export interface CanonicalMessage {
   role: CanonicalRole;

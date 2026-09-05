@@ -1,22 +1,65 @@
 import type { CanonicalRequest } from "../types.js";
+import { contentToText } from "./openai.js";
+
+/** A data URL may say "image/jpg"; Gemini only knows "image/jpeg". */
+function normalizeMime(ext: string): string {
+  return `image/${ext === "jpg" ? "jpeg" : ext}`;
+}
 
 /**
  * Canonical → Gemini format
  */
 export function toGemini(canonical: CanonicalRequest): any {
   const contents: any[] = [];
+  /** Mid-conversation system turns; Gemini has no system role in `contents`. */
+  const extraSystem: string[] = [];
 
-  // System instruction (separate field in Gemini)
-  const systemInstruction = canonical.system
-    ? { parts: [{ text: canonical.system }] }
-    : undefined;
-
-  // Convert messages
+  /**
+   * tool_call_id → function name.
+   *
+   * Gemini's functionResponse is keyed by *name*, while OpenAI's tool result
+   * carries only an opaque id. The name has to be recovered from the assistant
+   * turn that requested the call, which is always earlier in the conversation.
+   */
+  const toolNames = new Map<string, string>();
   for (const msg of canonical.messages) {
+    for (const tc of msg.toolCalls ?? []) {
+      if (tc?.id && tc.function?.name) toolNames.set(tc.id, tc.function.name);
+    }
+  }
+
+  for (const msg of canonical.messages) {
+    if (msg.role === "system") {
+      const text = contentToText(msg.content);
+      if (text) extraSystem.push(text);
+      continue;
+    }
+
+    /**
+     * A tool result is a functionResponse part, not prose.
+     *
+     * Mapping it to a plain user turn (which is what "any role that is not
+     * assistant becomes user" did) hands the model the raw result text with no
+     * indication of which call it answers, so the model re-issues the same call
+     * and multi-turn tool use never terminates.
+     */
+    if (msg.role === "tool" || msg.toolCallId) {
+      const name = (msg.toolCallId && toolNames.get(msg.toolCallId)) || msg.name || "tool";
+      pushContent(contents, "user", [
+        {
+          functionResponse: {
+            name,
+            response: { content: contentToText(msg.content) },
+          },
+        },
+      ]);
+      continue;
+    }
+
     const parts: any[] = [];
 
     if (typeof msg.content === "string") {
-      parts.push({ text: msg.content });
+      if (msg.content) parts.push({ text: msg.content });
     } else if (Array.isArray(msg.content)) {
       for (const part of msg.content) {
         if (part.type === "text") {
@@ -30,7 +73,7 @@ export function toGemini(canonical: CanonicalRequest): any {
             if (match) {
               parts.push({
                 inline_data: {
-                  mime_type: `image/${match[1]}`,
+                  mime_type: normalizeMime(match[1]),
                   data: match[2],
                 },
               });
@@ -40,18 +83,34 @@ export function toGemini(canonical: CanonicalRequest): any {
       }
     }
 
-    contents.push({
-      role: msg.role === "assistant" ? "model" : "user",
-      parts,
-    });
+    /**
+     * The assistant's own function calls, which were dropped entirely before.
+     * Without them the history reads as if the model answered out of nowhere,
+     * and Gemini rejects a functionResponse that no functionCall precedes.
+     */
+    for (const tc of msg.toolCalls ?? []) {
+      parts.push({
+        functionCall: {
+          name: tc.function?.name,
+          args: safeParseArgs(tc.function?.arguments),
+        },
+      });
+    }
+
+    // Gemini rejects a content entry whose parts array is empty.
+    if (parts.length === 0) continue;
+
+    pushContent(contents, msg.role === "assistant" ? "model" : "user", parts);
   }
 
   const result: any = {
     contents,
   };
 
-  if (systemInstruction) {
-    result.systemInstruction = systemInstruction;
+  // System instruction (separate field in Gemini)
+  const system = [canonical.system, ...extraSystem].filter(Boolean).join("\n\n");
+  if (system) {
+    result.systemInstruction = { parts: [{ text: system }] };
   }
 
   // Generation config
@@ -59,6 +118,21 @@ export function toGemini(canonical: CanonicalRequest): any {
   if (canonical.max_tokens) generationConfig.maxOutputTokens = canonical.max_tokens;
   if (canonical.temperature !== undefined) generationConfig.temperature = canonical.temperature;
   if (canonical.top_p !== undefined) generationConfig.topP = canonical.top_p;
+
+  // Parameters OpenAI spells differently. They are in _passthrough because this
+  // translator's own field list does not cover them, and forwarding them under
+  // their OpenAI names would just be ignored by Gemini.
+  const extra = (canonical._passthrough ?? {}) as Record<string, any>;
+
+  if (extra.stop) {
+    generationConfig.stopSequences = Array.isArray(extra.stop) ? extra.stop : [extra.stop];
+  }
+  if (extra.response_format?.type === "json_object") {
+    generationConfig.responseMimeType = "application/json";
+  } else if (extra.response_format?.type === "json_schema" && extra.response_format.json_schema?.schema) {
+    generationConfig.responseMimeType = "application/json";
+    generationConfig.responseSchema = extra.response_format.json_schema.schema;
+  }
 
   if (Object.keys(generationConfig).length > 0) {
     result.generationConfig = generationConfig;
@@ -75,9 +149,78 @@ export function toGemini(canonical: CanonicalRequest): any {
         })),
       },
     ];
+
+    const mode = toolCallingMode(canonical.tool_choice);
+    if (mode) {
+      result.toolConfig = { functionCallingConfig: mode };
+    }
   }
 
   return result;
+}
+
+/**
+ * Append a turn, merging into the previous one when the role repeats.
+ *
+ * Converting tool results into user turns readily produces two user entries in a
+ * row, and Gemini expects the conversation to alternate.
+ */
+function pushContent(contents: any[], role: string, parts: any[]): void {
+  const last = contents[contents.length - 1];
+  if (last && last.role === role) {
+    last.parts.push(...parts);
+    return;
+  }
+  contents.push({ role, parts });
+}
+
+/** Tool arguments are a JSON string and may be malformed; never throw over it. */
+function safeParseArgs(args: unknown): Record<string, unknown> {
+  if (args && typeof args === "object") return args as Record<string, unknown>;
+  if (typeof args !== "string" || args.trim() === "") return {};
+  try {
+    const parsed = JSON.parse(args);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function toolCallingMode(choice: CanonicalRequest["tool_choice"]): any {
+  if (!choice) return null;
+  if (choice === "auto") return { mode: "AUTO" };
+  if (choice === "none") return { mode: "NONE" };
+  if (choice === "required") return { mode: "ANY" };
+  if (typeof choice === "object" && (choice as any).function?.name) {
+    return { mode: "ANY", allowedFunctionNames: [(choice as any).function.name] };
+  }
+  return null;
+}
+
+/**
+ * Gemini's finish reasons in OpenAI's vocabulary.
+ *
+ * Lowercasing the raw value produced "max_tokens", "safety" and "recitation",
+ * none of which an OpenAI client recognises — a truncated reply looked like a
+ * clean stop, so clients never knew to continue.
+ */
+function mapFinishReason(reason: string | undefined, hasToolCalls: boolean): string {
+  if (hasToolCalls) return "tool_calls";
+  switch ((reason || "").toUpperCase()) {
+    case "":
+    case "STOP":
+      return "stop";
+    case "MAX_TOKENS":
+      return "length";
+    case "SAFETY":
+    case "RECITATION":
+    case "BLOCKLIST":
+    case "PROHIBITED_CONTENT":
+    case "SPII":
+      return "content_filter";
+    default:
+      return "stop";
+  }
 }
 
 /**
@@ -86,13 +229,32 @@ export function toGemini(canonical: CanonicalRequest): any {
 export function fromGemini(response: any): any {
   const candidate = response.candidates?.[0];
   if (!candidate) {
+    /**
+     * No candidate usually means the prompt itself was blocked, and returning an
+     * empty choices array leaves the client with a 200 and nothing to read.
+     * Surface the reason as a normal content-filtered completion instead.
+     */
+    const blocked = response.promptFeedback?.blockReason;
     return {
       id: "gemini-" + Date.now(),
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model: response.modelVersion || "gemini",
-      choices: [],
-      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: "assistant",
+            content: blocked ? `[blocked: ${blocked}]` : null,
+          },
+          finish_reason: blocked ? "content_filter" : "stop",
+        },
+      ],
+      usage: {
+        prompt_tokens: response.usageMetadata?.promptTokenCount || 0,
+        completion_tokens: 0,
+        total_tokens: response.usageMetadata?.totalTokenCount || 0,
+      },
     };
   }
 
@@ -140,7 +302,7 @@ export function fromGemini(response: any): any {
       {
         index: 0,
         message,
-        finish_reason: candidate.finishReason?.toLowerCase() || "stop",
+        finish_reason: mapFinishReason(candidate.finishReason, toolCalls.length > 0),
       },
     ],
     usage,

@@ -1,0 +1,288 @@
+/**
+ * Regressions for the request/response translate layer.
+ *
+ * `translateRequest` runs on *every* request, including openai→openai, so a
+ * defect here is not an edge case for exotic providers — it silently rewrites
+ * ordinary traffic. Everything asserted below was broken: eleven common OpenAI
+ * parameters were dropped on the floor, conversations were reordered, Claude
+ * rejected every request for a missing max_tokens, and Gemini could not accept
+ * a single request because the executor put `model` in the body.
+ */
+import { translateRequest, translateResponse } from "../src/translate/index.js";
+import { fromOpenAI, toOpenAI, contentToText } from "../src/translate/openai.js";
+import { toClaude, fromClaude } from "../src/translate/claude.js";
+import { toGemini, fromGemini } from "../src/translate/gemini.js";
+import { getExecutor } from "../src/executors/index.js";
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+const basic = {
+  model: "gpt-4o",
+  messages: [
+    { role: "system", content: "You are terse." },
+    { role: "user", content: "Hi" },
+  ],
+};
+
+// ── Passthrough: unknown parameters must survive openai → openai ────────────
+// This is the headline defect. A client asking for JSON got prose, a client
+// pinning a seed got non-determinism, and nothing anywhere reported a problem.
+
+const rich = {
+  ...basic,
+  response_format: { type: "json_object" },
+  stop: ["\n\n"],
+  seed: 42,
+  n: 1,
+  user: "u-1",
+  max_completion_tokens: 512,
+  reasoning_effort: "high",
+  presence_penalty: 0.5,
+  frequency_penalty: 0.25,
+  parallel_tool_calls: false,
+  logprobs: true,
+};
+
+const outOpenAI = translateRequest(rich, "openai", "openai");
+const expectedKept = [
+  "response_format", "stop", "seed", "n", "user", "max_completion_tokens",
+  "reasoning_effort", "presence_penalty", "frequency_penalty",
+  "parallel_tool_calls", "logprobs",
+];
+const dropped = expectedKept.filter((k) => !(k in outOpenAI));
+check("openai→openai keeps every unknown parameter", dropped.length === 0, dropped.join(", ") || "none dropped");
+check("passthrough values are verbatim", outOpenAI.seed === 42 && outOpenAI.response_format?.type === "json_object");
+
+// A stray `messages` in the passthrough bag must never override the translated
+// one, which is why the spread comes first in toOpenAI.
+const spoofed = fromOpenAI(basic);
+(spoofed as any)._passthrough = { messages: [{ role: "user", content: "INJECTED" }], model: "evil" };
+const spoofOut = toOpenAI(spoofed);
+check("translated fields win over passthrough", spoofOut.model === "gpt-4o" && spoofOut.messages.at(-1).content === "Hi", JSON.stringify(spoofOut.messages));
+
+// ── Conversation order ─────────────────────────────────────────────────────
+// Hoisting a mid-conversation system message to the front claims the caller
+// said it before turn one, which changes the meaning of the conversation.
+
+const midSystem = {
+  model: "gpt-4o",
+  messages: [
+    { role: "system", content: "Lead" },
+    { role: "user", content: "one" },
+    { role: "assistant", content: "two" },
+    { role: "system", content: "From now on, be terse." },
+    { role: "user", content: "three" },
+  ],
+};
+
+const orderOut = translateRequest(midSystem, "openai", "openai");
+check(
+  "mid-conversation system message keeps its position",
+  JSON.stringify(orderOut.messages.map((m: any) => m.role)) ===
+    JSON.stringify(["system", "user", "assistant", "system", "user"]),
+  JSON.stringify(orderOut.messages.map((m: any) => m.role))
+);
+check("leading system message is not duplicated", orderOut.messages.filter((m: any) => m.content === "Lead").length === 1);
+
+// System content may arrive as content parts; String() on that yields
+// "[object Object]" as the system prompt.
+const partsSystem = fromOpenAI({
+  model: "m",
+  messages: [
+    { role: "system", content: [{ type: "text", text: "Part A" }, { type: "text", text: " Part B" }] },
+    { role: "user", content: "hi" },
+  ],
+});
+check("system content parts flatten to text", partsSystem.system === "Part A Part B", String(partsSystem.system));
+check("contentToText handles a bare string", contentToText("plain") === "plain");
+check("contentToText handles null", contentToText(null) === "");
+
+// ── Claude ─────────────────────────────────────────────────────────────────
+
+const claudeOut = toClaude(fromOpenAI(basic));
+// The Messages API rejects a request with no max_tokens; most clients omit it.
+check("claude always sends max_tokens", typeof claudeOut.max_tokens === "number" && claudeOut.max_tokens > 0, String(claudeOut.max_tokens));
+check("claude respects an explicit max_tokens", toClaude(fromOpenAI({ ...basic, max_tokens: 99 })).max_tokens === 99);
+check("claude lifts the system prompt out of messages", claudeOut.system === "You are terse." && claudeOut.messages.length === 1);
+
+// A raw system role inside messages is a 400 from Claude.
+const claudeMid = toClaude(fromOpenAI(midSystem));
+check("claude has no system role in messages", claudeMid.messages.every((m: any) => m.role !== "system"), JSON.stringify(claudeMid.messages.map((m: any) => m.role)));
+check("claude folds the late system turn into the prompt", claudeMid.system.includes("Lead") && claudeMid.system.includes("be terse"), claudeMid.system);
+
+const toolConvo = {
+  model: "gpt-4o",
+  messages: [
+    { role: "user", content: "weather?" },
+    {
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":"Hanoi"}' } }],
+    },
+    { role: "tool", tool_call_id: "call_1", content: "31C" },
+  ],
+  tools: [{ type: "function", function: { name: "get_weather", description: "", parameters: { type: "object" } } }],
+};
+
+const claudeTools = toClaude(fromOpenAI(toolConvo));
+check("claude never emits a tool role", claudeTools.messages.every((m: any) => m.role === "user" || m.role === "assistant"), JSON.stringify(claudeTools.messages.map((m: any) => m.role)));
+const resultBlock = claudeTools.messages.at(-1)?.content?.[0];
+check("tool result becomes a tool_result block on a user turn", resultBlock?.type === "tool_result" && resultBlock.tool_use_id === "call_1", JSON.stringify(resultBlock));
+const useBlock = claudeTools.messages[1]?.content?.find((b: any) => b.type === "tool_use");
+check("assistant tool call becomes a tool_use block", useBlock?.name === "get_weather" && (useBlock.input as any)?.city === "Hanoi", JSON.stringify(useBlock));
+
+// Models do emit malformed argument JSON. Throwing here aborts inside the
+// translator, and the router charges the failure to a healthy connection.
+let threw = false;
+let badArgs: any;
+try {
+  badArgs = toClaude(fromOpenAI({
+    model: "m",
+    messages: [{ role: "assistant", content: null, tool_calls: [{ id: "c", type: "function", function: { name: "f", arguments: "{not json" } }] }],
+  }));
+} catch {
+  threw = true;
+}
+check("malformed tool arguments do not throw", !threw);
+check("malformed tool arguments degrade to {}", JSON.stringify(badArgs?.messages?.[0]?.content?.[0]?.input) === "{}", JSON.stringify(badArgs?.messages?.[0]?.content?.[0]?.input));
+
+// OpenAI's `stop` has a different name in the Messages API and is rejected
+// under its own.
+const claudeStop = toClaude(fromOpenAI({ ...basic, stop: "END" }));
+check("stop becomes stop_sequences for claude", JSON.stringify(claudeStop.stop_sequences) === '["END"]', JSON.stringify(claudeStop.stop_sequences));
+check("openai-only params are not forwarded to claude", !("response_format" in toClaude(fromOpenAI(rich))));
+
+// Data URLs say image/jpg; Claude only knows image/jpeg.
+const claudeImg = toClaude(fromOpenAI({
+  model: "m",
+  messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/jpg;base64,QUJD" } }] }],
+}));
+check("jpg media type is normalized for claude", claudeImg.messages[0].content[0].source.media_type === "image/jpeg", claudeImg.messages[0].content[0].source.media_type);
+
+// finish_reason: clients switch on these strings, and Claude's vocabulary is
+// not OpenAI's, so a truncated reply looked like a clean stop.
+check("claude max_tokens → length", fromClaude({ content: [], stop_reason: "max_tokens" }).choices[0].finish_reason === "length");
+check("claude tool_use → tool_calls", fromClaude({ content: [], stop_reason: "tool_use" }).choices[0].finish_reason === "tool_calls");
+check("claude end_turn → stop", fromClaude({ content: [], stop_reason: "end_turn" }).choices[0].finish_reason === "stop");
+
+const claudeResp = fromClaude({
+  id: "msg_1", model: "claude-x", stop_reason: "tool_use",
+  content: [
+    { type: "thinking", thinking: "hmm" },
+    { type: "text", text: "here" },
+    { type: "tool_use", id: "tu_1", name: "f", input: { a: 1 } },
+  ],
+  usage: { input_tokens: 5, output_tokens: 7 },
+});
+check("claude thinking blocks are surfaced", claudeResp.choices[0].message.reasoning_content === "hmm");
+check("claude tool_use becomes an OpenAI tool call", claudeResp.choices[0].message.tool_calls?.[0]?.function?.arguments === '{"a":1}');
+check("claude usage is mapped", claudeResp.usage.total_tokens === 12);
+
+// ── Gemini ─────────────────────────────────────────────────────────────────
+
+const gemOut = toGemini(fromOpenAI(basic));
+check("gemini lifts the system prompt to systemInstruction", gemOut.systemInstruction?.parts?.[0]?.text === "You are terse.");
+check("gemini has no system role in contents", gemOut.contents.every((c: any) => c.role !== "system"));
+
+const gemMid = toGemini(fromOpenAI(midSystem));
+check("gemini folds the late system turn into systemInstruction", gemMid.systemInstruction.parts[0].text.includes("be terse"), gemMid.systemInstruction.parts[0].text);
+
+const gemTools = toGemini(fromOpenAI(toolConvo));
+const gemCall = gemTools.contents[1]?.parts?.find((p: any) => p.functionCall);
+check("gemini keeps the assistant's function call", gemCall?.functionCall?.name === "get_weather", JSON.stringify(gemTools.contents[1]));
+const gemResult = gemTools.contents.at(-1)?.parts?.find((p: any) => p.functionResponse);
+check("tool result becomes a functionResponse", gemResult?.functionResponse?.name === "get_weather", JSON.stringify(gemTools.contents.at(-1)));
+check("gemini roles are only user/model", gemTools.contents.every((c: any) => c.role === "user" || c.role === "model"), JSON.stringify(gemTools.contents.map((c: any) => c.role)));
+check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.parts.length > 0));
+
+// Two user turns in a row is what tool-result conversion produces.
+const gemMerge = toGemini(fromOpenAI({
+  model: "m",
+  messages: [{ role: "user", content: "a" }, { role: "user", content: "b" }],
+}));
+check("gemini merges consecutive same-role turns", gemMerge.contents.length === 1 && gemMerge.contents[0].parts.length === 2, JSON.stringify(gemMerge.contents));
+
+const gemExtras = toGemini(fromOpenAI({ ...basic, stop: ["X"], response_format: { type: "json_object" } }));
+check("stop becomes stopSequences for gemini", JSON.stringify(gemExtras.generationConfig.stopSequences) === '["X"]');
+check("json response_format becomes responseMimeType", gemExtras.generationConfig.responseMimeType === "application/json");
+check("openai-only params are not forwarded to gemini", !("response_format" in gemExtras) && !("seed" in gemExtras));
+
+const gemChoice = toGemini(fromOpenAI({ ...toolConvo, tool_choice: "required" }));
+check("tool_choice required becomes mode ANY", gemChoice.toolConfig?.functionCallingConfig?.mode === "ANY", JSON.stringify(gemChoice.toolConfig));
+
+check("gemini MAX_TOKENS → length", fromGemini({ candidates: [{ content: { parts: [{ text: "x" }] }, finishReason: "MAX_TOKENS" }] }).choices[0].finish_reason === "length");
+check("gemini SAFETY → content_filter", fromGemini({ candidates: [{ content: { parts: [] }, finishReason: "SAFETY" }] }).choices[0].finish_reason === "content_filter");
+check(
+  "gemini function call → tool_calls finish reason",
+  fromGemini({ candidates: [{ content: { parts: [{ functionCall: { name: "f", args: {} } }] }, finishReason: "STOP" }] }).choices[0].finish_reason === "tool_calls"
+);
+
+// A blocked prompt returns no candidate at all; an empty choices array leaves
+// the client with a 200 and nothing to read.
+const gemBlocked = fromGemini({ promptFeedback: { blockReason: "SAFETY" }, usageMetadata: { promptTokenCount: 3 } });
+check("a blocked gemini prompt still yields one choice", gemBlocked.choices.length === 1 && gemBlocked.choices[0].finish_reason === "content_filter", JSON.stringify(gemBlocked.choices));
+
+// ── Executor body shaping ──────────────────────────────────────────────────
+// The generateContent endpoint validates against a protobuf schema and rejects
+// unknown top-level fields, so `model` in the body was a hard 400 every time.
+
+const gemExec = getExecutor("gemini");
+const gemBody = gemExec.transformRequest("gemini-2.0-flash", toGemini(fromOpenAI(basic)), false, {} as any);
+check("gemini body carries no model field", !("model" in gemBody), JSON.stringify(Object.keys(gemBody)));
+check("gemini body carries no stream field", !("stream" in gemBody), JSON.stringify(Object.keys(gemBody)));
+check("gemini body keeps contents", Array.isArray(gemBody.contents) && gemBody.contents.length === 1);
+check("gemini streaming lives in the URL, not the body", gemExec.buildUrl("gemini-2.0-flash", true).includes("streamGenerateContent"));
+
+const oaExec = getExecutor("openai");
+const oaBody = oaExec.transformRequest("gpt-4o-mini", toOpenAI(fromOpenAI(basic)), true, {} as any);
+check("openai body still gets model and stream", oaBody.model === "gpt-4o-mini" && oaBody.stream === true);
+check("openai streaming asks for usage", oaBody.stream_options?.include_usage === true);
+const oaKept = oaExec.transformRequest("m", { ...toOpenAI(fromOpenAI(basic)), stream_options: { include_usage: false } }, true, {} as any);
+check("a caller's own stream_options is respected", oaKept.stream_options.include_usage === false);
+
+const claudeExec = getExecutor("anthropic");
+const claudeBody = claudeExec.transformRequest("claude-x", toClaude(fromOpenAI(basic)), false, {} as any);
+check("claude body gets model and stream", claudeBody.model === "claude-x" && claudeBody.stream === false);
+
+// ── Response translation dispatch ──────────────────────────────────────────
+
+check("openai responses pass through untouched", translateResponse({ id: "x" }, "openai").id === "x");
+check("claude responses are converted", translateResponse({ id: "m", content: [{ type: "text", text: "hi" }], usage: {} }, "claude").object === "chat.completion");
+check("gemini responses are converted", translateResponse({ candidates: [{ content: { parts: [{ text: "hi" }] } }] }, "gemini").choices[0].message.content === "hi");
+
+// ── Degenerate input ───────────────────────────────────────────────────────
+// The translator sits in front of everything; it must not be the thing that
+// throws on a body a client got slightly wrong.
+
+for (const [label, body] of [
+  ["no messages", { model: "m" }],
+  ["messages not an array", { model: "m", messages: "oops" }],
+  ["empty messages", { model: "m", messages: [] }],
+  ["only system messages", { model: "m", messages: [{ role: "system", content: "s" }] }],
+  ["null content", { model: "m", messages: [{ role: "user", content: null }] }],
+] as Array<[string, any]>) {
+  for (const format of ["openai", "claude", "gemini"] as const) {
+    let ok = true;
+    try {
+      translateRequest(body, "openai", format);
+    } catch (e: any) {
+      ok = false;
+      console.log(`      ${format}: ${e.message}`);
+    }
+    check(`${label} survives translation to ${format}`, ok);
+  }
+}
+
+console.log("");
+console.log(`${pass} passing, ${fail} failing`);
+process.exit(fail > 0 ? 1 : 0);

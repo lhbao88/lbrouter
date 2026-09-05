@@ -21,6 +21,7 @@ const SCRIPTS = [
   "verify-custom",
   "verify-gateway",
   "verify-stream",
+  "verify-translate",
   "verify-fusion",
   "verify-oauth",
   "verify-admin",

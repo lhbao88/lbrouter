@@ -1,9 +1,35 @@
-import type { CanonicalRequest, CanonicalMessage, CanonicalContentPart } from "../types.js";
+import type { CanonicalRequest, CanonicalMessage } from "../types.js";
+
+/**
+ * Fields `fromOpenAI` understands and re-emits itself.
+ *
+ * Everything not listed here is carried in `_passthrough` and restored verbatim
+ * when the outbound format is also OpenAI. Without that, a parameter this
+ * translator has never heard of — `response_format`, `stop`, `seed`,
+ * `max_completion_tokens`, `reasoning_effort`, … — is dropped on the floor on
+ * the way to an endpoint that would have honoured it, and the client is simply
+ * told nothing. A request for JSON comes back as prose.
+ */
+const KNOWN_FIELDS = new Set([
+  "model",
+  "messages",
+  "stream",
+  "max_tokens",
+  "temperature",
+  "top_p",
+  "tools",
+  "tool_choice",
+]);
 
 /**
  * OpenAI format → Canonical
  */
 export function fromOpenAI(body: any): CanonicalRequest {
+  const passthrough: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(body ?? {})) {
+    if (!KNOWN_FIELDS.has(key)) passthrough[key] = value;
+  }
+
   const canonical: CanonicalRequest = {
     model: body.model,
     messages: [],
@@ -11,37 +37,48 @@ export function fromOpenAI(body: any): CanonicalRequest {
     max_tokens: body.max_tokens,
     temperature: body.temperature,
     top_p: body.top_p,
-    _passthrough: {},
+    _passthrough: passthrough,
   };
 
-  // Extract system message
-  const systemMsgs = body.messages?.filter((m: any) => m.role === "system") || [];
-  if (systemMsgs.length > 0) {
-    canonical.system = systemMsgs.map((m: any) => m.content).join("\n\n");
+  const incoming: any[] = Array.isArray(body.messages) ? body.messages : [];
+
+  /**
+   * Only the *leading* system messages become the system prompt.
+   *
+   * Hoisting every system message to the front rewrites the conversation: an
+   * instruction the caller placed after turn three ("from now on, be terse")
+   * would be presented as though it had been said before turn one. Later system
+   * messages keep their position and are adapted per target format instead.
+   */
+  let lead = 0;
+  while (lead < incoming.length && incoming[lead]?.role === "system") lead++;
+
+  if (lead > 0) {
+    canonical.system = incoming
+      .slice(0, lead)
+      .map((m: any) => contentToText(m.content))
+      .join("\n\n");
   }
 
-  // Convert messages
-  canonical.messages = (body.messages || [])
-    .filter((m: any) => m.role !== "system")
-    .map((m: any) => {
-      const msg: CanonicalMessage = {
-        role: m.role,
-        content: m.content,
-        name: m.name,
-      };
+  canonical.messages = incoming.slice(lead).map((m: any) => {
+    const msg: CanonicalMessage = {
+      role: m.role,
+      content: m.content,
+      name: m.name,
+    };
 
-      // Tool calls
-      if (m.tool_calls) {
-        msg.toolCalls = m.tool_calls;
-      }
+    // Tool calls
+    if (m.tool_calls) {
+      msg.toolCalls = m.tool_calls;
+    }
 
-      // Tool result (function message)
-      if (m.role === "tool" && m.tool_call_id) {
-        msg.toolCallId = m.tool_call_id;
-      }
+    // Tool result (function message)
+    if (m.role === "tool" && m.tool_call_id) {
+      msg.toolCallId = m.tool_call_id;
+    }
 
-      return msg;
-    });
+    return msg;
+  });
 
   // Tools
   if (body.tools) {
@@ -53,6 +90,21 @@ export function fromOpenAI(body: any): CanonicalRequest {
   }
 
   return canonical;
+}
+
+/**
+ * Flatten OpenAI's string-or-parts content into plain text.
+ *
+ * A system message may legitimately arrive as `[{type:"text",text:"…"}]`, and
+ * joining that with String() yields "[object Object]" as the system prompt.
+ */
+export function contentToText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return content == null ? "" : String(content);
+  return content
+    .map((part: any) => (typeof part === "string" ? part : part?.text ?? ""))
+    .filter(Boolean)
+    .join("");
 }
 
 /**
@@ -89,6 +141,9 @@ export function toOpenAI(canonical: CanonicalRequest): any {
   }
 
   const result: any = {
+    // Restored first so an explicitly translated field always wins — a stray
+    // `messages` or `model` in the passthrough bag must never take effect.
+    ...((canonical._passthrough as Record<string, unknown>) ?? {}),
     model: canonical.model,
     messages,
     stream: canonical.stream,

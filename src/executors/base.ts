@@ -68,8 +68,11 @@ export class BaseExecutor {
   }
 
   /**
-   * Transform canonical request to provider format
-   * Base implementation is pass-through (for OpenAI-compatible providers)
+   * Apply the last provider-specific touches to an already-translated body.
+   *
+   * The body arrives in the provider's own shape from the translate layer; all
+   * this adds is the routing target and the transport-level flags that live in
+   * different places per format.
    */
   transformRequest(
     model: string,
@@ -77,11 +80,25 @@ export class BaseExecutor {
     stream: boolean,
     credentials: ConnectionCredentials
   ): any {
-    const transformed: any = {
-      ...body,
-      model,
-      stream,
-    };
+    const transformed: any = { ...body };
+
+    /**
+     * Gemini takes neither of these in the body.
+     *
+     * The model is a path segment and streaming is a different method name, both
+     * handled in buildUrl. Sending them anyway is not merely redundant: the
+     * generateContent endpoint validates against a protobuf schema and rejects
+     * unknown top-level fields outright, so `model` and `stream` in the payload
+     * turned every Gemini request into `400 Unknown name "model"`.
+     */
+    if (this.config.format === "gemini") {
+      delete transformed.model;
+      delete transformed.stream;
+      return transformed;
+    }
+
+    transformed.model = model;
+    transformed.stream = stream;
 
     // An OpenAI-compatible server only reports token counts on a stream when
     // asked to, so without this every streamed request logs zero usage. The
