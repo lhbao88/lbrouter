@@ -1,0 +1,249 @@
+import type { ResolvedTarget } from "../types.js";
+import { getExecutor } from "../executors/index.js";
+import { resolveProxyConfig } from "../net/resolveProxy.js";
+import {
+  translateRequest,
+  translateResponse,
+  getStreamTransformer,
+  parseUsage,
+} from "../translate/index.js";
+import { classifyError, calculateCooldownUntil, resolveCooldownUntil } from "./errors.js";
+import { updateConnection, logUsage, recordConnectionResult } from "../store/repos.js";
+import { ensureFreshConnection } from "../oauth/refresh.js";
+
+export interface FallbackResult {
+  response: Response;
+  target: ResolvedTarget;
+  attempts: number;
+  errors: string[];
+}
+
+export interface FallbackOptions {
+  /** Combo name recorded in usage logs, when the call came through a combo. */
+  combo?: string | null;
+}
+
+/**
+ * Fallback strategy: try targets sequentially until one succeeds
+ */
+export async function executeFallback(
+  targets: ResolvedTarget[],
+  body: any,
+  inboundFormat: "openai" = "openai",
+  options: FallbackOptions = {}
+): Promise<FallbackResult> {
+  if (targets.length === 0) {
+    throw new Error("No targets available");
+  }
+
+  const combo = options.combo ?? null;
+  const errors: string[] = [];
+
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    const startTime = Date.now();
+
+    const record = (
+      status: number,
+      latencyMs: number,
+      error: string | null,
+      usage?: {
+        promptTokens: number;
+        completionTokens: number;
+      },
+      /**
+       * Set when the upstream itself was fine and only the client went away.
+       * Such a request is logged for visibility but must not count against the
+       * connection's health, or a user hitting stop would demote a good key.
+       */
+      opts?: { blameUpstream?: boolean }
+    ) => {
+      logUsage({
+        ts: new Date().toISOString(),
+        combo,
+        model: `${target.provider}/${target.model}`,
+        provider: target.provider,
+        connectionId: target.connection.id,
+        proxyId: target.proxy?.id || null,
+        status,
+        latencyMs,
+        promptTokens: usage?.promptTokens ?? 0,
+        completionTokens: usage?.completionTokens ?? 0,
+        error,
+      });
+      const ok = status >= 200 && status < 300;
+      recordConnectionResult(target.connection.id, {
+        // A client abort leaves health untouched: the upstream did its job.
+        ok: ok || opts?.blameUpstream === false,
+        latencyMs,
+      });
+    };
+
+    try {
+      const executor = getExecutor(target.provider);
+      // OAuth connections may hold an expired access token; refresh before use.
+      const connection = await ensureFreshConnection(target.connection);
+      const proxyConfig = resolveProxyConfig(connection);
+      const outboundFormat = executor.getFormat();
+
+      const translatedBody = translateRequest(body, inboundFormat, outboundFormat);
+
+      const response = await executor.execute(
+        target.model,
+        translatedBody,
+        connection.credentials,
+        proxyConfig,
+        connection.baseUrl
+      );
+
+      const latencyMs = Date.now() - startTime;
+
+      // Handle error response
+      if (!response.ok) {
+        const errorText = await executor.parseError(response);
+        const classification = classifyError(response.status, errorText, response.headers);
+
+        const cooldownUntil = resolveCooldownUntil(classification);
+        updateConnection(connection.id, {
+          ...(cooldownUntil ? { cooldownUntil } : {}),
+          lastError: errorText,
+        });
+
+        record(response.status, latencyMs, errorText);
+        errors.push(`${target.provider}/${target.model}: ${errorText}`);
+
+        if (classification.shouldFallback && i < targets.length - 1) {
+          console.warn(
+            `[fallback] Target ${i + 1}/${targets.length} failed (${response.status}), trying next...`
+          );
+          continue;
+        }
+
+        // No fallback or last target — surface the error, but re-serialise it so
+        // the client always sees an OpenAI-shaped error object.
+        return {
+          response: new Response(
+            JSON.stringify({
+              error: {
+                message: errorText,
+                type: "upstream_error",
+                code: response.status,
+                provider: target.provider,
+              },
+            }),
+            {
+              status: response.status,
+              headers: { "Content-Type": "application/json" },
+            }
+          ),
+          target,
+          attempts: i + 1,
+          errors,
+        };
+      }
+
+      // Success — clear error state once
+      if (connection.lastError || connection.cooldownUntil) {
+        updateConnection(connection.id, { lastError: null, cooldownUntil: null });
+      }
+
+      const isStreaming = body.stream || false;
+
+      if (!isStreaming) {
+        const responseJson = await response.json();
+        const usage = parseUsage(responseJson, outboundFormat);
+        const finalResponse = translateResponse(responseJson, outboundFormat);
+
+        record(200, latencyMs, null, usage);
+
+        return {
+          response: new Response(JSON.stringify(finalResponse), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          }),
+          target,
+          attempts: i + 1,
+          errors,
+        };
+      }
+
+      // Streaming — token counts are only known once the stream ends, so the
+      // usage row is written by the stream's flush instead of up front.
+      const transformer = getStreamTransformer(outboundFormat);
+      let clientGone = false;
+      const stream = new ReadableStream({
+        async start(controller) {
+          let logged = false;
+          try {
+            for await (const chunk of transformer(response)) {
+              controller.enqueue(new TextEncoder().encode(chunk));
+            }
+            controller.close();
+            record(200, Date.now() - startTime, null);
+            logged = true;
+          } catch (error: any) {
+            // Enqueueing into a cancelled stream throws, so check for the
+            // client-disconnect case before blaming the upstream.
+            if (clientGone) {
+              if (!logged) {
+                // 499 is the usual "client closed request" convention.
+                record(499, Date.now() - startTime, "client disconnected", undefined, {
+                  blameUpstream: false,
+                });
+                logged = true;
+              }
+              return;
+            }
+            controller.error(error);
+            if (!logged) {
+              record(0, Date.now() - startTime, `stream: ${error.message}`);
+            }
+          }
+        },
+        cancel() {
+          // The consumer went away. Drop the upstream body so the socket is
+          // released instead of being held until the provider times out.
+          clientGone = true;
+          response.body?.cancel().catch(() => {});
+        },
+      });
+
+      return {
+        response: new Response(stream, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          },
+        }),
+        target,
+        attempts: i + 1,
+        errors,
+      };
+    } catch (error: any) {
+      const latencyMs = Date.now() - startTime;
+      const message = error?.name === "TimeoutError" ? "Request timed out" : error.message;
+      errors.push(`${target.provider}/${target.model}: ${message}`);
+
+      updateConnection(target.connection.id, {
+        lastError: message,
+        cooldownUntil: calculateCooldownUntil(10_000),
+      });
+
+      record(0, latencyMs, message);
+
+      if (i < targets.length - 1) {
+        console.warn(
+          `[fallback] Target ${i + 1}/${targets.length} threw (${message}), trying next...`
+        );
+        continue;
+      }
+
+      throw new Error(`All targets failed:\n${errors.join("\n")}`);
+    }
+  }
+
+  throw new Error(`All targets failed:\n${errors.join("\n")}`);
+}

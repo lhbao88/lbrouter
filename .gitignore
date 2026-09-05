@@ -1,0 +1,30 @@
+# Secrets — .env holds ADMIN_PASSWORD and ENCRYPTION_KEY.
+# Losing the encryption key means re-entering every stored credential, but
+# committing it means anyone with repo access can decrypt them.
+.env
+.env.local
+*.key
+encryption.key
+
+# Dependencies and build output
+node_modules/
+dist/
+
+# The database lives in DATA_DIR (~/.brouter by default), but a DATA_DIR set to
+# the project directory would drop these here.
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+data/
+
+# Logs and editor/OS noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Claude Code local settings are per-machine; the shared .claude/settings.json
+# and launch.json are not ignored.
+.claude/settings.local.json

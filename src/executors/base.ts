@@ -1,0 +1,145 @@
+import type { ConnectionCredentials, ProviderFormat, ProxyConfig } from "../types.js";
+import { PROVIDERS } from "../providers/index.js";
+import type { ResolvedTransport } from "../providers/schema.js";
+import { proxyFetch } from "../net/proxyFetch.js";
+
+export class BaseExecutor {
+  protected provider: string;
+  protected config: ResolvedTransport;
+
+  constructor(provider: string) {
+    this.provider = provider;
+    this.config = PROVIDERS[provider];
+    if (!this.config) {
+      throw new Error(`Unknown provider: ${provider}`);
+    }
+  }
+
+  getProvider(): string {
+    return this.provider;
+  }
+
+  getFormat(): ProviderFormat {
+    return this.config.format;
+  }
+
+  /**
+   * Build full URL for request.
+   *
+   * `baseUrlOverride` lets one provider entry serve many endpoints, which is how
+   * self-hosted OpenAI-compatible servers work without a registry entry each.
+   */
+  buildUrl(model: string, stream: boolean, baseUrlOverride?: string): string {
+    let url = baseUrlOverride?.trim() || this.config.baseUrl;
+
+    // Gemini uses model in path
+    if (this.config.format === "gemini") {
+      const action = stream ? "streamGenerateContent" : "generateContent";
+      url = url.replace("{model}", model) + `:${action}`;
+    }
+
+    return url;
+  }
+
+  /**
+   * Build request headers
+   */
+  buildHeaders(credentials: ConnectionCredentials, stream: boolean): Record<string, string> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...this.config.headers,
+    };
+
+    // Add auth header
+    const authConfig = this.config.auth || { header: "Authorization", scheme: "bearer" };
+    const token = credentials.accessToken || credentials.apiKey;
+
+    if (token) {
+      const value = authConfig.scheme === "raw" ? token : `Bearer ${token}`;
+      headers[authConfig.header] = value;
+    }
+
+    return headers;
+  }
+
+  /**
+   * Transform canonical request to provider format
+   * Base implementation is pass-through (for OpenAI-compatible providers)
+   */
+  transformRequest(
+    model: string,
+    body: any,
+    stream: boolean,
+    credentials: ConnectionCredentials
+  ): any {
+    return {
+      ...body,
+      model,
+      stream,
+    };
+  }
+
+  /**
+   * Check if status code should trigger retry
+   */
+  shouldRetry(status: number): boolean {
+    // Retry on transient errors
+    return status === 429 || status === 502 || status === 503 || status === 504;
+  }
+
+  /**
+   * Check if credentials need refresh (OAuth)
+   */
+  needsRefresh(credentials: ConnectionCredentials): boolean {
+    if (!credentials.expiresAt || !credentials.refreshToken) return false;
+
+    const expiresAt = new Date(credentials.expiresAt).getTime();
+    const now = Date.now();
+
+    // Refresh 4 hours before expiry (default lead time)
+    const leadMs = 4 * 60 * 60 * 1000;
+    return expiresAt - now < leadMs;
+  }
+
+  /**
+   * Parse error from response
+   */
+  async parseError(response: Response): Promise<string> {
+    try {
+      const text = await response.text();
+      const json = JSON.parse(text);
+      return json.error?.message || json.error || json.message || text;
+    } catch {
+      return response.statusText || `HTTP ${response.status}`;
+    }
+  }
+
+  /**
+   * Execute request with proxy support
+   */
+  async execute(
+    model: string,
+    body: any,
+    credentials: ConnectionCredentials,
+    proxyConfig: ProxyConfig | null,
+    baseUrlOverride?: string
+  ): Promise<Response> {
+    const stream = body.stream || false;
+    const url = this.buildUrl(model, stream, baseUrlOverride);
+    const headers = this.buildHeaders(credentials, stream);
+    const transformedBody = this.transformRequest(model, body, stream, credentials);
+
+    return await proxyFetch(
+      url,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(transformedBody),
+        // Without a ceiling a hung upstream holds the client socket forever.
+        // Streaming replies only need the first byte inside this window.
+        signal: AbortSignal.timeout(stream ? 120_000 : 300_000),
+      },
+      proxyConfig
+    );
+  }
+}

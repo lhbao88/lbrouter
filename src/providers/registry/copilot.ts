@@ -1,0 +1,39 @@
+import type { RegistryEntry } from "../../types.js";
+
+export default {
+  id: "copilot",
+  alias: "cop",
+  category: "oauth",
+  display: {
+    name: "GitHub Copilot",
+    icon: "code",
+    color: "#24292F",
+    website: "https://github.com/features/copilot",
+  },
+  transport: {
+    baseUrl: "https://api.githubcopilot.com/chat/completions",
+    format: "openai",
+    headers: {
+      "Editor-Version": "vscode/1.95.0",
+      "Editor-Plugin-Version": "copilot-chat/0.22.4",
+      "Openai-Intent": "conversation-panel",
+      "Copilot-Integration-Id": "vscode-chat",
+    },
+    modelsUrl: "https://api.githubcopilot.com/models",
+  },
+  oauth: {
+    flow: "device",
+    deviceCodeUrl: "https://github.com/login/device/code",
+    tokenUrl: "https://github.com/login/oauth/access_token",
+    clientId: "Iv1.b507a08c87ecfe98",
+    scopes: ["read:user"],
+  },
+  models: [
+    { id: "gpt-4o", name: "GPT-4o (Copilot)" },
+    { id: "gpt-4o-mini", name: "GPT-4o Mini (Copilot)" },
+    { id: "o1", name: "o1 (Copilot)" },
+    { id: "o3-mini", name: "o3-mini (Copilot)" },
+    { id: "claude-3.5-sonnet", name: "Claude 3.5 Sonnet (Copilot)" },
+    { id: "claude-3.7-sonnet", name: "Claude 3.7 Sonnet (Copilot)" },
+  ],
+} satisfies RegistryEntry;

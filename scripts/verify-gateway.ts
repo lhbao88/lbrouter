@@ -1,0 +1,255 @@
+/**
+ * Regressions for the HTTP gateway layer: response header hygiene, model-aware
+ * connection selection, request validation, and OAuth redirect construction.
+ *
+ * These all sit between the client and the strategies, which the other verify
+ * scripts exercise from the inside; nothing covered the boundary itself.
+ */
+import { createServer, type Server } from "node:http";
+import { gzipSync } from "node:zlib";
+import type { Connection } from "../src/types.js";
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 1. Header hygiene
+// ────────────────────────────────────────────────────────────────────────────────
+// passthrough() is module-private, so drive it through the real route. A gzipping
+// upstream is the case that used to hand the client a contradictory response.
+
+const completion = JSON.stringify({
+  id: "chatcmpl-gw", object: "chat.completion", created: 1, model: "gw-chat",
+  choices: [{ index: 0, message: { role: "assistant", content: "GATEWAY" }, finish_reason: "stop" }],
+  usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+});
+
+function gzipUpstream(): Promise<{ server: Server; port: number }> {
+  return new Promise((resolve) => {
+    const server = createServer((req, res) => {
+      if (req.url?.includes("/models")) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "gw-chat" }] }));
+        return;
+      }
+      const gz = gzipSync(Buffer.from(completion));
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+        "content-length": String(gz.length),
+        // Deliberately hop-by-hop: these describe our socket, not the client's.
+        connection: "keep-alive",
+      });
+      res.end(gz);
+    });
+    server.listen(0, "127.0.0.1", () => resolve({ server, port: (server.address() as any).port }));
+  });
+}
+
+const { server: upstream, port: upPort } = await gzipUpstream();
+
+const repos = await import("../src/store/repos.js");
+const conn = repos.createConnection({
+  provider: "custom", label: "gw-gzip", authType: "apikey",
+  credentials: { apiKey: "no-auth" },
+  baseUrl: `http://127.0.0.1:${upPort}/v1/chat/completions`,
+  proxyIds: [], proxyStrategy: "none", enabled: true,
+  cooldownUntil: null, lastError: null, weight: 1, priority: 0,
+  models: [{ id: "gw-chat", name: "gw-chat" }],
+});
+
+const { executeFallback } = await import("../src/strategies/fallback.js");
+const { resolveDirectAll } = await import("../src/strategies/resolve.js");
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 2. Model-aware selection
+// ────────────────────────────────────────────────────────────────────────────────
+// Two "custom" connections are two different servers. A request for a model only
+// one of them has must not be offered to the other: that wastes the request and
+// records a failure against a healthy connection.
+
+const other = repos.createConnection({
+  provider: "custom", label: "gw-other-box", authType: "apikey",
+  credentials: { apiKey: "no-auth" },
+  baseUrl: "http://127.0.0.1:1/v1/chat/completions", // never reached
+  proxyIds: [], proxyStrategy: "none", enabled: true,
+  cooldownUntil: null, lastError: null, weight: 1, priority: 0,
+  models: [{ id: "totally-different-model", name: "totally-different-model" }],
+});
+
+const ids = (list: Array<{ connection: Connection }>) => list.map((t) => t.connection.id);
+
+const forGwChat = resolveDirectAll("custom", "gw-chat");
+check(
+  "a connection that lacks the model is excluded",
+  !ids(forGwChat).includes(other.id),
+  `${forGwChat.length} target(s), gw-other-box absent`
+);
+check("the connection that serves the model is included", ids(forGwChat).includes(conn.id));
+
+// An unscanned connection cannot be proven to lack the model, so it stays.
+const unscanned = repos.createConnection({
+  provider: "custom", label: "gw-unscanned", authType: "apikey",
+  credentials: { apiKey: "no-auth" },
+  baseUrl: "http://127.0.0.1:1/v1/chat/completions",
+  proxyIds: [], proxyStrategy: "none", enabled: true,
+  cooldownUntil: null, lastError: null, weight: 1, priority: 0,
+  models: [],
+});
+check(
+  "an unscanned connection stays a candidate",
+  ids(resolveDirectAll("custom", "gw-chat")).includes(unscanned.id)
+);
+
+// When nothing advertises the model, keep everything so the caller still gets a
+// real upstream error rather than "no healthy connection".
+repos.updateConnection(unscanned.id, { models: [{ id: "x", name: "x" }] });
+const nobodyHasIt = resolveDirectAll("custom", "model-no-one-has");
+check(
+  "nothing advertising the model still yields targets",
+  nobodyHasIt.length > 0,
+  `${nobodyHasIt.length} target(s)`
+);
+repos.updateConnection(unscanned.id, { models: [] });
+
+// A model the serving connection has, requested while a lacking one is ranked
+// first, must still reach the right box and succeed.
+const routed = await executeFallback(
+  resolveDirectAll("custom", "gw-chat"),
+  { model: "gw-chat", messages: [{ role: "user", content: "hi" }] },
+  "openai"
+);
+const routedBody = await routed.response.clone().json().catch(() => null);
+check(
+  "request reaches the box that serves the model",
+  routedBody?.choices?.[0]?.message?.content === "GATEWAY",
+  String(routedBody?.choices?.[0]?.message?.content ?? routed.response.status)
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 3. Header hygiene, asserted on the real route
+// ────────────────────────────────────────────────────────────────────────────────
+// app.request() drives the real route stack in-process. Importing src/index.js
+// does not listen — start() is only called when it runs as the program.
+
+const { key: apiKey, apiKey: keyRow } = repos.createApiKey("gw-verify-key");
+const { app } = await import("../src/index.js");
+
+const res = await app.request("/v1/chat/completions", {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+  body: JSON.stringify({ model: "custom/gw-chat", messages: [{ role: "user", content: "hi" }] }),
+});
+
+const bytes = Buffer.from(await res.clone().arrayBuffer());
+check("gzipped upstream returns 200", res.status === 200, `status ${res.status}`);
+check(
+  "content-encoding is not forwarded over a decoded body",
+  res.headers.get("content-encoding") === null,
+  `got ${res.headers.get("content-encoding") ?? "(none)"}`
+);
+const declared = res.headers.get("content-length");
+check(
+  "no content-length that contradicts the body",
+  declared === null || Number(declared) === bytes.length,
+  `declared ${declared ?? "(none)"}, actual ${bytes.length}`
+);
+const hop = ["connection", "keep-alive", "transfer-encoding", "trailer", "upgrade"]
+  .filter((h) => res.headers.get(h) !== null);
+check("hop-by-hop headers are not forwarded", hop.length === 0, hop.join(", ") || "none");
+let parsed: any = null;
+try { parsed = JSON.parse(bytes.toString("utf8")); } catch { /* reported below */ }
+check(
+  "client can parse the body it was handed",
+  parsed?.choices?.[0]?.message?.content === "GATEWAY",
+  String(parsed?.choices?.[0]?.message?.content ?? bytes.toString("utf8").slice(0, 40))
+);
+check("content-type survives", (res.headers.get("content-type") ?? "").includes("application/json"));
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 4. Request validation
+// ────────────────────────────────────────────────────────────────────────────────
+
+const badJson = await app.request("/v1/chat/completions", {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+  body: "{not json",
+});
+check("malformed JSON is a 400, not a 500", badJson.status === 400, `status ${badJson.status}`);
+
+const arrayBody = await app.request("/v1/chat/completions", {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+  body: "[1,2,3]",
+});
+check("a non-object body is a 400", arrayBody.status === 400, `status ${arrayBody.status}`);
+
+const noKey = await app.request("/v1/chat/completions", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ model: "custom/gw-chat", messages: [{ role: "user", content: "x" }] }),
+});
+check("a missing API key is a 401", noKey.status === 401, `status ${noKey.status}`);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 5. OAuth redirect URI
+// ────────────────────────────────────────────────────────────────────────────────
+// A wildcard bind address must not end up in a URL handed to a browser.
+
+const { redirectUriFor } = await import("../src/services/oauthService.js");
+const { config } = await import("../src/config.js");
+const realHost = config.HOST;
+const realPublic = config.PUBLIC_URL;
+
+(config as any).HOST = "0.0.0.0";
+(config as any).PUBLIC_URL = "";
+const wildcard = redirectUriFor();
+check(
+  "a 0.0.0.0 bind yields a browsable redirect",
+  !wildcard.includes("0.0.0.0") && wildcard.startsWith("http://127.0.0.1:"),
+  wildcard
+);
+
+(config as any).HOST = "::";
+check("an IPv6 wildcard bind also yields loopback", !redirectUriFor().includes("::"), redirectUriFor());
+
+(config as any).PUBLIC_URL = "https://router.example.com/";
+check(
+  "PUBLIC_URL wins and its trailing slash is not doubled",
+  redirectUriFor() === "https://router.example.com/api/oauth/callback",
+  redirectUriFor()
+);
+
+(config as any).HOST = realHost;
+(config as any).PUBLIC_URL = realPublic;
+
+// ────────────────────────────────────────────────────────────────────────────────
+
+repos.deleteConnection(conn.id);
+repos.deleteConnection(other.id);
+repos.deleteConnection(unscanned.id);
+repos.deleteApiKey(keyRow.id);
+
+console.log("");
+console.log(`${pass} passing, ${fail} failing`);
+
+/**
+ * Shut down without process.exit().
+ *
+ * Calling exit() while the fake upstream is still closing and stdout has
+ * unflushed writes aborts inside libuv ("!(handle->flags & UV_HANDLE_CLOSING)")
+ * — which only shows up when stdout is a pipe, i.e. under verify-all. Releasing
+ * the handles and letting Node exit on its own keeps the real exit code.
+ */
+await new Promise<void>((resolve) => upstream.close(() => resolve()));
+(await import("../src/store/db.js")).closeDb();
+process.exitCode = fail > 0 ? 1 : 0;

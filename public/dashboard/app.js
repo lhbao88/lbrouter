@@ -1,0 +1,1393 @@
+/* brouter dashboard */
+
+const state = {
+  password: sessionStorage.getItem("brouter_pw") || "",
+  registry: [],
+  connections: [],
+  combos: [],
+  proxies: [],
+  keys: [],
+  meta: null,
+};
+
+// ── API ────────────────────────────────────────────────────────────────────
+
+async function api(method, path, body) {
+  const response = await fetch(`/api${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${state.password}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+
+  if (response.status === 401) {
+    sessionStorage.removeItem("brouter_pw");
+    showLogin("Session expired — sign in again.");
+    throw new Error("Unauthorized");
+  }
+
+  const text = await response.text();
+  const data = text ? JSON.parse(text) : null;
+
+  if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
+  return data;
+}
+
+const apiGet = (path) => api("GET", path);
+const apiPost = (path, body) => api("POST", path, body);
+const apiPatch = (path, body) => api("PATCH", path, body);
+const apiPut = (path, body) => api("PUT", path, body);
+const apiDelete = (path) => api("DELETE", path);
+
+// ── Auth ───────────────────────────────────────────────────────────────────
+
+function showLogin(error) {
+  document.getElementById("app").classList.add("hidden");
+  document.getElementById("login").classList.remove("hidden");
+  document.getElementById("loginError").textContent = error || "";
+  document.getElementById("loginPassword").focus();
+}
+
+function logout() {
+  sessionStorage.removeItem("brouter_pw");
+  state.password = "";
+  showLogin();
+}
+
+document.getElementById("loginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = document.getElementById("loginPassword");
+  state.password = input.value;
+
+  try {
+    await apiGet("/stats");
+    sessionStorage.setItem("brouter_pw", state.password);
+    input.value = "";
+    document.getElementById("login").classList.add("hidden");
+    document.getElementById("app").classList.remove("hidden");
+    await refreshAll();
+  } catch (error) {
+    if (error.message !== "Unauthorized") {
+      document.getElementById("loginError").textContent = error.message;
+    } else {
+      document.getElementById("loginError").textContent = "Wrong password.";
+    }
+  }
+});
+
+// ── Tabs ───────────────────────────────────────────────────────────────────
+
+document.querySelectorAll(".tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+    tab.classList.add("active");
+    document.getElementById(`tab-${tab.dataset.tab}`).classList.add("active");
+    if (tab.dataset.tab === "usage") loadUsage();
+  });
+});
+
+// ── Load ───────────────────────────────────────────────────────────────────
+
+async function refreshAll() {
+  try {
+    const [registry, meta, connections, combos, proxies, keys, stats] = await Promise.all([
+      apiGet("/registry"),
+      apiGet("/meta"),
+      apiGet("/connections"),
+      apiGet("/combos"),
+      apiGet("/proxies"),
+      apiGet("/keys"),
+      apiGet("/stats"),
+    ]);
+
+    state.registry = registry;
+    state.meta = meta;
+    state.connections = connections;
+    state.combos = combos;
+    state.proxies = proxies;
+    state.keys = keys;
+
+    renderStats(stats);
+    renderConnections();
+    renderCombos();
+    renderProxies();
+    renderKeys();
+  } catch (error) {
+    if (error.message !== "Unauthorized") Toast.err(error.message);
+  }
+}
+
+function providerOf(id) {
+  return state.registry.find((p) => p.id === id || p.alias === id);
+}
+
+function renderStats(stats) {
+  const c = stats.connections;
+  const rate = stats.usage.requests
+    ? Math.round((stats.usage.successes / stats.usage.requests) * 100)
+    : null;
+
+  document.getElementById("topbarStats").innerHTML = `
+    <div class="topbar-stat"><b>${c.live}/${c.total}</b>connections live</div>
+    ${c.cooling ? `<div class="topbar-stat warn"><b>${c.cooling}</b>cooling down</div>` : ""}
+    ${c.unusable ? `<div class="topbar-stat warn"><b>${c.unusable}</b>need a key</div>` : ""}
+    <div class="topbar-stat"><b>${stats.combos}</b>combos</div>
+    <div class="topbar-stat"><b>${stats.usage.requests}</b>requests (24h)</div>
+    <div class="topbar-stat"><b>${rate === null ? "—" : `${rate}%`}</b>success rate</div>
+  `;
+}
+
+// ── Connections ────────────────────────────────────────────────────────────
+
+function renderConnections() {
+  const host = document.getElementById("connectionsList");
+
+  if (state.connections.length === 0) {
+    host.innerHTML = `
+      <div class="empty">
+        <h3>No connections yet</h3>
+        <p>Add an API key, or sign in to an account that includes model access.</p>
+        <button class="btn btn-primary" onclick="showAddApiKeyConnection()">Add your first API key</button>
+      </div>`;
+    return;
+  }
+
+  host.innerHTML = state.connections
+    .map((conn) => {
+      const cooling = conn.cooldownUntil && new Date(conn.cooldownUntil) > new Date();
+      // Mirror what routing actually skips, so the badge cannot claim a
+      // connection is usable when it has no credential to authenticate with.
+      const badge = !conn.enabled
+        ? '<span class="badge badge-off">Disabled</span>'
+        : !conn.hasCredentials
+        ? '<span class="badge badge-err">No credential</span>'
+        : cooling
+        ? `<span class="badge badge-warn">Cooling down</span>`
+        : conn.stats.consecutiveFailures > 0
+        ? '<span class="badge badge-err">Failing</span>'
+        : '<span class="badge badge-ok">Ready</span>';
+
+      const successRate = conn.stats.totalRequests
+        ? Math.round(((conn.stats.totalRequests - conn.stats.totalFailures) / conn.stats.totalRequests) * 100)
+        : null;
+
+      const proxyNames = conn.proxyIds
+        .map((id) => state.proxies.find((p) => p.id === id)?.name)
+        .filter(Boolean);
+
+      return `
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">
+              <span class="provider-dot" style="background:${Modal.escape(conn.providerColor || "#6b7280")}"></span>
+              ${Modal.escape(conn.label)}
+              ${badge}
+              <span class="badge badge-info">${conn.authType === "oauth" ? "Account" : "API key"}</span>
+            </div>
+            <div class="card-meta">
+              <span>${Modal.escape(conn.providerName)}</span>
+              <span>${conn.models.length} model${conn.models.length === 1 ? "" : "s"}</span>
+              <span>weight ${conn.weight} · priority ${conn.priority}</span>
+              ${successRate !== null ? `<span>${successRate}% ok over ${conn.stats.totalRequests} req</span>` : "<span>never used</span>"}
+              ${conn.stats.avgLatencyMs ? `<span>~${conn.stats.avgLatencyMs}ms</span>` : ""}
+              ${proxyNames.length ? `<span>via ${Modal.escape(proxyNames.join(", "))}</span>` : ""}
+              ${conn.credentialPreview ? `<span>key ${Modal.escape(conn.credentialPreview)}</span>` : ""}
+            </div>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-secondary btn-sm" onclick="testConnection('${conn.id}', this)">Test</button>
+            <button class="btn btn-ghost btn-sm" onclick="manageModels('${conn.id}')">Models</button>
+            <button class="btn btn-ghost btn-sm" onclick="editConnection('${conn.id}')">Edit</button>
+            ${conn.authType === "oauth" ? `<button class="btn btn-ghost btn-sm" onclick="reauthConnection('${conn.id}')">Re-sign in</button>` : ""}
+            <button class="btn btn-ghost btn-sm" onclick="toggleConnection('${conn.id}', ${!conn.enabled})">${conn.enabled ? "Disable" : "Enable"}</button>
+            <button class="btn btn-danger btn-sm" onclick="removeConnection('${conn.id}')">Delete</button>
+          </div>
+        </div>
+        ${!conn.hasCredentials ? '<div class="card-note">No usable credential stored. Edit this connection and enter the key again.</div>' : ""}
+        ${cooling ? `<div class="card-note">In cooldown until ${new Date(conn.cooldownUntil).toLocaleTimeString()} — it will be skipped until then. <a href="#" onclick="clearCooldown('${conn.id}');return false">Clear now</a></div>` : ""}
+        ${conn.lastError ? `<div class="card-error">${Modal.escape(conn.lastError)}</div>` : ""}
+        ${conn.models.length ? `<div class="chips">${conn.models.slice(0, 8).map((m) => `<span class="chip">${Modal.escape(m.id)}</span>`).join("")}${conn.models.length > 8 ? `<span class="chip">+${conn.models.length - 8} more</span>` : ""}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+}
+
+async function showAddApiKeyConnection() {
+  const apiKeyProviders = state.registry.filter((p) => p.authTypes.includes("apikey"));
+  let current = apiKeyProviders[0];
+
+  const values = await Modal.form(
+    "Add an API key",
+    [
+      {
+        name: "provider",
+        label: "Provider",
+        type: "select",
+        value: current?.id,
+        options: apiKeyProviders.map((p) => ({ value: p.id, label: p.name })),
+        onChange: (value, select) => {
+          current = providerOf(value);
+          const hint = select.closest(".field").querySelector(".field-hint");
+          if (hint) hint.innerHTML = keyHint(current);
+
+          // Only a self-hosted server needs an endpoint, and it usually needs
+          // no key — reflect both in the form instead of demanding a dummy key.
+          const root = select.closest(".modal-body") || document;
+          const endpoint = root.querySelector('[data-field="baseUrl"]');
+          if (endpoint) endpoint.style.display = value === "custom" ? "" : "none";
+          const keyLabel = root.querySelector('[data-field="apiKey"] label');
+          if (keyLabel) {
+            keyLabel.textContent = value === "custom" ? "API key (optional)" : "API key";
+          }
+        },
+        hint: keyHint(current),
+      },
+      {
+        name: "baseUrl",
+        label: "Endpoint URL",
+        placeholder: "http://localhost:11434/v1",
+        hidden: current?.id !== "custom",
+        hint: "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.",
+      },
+      {
+        name: "apiKey",
+        label: "API key",
+        type: "password",
+        placeholder: "sk-…",
+      },
+      {
+        name: "label",
+        label: "Label (optional)",
+        placeholder: "e.g. Work account, Personal key",
+        hint: "Helps you tell several keys of the same provider apart.",
+      },
+      {
+        name: "weight",
+        label: "Weight",
+        type: "number",
+        value: 1,
+        min: 0.1,
+        step: 0.1,
+        hint: "Relative share of traffic when several connections serve the same provider. A key with weight 3 takes ~3× the load of a weight 1 key.",
+      },
+    ],
+    {
+      submitLabel: "Add connection",
+      validate: (v) => {
+        if (!v.provider) return "Pick a provider.";
+        if (v.provider === "custom") {
+          if (!v.baseUrl) return "Enter your server's endpoint URL.";
+          if (!/^https?:\/\//i.test(v.baseUrl)) return "The endpoint must start with http:// or https://";
+          return null;
+        }
+        if (!v.apiKey) return "Enter the API key.";
+        return null;
+      },
+    }
+  );
+
+  if (!values) return;
+
+  try {
+    const conn = await apiPost("/connections", {
+      provider: values.provider,
+      label: values.label || undefined,
+      authType: "apikey",
+      credentials: { apiKey: values.apiKey },
+      ...(values.provider === "custom" ? { baseUrl: values.baseUrl } : {}),
+      weight: values.weight,
+    });
+
+    Toast.ok("Connection added.");
+    await refreshAll();
+
+    // Verifying immediately is the fastest way to catch a typo'd key.
+    const scan = await Modal.confirm(
+      "Test it now?",
+      "brouter can send one tiny request to confirm the key works, then pull the list of models this account can use.",
+      { confirmLabel: "Test and scan models", cancelLabel: "Later" }
+    );
+    if (scan) {
+      await testConnection(conn.id);
+      await refreshModels(conn.id, true);
+    }
+  } catch (error) {
+    Modal.alert("Could not add connection", error.message);
+  }
+}
+
+function keyHint(provider) {
+  if (!provider) return "";
+  if (provider.id === "custom") {
+    return "Point brouter at any OpenAI-compatible server: Ollama, vLLM, LM Studio, llama.cpp or a gateway. Leave the key blank if your server does not check one.";
+  }
+  if (provider.apiKeyUrl) {
+    return `Get a key at <a href="${provider.apiKeyUrl}" target="_blank" rel="noopener">${new URL(provider.apiKeyUrl).host}</a>`;
+  }
+  return provider.website ? `See <a href="${provider.website}" target="_blank" rel="noopener">${new URL(provider.website).host}</a>` : "";
+}
+
+async function editConnection(id) {
+  const conn = state.connections.find((c) => c.id === id);
+  if (!conn) return;
+
+  const proxyOptions = state.proxies.map((p) => ({
+    value: p.id,
+    label: `${p.name} (${p.type})`,
+  }));
+
+  const values = await Modal.form(
+    "Edit connection",
+    [
+      { name: "label", label: "Label", value: conn.label },
+      ...(conn.provider === "custom"
+        ? [
+            {
+              name: "baseUrl",
+              label: "Endpoint URL",
+              value: conn.baseUrl,
+              hint: "Where this server lives. Changing it re-points every request on this connection.",
+            },
+          ]
+        : []),
+      ...(conn.authType === "apikey"
+        ? [
+            {
+              name: "apiKey",
+              label: "Replace API key",
+              type: "password",
+              placeholder: "Leave blank to keep the current key",
+              hint: conn.credentialPreview ? `Current key ends in ${conn.credentialPreview}` : "",
+            },
+          ]
+        : []),
+      {
+        name: "weight",
+        label: "Weight",
+        type: "number",
+        value: conn.weight,
+        min: 0.1,
+        step: 0.1,
+        hint: "Higher weight = larger share of traffic among connections of the same provider.",
+      },
+      {
+        name: "priority",
+        label: "Priority",
+        type: "number",
+        value: conn.priority,
+        min: 0,
+        step: 1,
+        hint: "0 is the highest. Connections with a larger number are only used when every lower-numbered one is unavailable.",
+      },
+      ...(proxyOptions.length
+        ? [
+            {
+              name: "proxyIds",
+              label: "Route through proxies",
+              type: "checklist",
+              value: conn.proxyIds,
+              options: proxyOptions,
+              emptyText: "No proxies configured.",
+            },
+            {
+              name: "proxyStrategy",
+              label: "Proxy selection",
+              type: "select",
+              value: conn.proxyStrategy,
+              // These values have to match the DB CHECK constraint exactly.
+              // Note "none" still routes through the first active proxy — to go
+              // direct, untick every proxy above instead.
+              options: [
+                { value: "none", label: "First available — prefer the top proxy" },
+                { value: "round-robin", label: "Rotate — spread requests evenly" },
+                { value: "random", label: "Random — pick one per request" },
+              ],
+              hint: "Untick every proxy to send traffic direct.",
+            },
+          ]
+        : []),
+    ],
+    { submitLabel: "Save changes", wide: proxyOptions.length > 0 }
+  );
+
+  if (!values) return;
+
+  try {
+    await apiPatch(`/connections/${id}`, {
+      label: values.label,
+      weight: values.weight,
+      priority: values.priority,
+      ...(values.apiKey ? { credentials: { apiKey: values.apiKey } } : {}),
+      ...(values.baseUrl ? { baseUrl: values.baseUrl } : {}),
+      ...(values.proxyIds ? { proxyIds: values.proxyIds, proxyStrategy: values.proxyStrategy } : {}),
+    });
+    Toast.ok("Saved.");
+    await refreshAll();
+  } catch (error) {
+    Modal.alert("Could not save", error.message);
+  }
+}
+
+async function testConnection(id, button) {
+  const original = button?.textContent;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Testing…";
+  }
+
+  try {
+    const result = await apiPost(`/connections/${id}/test`);
+
+    if (result.success) {
+      Toast.ok(`Works — ${result.model} replied in ${result.latencyMs}ms.`);
+    } else {
+      await Modal.info(
+        "Test failed",
+        `<p>${Modal.escape(result.error || "Unknown error")}</p>` +
+          (result.status ? `<p class="field-hint">HTTP ${result.status} · model ${Modal.escape(result.model || "n/a")}</p>` : "") +
+          (result.hint ? `<div class="card-note">${Modal.escape(result.hint)}</div>` : "")
+      );
+    }
+    await refreshAll();
+    return result.success;
+  } catch (error) {
+    Toast.err(error.message);
+    return false;
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+}
+
+async function manageModels(id) {
+  const conn = state.connections.find((c) => c.id === id);
+  if (!conn) return;
+  const provider = providerOf(conn.provider);
+
+  const action = await Modal.custom({
+    title: "Models",
+    subtitle: `${conn.label} — ${conn.models.length} model${conn.models.length === 1 ? "" : "s"} available for combos.`,
+    body:
+      `<p>brouter needs to know which models this account can serve. Scanning asks the provider directly; manual entry is for providers that do not publish a list.</p>` +
+      (conn.models.length
+        ? `<div class="chips">${conn.models.map((m) => `<span class="chip">${Modal.escape(m.id)}</span>`).join("")}</div>`
+        : '<div class="card-note">No models yet — scan or enter them to use this connection in a combo.</div>'),
+    wide: true,
+    buttons: [
+      { label: "Close", variant: "ghost", value: null },
+      { label: "Enter manually", variant: "secondary", value: "manual" },
+      ...(provider?.canScanModels ? [{ label: "Scan from provider", variant: "primary", value: "scan" }] : []),
+    ],
+  });
+
+  if (action === "scan") await refreshModels(id);
+  if (action === "manual") await editModelsManually(id);
+}
+
+async function refreshModels(id, quiet) {
+  try {
+    const result = await apiPost(`/connections/${id}/models/refresh`);
+    await refreshAll();
+
+    if (result.source === "provider") {
+      Toast.ok(`Found ${result.models.length} models.`);
+    } else if (!quiet) {
+      await Modal.info(
+        "Used the built-in list",
+        `<p>This provider did not return a usable model list, so brouter kept its built-in list of ${result.models.length} models.</p>` +
+          (result.error ? `<div class="card-error">${Modal.escape(result.error)}</div>` : "")
+      );
+    }
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+async function editModelsManually(id) {
+  const conn = state.connections.find((c) => c.id === id);
+  if (!conn) return;
+
+  const values = await Modal.form(
+    "Enter models",
+    [
+      {
+        name: "models",
+        label: "One model id per line",
+        type: "textarea",
+        rows: 8,
+        value: conn.models.map((m) => m.id).join("\n"),
+        hint: "Use the exact id the provider expects, e.g. <code>gpt-4o-mini</code> or <code>claude-sonnet-4-20250514</code>.",
+      },
+    ],
+    { submitLabel: "Save models" }
+  );
+
+  if (!values) return;
+
+  const models = values.models.split("\n").map((line) => line.trim()).filter(Boolean);
+
+  try {
+    await apiPut(`/connections/${id}/models`, { models });
+    Toast.ok(`Saved ${models.length} models.`);
+    await refreshAll();
+  } catch (error) {
+    Modal.alert("Could not save models", error.message);
+  }
+}
+
+async function toggleConnection(id, enabled) {
+  try {
+    await apiPatch(`/connections/${id}`, { enabled });
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+async function clearCooldown(id) {
+  try {
+    await apiPatch(`/connections/${id}`, { clearCooldown: true });
+    Toast.ok("Cooldown cleared.");
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+async function removeConnection(id) {
+  const conn = state.connections.find((c) => c.id === id);
+  const usedBy = state.combos.filter((combo) =>
+    combo.models.some((m) => m.startsWith(`${conn?.providerAlias}/`))
+  );
+
+  const ok = await Modal.confirm(
+    "Delete connection?",
+    `${conn?.label} and its stored credential will be removed.` +
+      (usedBy.length
+        ? ` ${usedBy.length} combo(s) reference this provider and may stop working: ${usedBy.map((c) => c.name).join(", ")}.`
+        : ""),
+    { confirmLabel: "Delete", danger: true }
+  );
+  if (!ok) return;
+
+  try {
+    await apiDelete(`/connections/${id}`);
+    Toast.ok("Deleted.");
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+// ── OAuth login ────────────────────────────────────────────────────────────
+
+async function showOAuthLogin() {
+  const oauthProviders = state.registry.filter((p) => p.oauth);
+
+  if (oauthProviders.length === 0) {
+    return Modal.alert("No account logins available", "None of the configured providers support OAuth sign-in.");
+  }
+
+  const values = await Modal.form(
+    "Sign in with an account",
+    [
+      {
+        type: "info",
+        html: "<p>Instead of an API key, sign in to an account you already pay for. brouter stores the tokens and refreshes them automatically.</p>",
+      },
+      {
+        name: "provider",
+        label: "Provider",
+        type: "select",
+        value: oauthProviders[0].id,
+        options: oauthProviders.map((p) => ({
+          value: p.id,
+          label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})`,
+        })),
+      },
+      { name: "label", label: "Label (optional)", placeholder: "e.g. Personal ChatGPT" },
+    ],
+    { submitLabel: "Start sign-in" }
+  );
+
+  if (!values) return;
+
+  try {
+    const session = await apiPost("/oauth/start", {
+      provider: values.provider,
+      label: values.label || undefined,
+    });
+    await runOAuthSession(session);
+  } catch (error) {
+    Modal.alert("Could not start sign-in", error.message);
+  }
+}
+
+async function reauthConnection(id) {
+  try {
+    const session = await apiPost("/oauth/start", { connectionId: id });
+    await runOAuthSession(session);
+  } catch (error) {
+    Modal.alert("Could not start sign-in", error.message);
+  }
+}
+
+/**
+ * Show the waiting UI and poll until the login finishes. Device flow shows a
+ * code to type; PKCE opens the provider's page and waits for the callback.
+ */
+async function runOAuthSession(session) {
+  const provider = providerOf(session.provider);
+  let stopped = false;
+
+  const body =
+    session.flow === "device"
+      ? `<p>Open <a href="${session.verificationUri}" target="_blank" rel="noopener">${new URL(session.verificationUri).host}</a> and enter this code:</p>
+         <div class="big-code">${Modal.escape(session.userCode)}</div>
+         <p class="field-hint" id="oauthStatus"><span class="spinner"></span> Waiting for you to approve…</p>`
+      : `<p>${article(provider?.name || "provider")} ${Modal.escape(provider?.name || "provider")} sign-in page has opened in a new tab. Approve access there and come back.</p>
+         <p class="field-hint">If nothing opened, <a href="${session.authUrl}" target="_blank" rel="noopener">open it manually</a>.</p>
+         <p class="field-hint" id="oauthStatus"><span class="spinner"></span> Waiting for approval…</p>`;
+
+  if (session.flow === "pkce") window.open(session.authUrl, "_blank", "noopener");
+
+  const dialog = Modal.custom({
+    title: `Sign in to ${provider?.name || session.provider}`,
+    body,
+    dismissable: false,
+    buttons: [{ label: "Cancel", variant: "ghost", value: null }],
+    onMount: (bodyEl, { close }) => {
+      const interval = Math.max(2, session.interval || 3) * 1000;
+
+      const poll = async () => {
+        if (stopped) return;
+        try {
+          const latest = await apiGet(`/oauth/session/${session.id}`);
+
+          if (latest.status === "success") {
+            stopped = true;
+            close("success");
+            Toast.ok("Signed in — connection created.");
+            await refreshAll();
+            return;
+          }
+
+          if (latest.status === "error") {
+            stopped = true;
+            close("error");
+            Modal.alert("Sign-in failed", latest.error || "Unknown error");
+            return;
+          }
+        } catch (error) {
+          stopped = true;
+          close("error");
+          Toast.err(error.message);
+          return;
+        }
+        setTimeout(poll, interval);
+      };
+
+      setTimeout(poll, interval);
+    },
+  });
+
+  const result = await dialog;
+  stopped = true;
+
+  // The user cancelled while a PKCE tab may still complete server-side.
+  if (result === null) await refreshAll();
+}
+
+// ── Combos ─────────────────────────────────────────────────────────────────
+
+const STRATEGY_INFO = {
+  fallback: "Try models in order. The next one is used only when the previous fails. Best for cost control: put the cheap model first.",
+  "round-robin": "Rotate evenly through the models. Best for spreading quota across several accounts.",
+  weighted: "Random pick biased by weight. Best when accounts have different capacity — a paid key can take 10× the traffic of a free one.",
+  fusion: "Ask every model in parallel, then have a judge model pick the best answer. Highest quality, highest cost, no streaming.",
+};
+
+function renderCombos() {
+  const host = document.getElementById("combosList");
+
+  if (state.combos.length === 0) {
+    host.innerHTML = `
+      <div class="empty">
+        <h3>No combos yet</h3>
+        <p>A combo bundles several models behind one name, with a routing strategy of your choice.</p>
+        <button class="btn btn-primary" onclick="showAddCombo()">Create a combo</button>
+      </div>`;
+    return;
+  }
+
+  host.innerHTML = state.combos
+    .map(
+      (combo) => `
+    <div class="card">
+      <div class="card-top">
+        <div>
+          <div class="card-title">
+            @${Modal.escape(combo.name)}
+            <span class="badge badge-info">${Modal.escape(combo.strategy)}</span>
+          </div>
+          <div class="card-meta">
+            <span>${combo.models.length} model${combo.models.length === 1 ? "" : "s"}</span>
+            ${combo.judgeModel ? `<span>judge: ${Modal.escape(combo.judgeModel)}</span>` : ""}
+            ${combo.strategy === "round-robin" ? `<span>sticky ${combo.stickyLimit || 1}</span>` : ""}
+          </div>
+          ${combo.description ? `<div class="card-meta"><span>${Modal.escape(combo.description)}</span></div>` : ""}
+        </div>
+        <div class="card-actions">
+          <button class="btn btn-secondary btn-sm" onclick="copyText('@${Modal.escape(combo.name)}')">Copy id</button>
+          <button class="btn btn-ghost btn-sm" onclick="showEditCombo('${Modal.escape(combo.name)}')">Edit</button>
+          <button class="btn btn-danger btn-sm" onclick="removeCombo('${Modal.escape(combo.name)}')">Delete</button>
+        </div>
+      </div>
+      <div class="chips">
+        ${combo.models
+          .map((m, i) => `<span class="chip">${Modal.escape(m)}${combo.weights?.[i] ? ` ×${combo.weights[i]}` : ""}</span>`)
+          .join("")}
+      </div>
+    </div>`
+    )
+    .join("");
+}
+
+async function loadAvailableModels() {
+  const groups = await apiGet("/combos/available-models");
+  return groups.map((group) => ({
+    label: `${group.connectionLabel} — ${group.providerName}`,
+    items: group.models.map((m) => ({ value: m.value, label: m.value })),
+  }));
+}
+
+async function showAddCombo() {
+  let groups;
+  try {
+    groups = await loadAvailableModels();
+  } catch (error) {
+    return Modal.alert("Could not load models", error.message);
+  }
+
+  const total = groups.reduce((sum, g) => sum + g.items.length, 0);
+  if (total === 0) {
+    return Modal.alert(
+      "No models to combine",
+      "Add a connection first, then scan or enter its models. Those models become the choices here."
+    );
+  }
+
+  await comboForm({ mode: "create", groups });
+}
+
+async function showEditCombo(name) {
+  const combo = state.combos.find((c) => c.name === name);
+  if (!combo) return;
+
+  let groups;
+  try {
+    groups = await loadAvailableModels();
+  } catch (error) {
+    return Modal.alert("Could not load models", error.message);
+  }
+
+  // Keep already-selected models selectable even if their connection changed.
+  const known = new Set(groups.flatMap((g) => g.items.map((i) => i.value)));
+  const missing = combo.models.filter((m) => !known.has(m));
+  if (missing.length) {
+    groups.push({ label: "Currently in this combo", items: missing.map((m) => ({ value: m, label: m })) });
+  }
+
+  await comboForm({ mode: "edit", groups, combo });
+}
+
+async function comboForm({ mode, groups, combo }) {
+  const flat = groups.flatMap((g) => g.items);
+  let strategy = combo?.strategy || "fallback";
+  let selected = combo?.models || [];
+
+  const values = await Modal.form(
+    mode === "create" ? "New combo" : `Edit @${combo.name}`,
+    [
+      ...(mode === "create"
+        ? [
+            {
+              name: "name",
+              label: "Name",
+              value: "",
+              placeholder: "e.g. smart, cheap, daily-driver",
+              hint: "Your apps will call this as <code>@name</code> in the model field.",
+            },
+          ]
+        : []),
+      {
+        name: "strategy",
+        label: "Strategy",
+        type: "select",
+        value: strategy,
+        options: Object.keys(STRATEGY_INFO).map((key) => ({ value: key, label: strategyLabel(key) })),
+        onChange: (value, select) => {
+          strategy = value;
+          const hint = select.closest(".field").querySelector(".field-hint");
+          if (hint) hint.textContent = STRATEGY_INFO[value];
+        },
+        hint: STRATEGY_INFO[strategy],
+      },
+      {
+        name: "models",
+        label: "Models in this combo",
+        type: "checklist",
+        searchable: true,
+        value: selected,
+        groups,
+        onChange: (list) => (selected = list),
+        hint: "Order follows the list above. For fallback, the first one is tried first.",
+      },
+      {
+        name: "judgeModel",
+        label: "Judge model (fusion only)",
+        type: "select",
+        value: combo?.judgeModel || "",
+        options: [
+          { value: "", label: "— none —" },
+          ...flat.map((item) => ({ value: item.value, label: item.value })),
+        ],
+        hint: "Fusion sends every answer to this model and asks it to pick the best one.",
+      },
+      {
+        name: "stickyLimit",
+        label: "Sticky requests (round-robin only)",
+        type: "number",
+        value: combo?.stickyLimit || 1,
+        min: 1,
+        hint: "How many consecutive requests stay on the same model before rotating.",
+      },
+      {
+        name: "description",
+        label: "Note (optional)",
+        value: combo?.description || "",
+        placeholder: "What is this combo for?",
+      },
+    ],
+    {
+      wide: true,
+      submitLabel: mode === "create" ? "Create combo" : "Save changes",
+      validate: (v) => {
+        if (mode === "create" && !v.name) return "Give the combo a name.";
+        if (mode === "create" && !/^[a-zA-Z0-9._-]+$/.test(v.name)) {
+          return "Name may only use letters, numbers, dot, dash and underscore.";
+        }
+        if (!v.models || v.models.length === 0) return "Select at least one model.";
+        if (v.strategy === "fusion" && v.models.length < 2) {
+          return "Fusion needs at least two models to compare.";
+        }
+        if (v.strategy === "fusion" && !v.judgeModel) return "Fusion needs a judge model.";
+        return null;
+      },
+    }
+  );
+
+  if (!values) return;
+
+  const payload = {
+    strategy: values.strategy,
+    models: values.models,
+    judgeModel: values.judgeModel || undefined,
+    stickyLimit: values.stickyLimit || 1,
+    description: values.description || undefined,
+  };
+
+  try {
+    if (mode === "create") {
+      await apiPost("/combos", { name: values.name, ...payload });
+      Toast.ok(`Created @${values.name}.`);
+    } else {
+      await apiPatch(`/combos/${encodeURIComponent(combo.name)}`, payload);
+      Toast.ok("Combo saved.");
+    }
+    await refreshAll();
+
+    if (values.strategy === "weighted") {
+      await editComboWeights(mode === "create" ? values.name : combo.name);
+    }
+  } catch (error) {
+    Modal.alert("Could not save combo", error.message);
+  }
+}
+
+function strategyLabel(key) {
+  return {
+    fallback: "Fallback — first that works",
+    "round-robin": "Round-robin — take turns",
+    weighted: "Weighted — share by capacity",
+    fusion: "Fusion — ask all, judge best",
+  }[key];
+}
+
+/** Weighted combos need one weight per model; ask for them right after saving. */
+async function editComboWeights(name) {
+  const combo = state.combos.find((c) => c.name === name);
+  if (!combo) return;
+
+  const values = await Modal.form(
+    "Traffic weights",
+    combo.models.map((model, index) => ({
+      name: `w${index}`,
+      label: model,
+      type: "number",
+      value: combo.weights?.[index] ?? 1,
+      min: 0.1,
+      step: 0.1,
+    })),
+    {
+      subtitle: "Higher numbers take a larger share of requests. Equal numbers behave like round-robin.",
+      submitLabel: "Save weights",
+    }
+  );
+
+  if (!values) return;
+
+  const weights = combo.models.map((_, i) => Number(values[`w${i}`]) || 1);
+
+  try {
+    await apiPatch(`/combos/${encodeURIComponent(name)}`, { weights });
+    Toast.ok("Weights saved.");
+    await refreshAll();
+  } catch (error) {
+    Modal.alert("Could not save weights", error.message);
+  }
+}
+
+async function removeCombo(name) {
+  const ok = await Modal.confirm(
+    "Delete combo?",
+    `Apps calling @${name} will start getting errors.`,
+    { confirmLabel: "Delete", danger: true }
+  );
+  if (!ok) return;
+
+  try {
+    await apiDelete(`/combos/${encodeURIComponent(name)}`);
+    Toast.ok("Deleted.");
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+// ── API keys ───────────────────────────────────────────────────────────────
+
+function renderKeys() {
+  const base = state.meta?.baseUrl || "";
+  document.getElementById("endpointBox").innerHTML = `
+    <h4>Point any OpenAI-compatible app here</h4>
+    <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
+    <div class="endpoint-row"><label>Chat endpoint</label><code>${Modal.escape(state.meta?.chatCompletionsUrl || "")}</code></div>
+    <div class="endpoint-row"><label>API key</label><code>one of the keys below</code></div>
+    <div class="endpoint-row"><label>Model field</label><code>provider/model</code> or <code>@combo</code></div>
+  `;
+
+  const host = document.getElementById("keysList");
+
+  if (state.keys.length === 0) {
+    host.innerHTML = `
+      <div class="empty">
+        <h3>No API keys yet</h3>
+        <p>Create one and put it in your app's OpenAI API key field.</p>
+        <button class="btn btn-primary" onclick="showAddApiKey()">Create a key</button>
+      </div>`;
+    return;
+  }
+
+  host.innerHTML = state.keys
+    .map(
+      (key) => `
+    <div class="card">
+      <div class="card-top">
+        <div>
+          <div class="card-title">
+            ${Modal.escape(key.label)}
+            ${key.enabled ? '<span class="badge badge-ok">Active</span>' : '<span class="badge badge-off">Disabled</span>'}
+          </div>
+          <div class="card-meta">
+            <span><code>${Modal.escape(key.keyPreview || "br_…")}</code></span>
+            <span>${key.requestCount} request${key.requestCount === 1 ? "" : "s"}</span>
+            <span>${key.lastUsedAt ? `last used ${new Date(key.lastUsedAt).toLocaleString()}` : "never used"}</span>
+          </div>
+        </div>
+        <div class="card-actions">
+          <button class="btn btn-ghost btn-sm" onclick="toggleKey('${key.id}', ${!key.enabled})">${key.enabled ? "Disable" : "Enable"}</button>
+          <button class="btn btn-danger btn-sm" onclick="removeKey('${key.id}')">Delete</button>
+        </div>
+      </div>
+    </div>`
+    )
+    .join("");
+}
+
+async function showAddApiKey() {
+  const values = await Modal.form(
+    "Create an API key",
+    [
+      { name: "label", label: "Label", placeholder: "e.g. Cursor, my-script", value: "" },
+      {
+        type: "info",
+        html: '<p class="field-hint">The key is shown once and stored only as a hash. Copy it before closing.</p>',
+      },
+    ],
+    { submitLabel: "Create key" }
+  );
+
+  if (!values) return;
+
+  try {
+    const result = await apiPost("/keys", { label: values.label });
+    await refreshAll();
+
+    // Copy from inside the reveal, so a clipboard failure does not stack a
+    // second dialog on top of the only place the key is ever shown.
+    await Modal.custom({
+      title: "Your new API key",
+      body: `<p>Copy it now — it cannot be shown again.</p>
+       <div class="code-block" id="newKeyValue">${Modal.escape(result.key)}</div>
+       <p class="field-hint" style="margin-top:12px">Base URL: <code>${Modal.escape(state.meta?.baseUrl || "")}</code></p>`,
+      buttons: [
+        {
+          label: "Copy key",
+          variant: "secondary",
+          async onClick(body, { setBusy }) {
+            try {
+              await navigator.clipboard.writeText(result.key);
+              Toast.ok("Copied to clipboard.");
+            } catch {
+              // No clipboard access — select it so Ctrl+C works instead.
+              const node = body.querySelector("#newKeyValue");
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const sel = window.getSelection();
+              sel.removeAllRanges();
+              sel.addRange(range);
+              Toast.warn("Clipboard blocked — the key is selected, press Ctrl+C.");
+            }
+            setBusy(false);
+            return Modal.KEEP_OPEN;
+          },
+        },
+        { label: "Done", variant: "primary", value: true },
+      ],
+    });
+  } catch (error) {
+    Modal.alert("Could not create key", error.message);
+  }
+}
+
+async function toggleKey(id, enabled) {
+  try {
+    await apiPatch(`/keys/${id}`, { enabled });
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+async function removeKey(id) {
+  const ok = await Modal.confirm(
+    "Delete API key?",
+    "Any app still using this key will immediately get 401 errors.",
+    { confirmLabel: "Delete", danger: true }
+  );
+  if (!ok) return;
+
+  try {
+    await apiDelete(`/keys/${id}`);
+    Toast.ok("Deleted.");
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+async function showEndpointInfo() {
+  const base = state.meta?.baseUrl || "";
+  const example = state.combos[0] ? `@${state.combos[0].name}` : "oai/gpt-4o-mini";
+
+  await Modal.info(
+    "Connect an app to brouter",
+    `<p>brouter speaks the OpenAI API, so anything that accepts a custom base URL works.</p>
+     <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
+     <div class="endpoint-row"><label>API key</label><code>a key from the API Keys tab</code></div>
+     <div class="endpoint-row"><label>Model</label><code>${Modal.escape(example)}</code></div>
+     <p style="margin-top:14px">curl example:</p>
+     <div class="code-block">curl ${Modal.escape(base)}/chat/completions \\
+  -H "Authorization: Bearer br_your_key" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"${Modal.escape(example)}","messages":[{"role":"user","content":"hi"}]}'</div>
+     <p class="field-hint" style="margin-top:12px">Model ids are <code>provider/model</code> for a single model, or <code>@combo</code> to use a routing strategy. <code>GET /v1/models</code> lists everything available.</p>`,
+    { wide: true }
+  );
+}
+
+// ── Proxies ────────────────────────────────────────────────────────────────
+
+function renderProxies() {
+  const host = document.getElementById("proxiesList");
+
+  if (state.proxies.length === 0) {
+    host.innerHTML = `
+      <div class="empty">
+        <h3>No proxies</h3>
+        <p>Proxies are optional. Add one if a provider is blocked from your network, or to give an account a stable egress IP.</p>
+        <button class="btn btn-primary" onclick="showAddProxy()">Add a proxy</button>
+      </div>`;
+    return;
+  }
+
+  host.innerHTML = state.proxies
+    .map((proxy) => {
+      const badge =
+        proxy.testStatus === "ok"
+          ? '<span class="badge badge-ok">Working</span>'
+          : proxy.testStatus === "fail"
+          ? '<span class="badge badge-err">Failing</span>'
+          : '<span class="badge badge-off">Untested</span>';
+
+      const users = state.connections.filter((c) => c.proxyIds.includes(proxy.id));
+
+      return `
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">${Modal.escape(proxy.name)} ${badge}
+              <span class="badge badge-info">${Modal.escape(proxy.type)}</span></div>
+            <div class="card-meta">
+              ${proxy.lastEgressIp ? `<span>egress ${Modal.escape(proxy.lastEgressIp)}</span>` : ""}
+              ${proxy.lastTestedAt ? `<span>tested ${new Date(proxy.lastTestedAt).toLocaleString()}</span>` : "<span>never tested</span>"}
+              <span>${users.length} connection${users.length === 1 ? "" : "s"}</span>
+              ${proxy.isActive ? "" : "<span>inactive</span>"}
+            </div>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-secondary btn-sm" onclick="testProxy('${proxy.id}', this)">Test</button>
+            <button class="btn btn-danger btn-sm" onclick="removeProxy('${proxy.id}')">Delete</button>
+          </div>
+        </div>
+        ${proxy.lastError ? `<div class="card-error">${Modal.escape(proxy.lastError)}</div>` : ""}
+      </div>`;
+    })
+    .join("");
+}
+
+async function showAddProxy() {
+  const values = await Modal.form(
+    "Add a proxy",
+    [
+      {
+        name: "url",
+        label: "Proxy URL",
+        placeholder: "http://user:pass@host:8080",
+        hint: "Supported schemes: <code>http://</code>, <code>https://</code>, <code>socks5://</code>. Credentials go in the URL.",
+      },
+      { name: "name", label: "Name (optional)", placeholder: "e.g. Tokyo residential" },
+      {
+        name: "type",
+        label: "Type",
+        type: "select",
+        value: "http",
+        options: [
+          { value: "http", label: "HTTP" },
+          { value: "https", label: "HTTPS" },
+          { value: "socks5", label: "SOCKS5" },
+        ],
+      },
+      {
+        name: "noProxy",
+        label: "Bypass list (optional)",
+        placeholder: "localhost,127.0.0.1,.internal",
+        hint: "Comma-separated hosts that should skip this proxy.",
+      },
+    ],
+    {
+      submitLabel: "Add proxy",
+      validate: (v) => {
+        if (!v.url) return "Enter the proxy URL.";
+        if (!/^(https?|socks5):\/\//.test(v.url)) return "URL must start with http://, https:// or socks5://";
+        return null;
+      },
+    }
+  );
+
+  if (!values) return;
+
+  try {
+    const proxy = await apiPost("/proxies", values);
+    Toast.ok("Proxy added.");
+    await refreshAll();
+
+    const test = await Modal.confirm("Test it now?", "brouter will check the proxy and report its egress IP.", {
+      confirmLabel: "Test",
+      cancelLabel: "Later",
+    });
+    if (test) await testProxy(proxy.id);
+  } catch (error) {
+    Modal.alert("Could not add proxy", error.message);
+  }
+}
+
+async function testProxy(id, button) {
+  const original = button?.textContent;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Testing…";
+  }
+
+  try {
+    const result = await apiPost(`/proxies/${id}/test`);
+    if (result.success) Toast.ok(`Working — egress ${result.egressIp} in ${result.latencyMs}ms.`);
+    else Modal.alert("Proxy test failed", result.error || "Unknown error");
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+}
+
+async function removeProxy(id) {
+  const ok = await Modal.confirm("Delete proxy?", "Connections using it will fall back to a direct connection.", {
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
+
+  try {
+    await apiDelete(`/proxies/${id}`);
+    Toast.ok("Deleted.");
+    await refreshAll();
+  } catch (error) {
+    // 409 means connections still reference it — surface the list.
+    Modal.alert("Could not delete", error.message);
+  }
+}
+
+// ── Usage ──────────────────────────────────────────────────────────────────
+
+async function loadUsage() {
+  const hours = document.getElementById("usageRange").value;
+
+  try {
+    const [summary, logs] = await Promise.all([
+      apiGet(`/usage/summary?hours=${hours}`),
+      apiGet("/usage?limit=200"),
+    ]);
+
+    const t = summary.totals;
+    document.getElementById("usageSummary").innerHTML = `
+      <div class="usage-stat"><b>${t.requests}</b><span>requests</span></div>
+      <div class="usage-stat"><b>${t.requests ? Math.round((t.successes / t.requests) * 100) : 0}%</b><span>success rate</span></div>
+      <div class="usage-stat"><b>${t.avgLatencyMs}ms</b><span>avg latency</span></div>
+      <div class="usage-stat"><b>${(t.promptTokens + t.completionTokens).toLocaleString()}</b><span>tokens</span></div>
+      <div class="usage-stat"><b>${t.failures}</b><span>failures</span></div>
+    `;
+
+    const host = document.getElementById("usageList");
+
+    if (logs.length === 0) {
+      host.innerHTML = `
+        <div class="empty">
+          <h3>No requests yet</h3>
+          <p>Once an app calls brouter, every request shows up here with its provider, latency and tokens.</p>
+        </div>`;
+      return;
+    }
+
+    host.innerHTML = `
+      <div class="table-wrap"><table class="log">
+        <thead><tr>
+          <th>Time</th><th>Model</th><th>Combo</th><th>Status</th><th>Latency</th><th>Tokens</th><th>Error</th>
+        </tr></thead>
+        <tbody>
+          ${logs
+            .map(
+              (log) => `
+            <tr>
+              <td>${new Date(log.ts).toLocaleTimeString()}</td>
+              <td class="mono">${Modal.escape(log.model)}</td>
+              <td>${log.combo ? `@${Modal.escape(log.combo)}` : "—"}</td>
+              <td>${statusBadge(log.status)}</td>
+              <td>${log.latencyMs}ms</td>
+              <td>${log.promptTokens + log.completionTokens || "—"}</td>
+              <td>${log.error ? Modal.escape(String(log.error).slice(0, 120)) : "—"}</td>
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table></div>`;
+  } catch (error) {
+    if (error.message !== "Unauthorized") Toast.err(error.message);
+  }
+}
+
+function statusBadge(status) {
+  if (status >= 200 && status < 300) return `<span class="badge badge-ok">${status}</span>`;
+  if (status === 0) return '<span class="badge badge-err">network</span>';
+  if (status === 429) return `<span class="badge badge-warn">${status}</span>`;
+  return `<span class="badge badge-err">${status}</span>`;
+}
+
+async function clearUsage() {
+  const ok = await Modal.confirm("Clear the usage log?", "Statistics will restart from zero. Connections and combos are untouched.", {
+    confirmLabel: "Clear log",
+    danger: true,
+  });
+  if (!ok) return;
+
+  try {
+    const result = await apiDelete("/usage");
+    Toast.ok(`Removed ${result.deleted} entries.`);
+    await loadUsage();
+    await refreshAll();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+// ── Utils ──────────────────────────────────────────────────────────────────
+
+/** "An OpenAI…" vs "A GitHub…" — provider names are data, so pick at runtime. */
+function article(name) {
+  return /^[aeiou]/i.test(String(name).trim()) ? "An" : "A";
+}
+
+async function copyText(text, message) {
+  try {
+    await navigator.clipboard.writeText(text);
+    Toast.ok(message || "Copied.");
+  } catch {
+    // Clipboard needs a secure context; show the value so it can be copied by hand.
+    await Modal.info("Copy this", `<div class="code-block">${Modal.escape(text)}</div>`);
+  }
+}
+
+// ── Boot ───────────────────────────────────────────────────────────────────
+
+(async function boot() {
+  if (!state.password) return showLogin();
+
+  try {
+    await apiGet("/stats");
+    document.getElementById("login").classList.add("hidden");
+    document.getElementById("app").classList.remove("hidden");
+    await refreshAll();
+  } catch {
+    showLogin();
+  }
+})();

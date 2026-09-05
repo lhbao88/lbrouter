@@ -1,0 +1,223 @@
+import Database from "better-sqlite3";
+import { join } from "node:path";
+import { mkdirSync, existsSync } from "node:fs";
+import { config } from "../config.js";
+
+let db: Database.Database | null = null;
+
+export function getDb(): Database.Database {
+  if (db) return db;
+
+  // Ensure data directory exists
+  if (!existsSync(config.DATA_DIR)) {
+    mkdirSync(config.DATA_DIR, { recursive: true });
+  }
+
+  const dbPath = join(config.DATA_DIR, "brouter.sqlite");
+  db = new Database(dbPath);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+
+  runMigrations(db);
+
+  return db;
+}
+
+function runMigrations(db: Database.Database) {
+  const version = db.pragma("user_version", { simple: true }) as number;
+
+  if (version < 1) {
+    console.log("Running migration 001...");
+    migration001(db);
+    db.pragma("user_version = 1");
+  }
+
+  if (version < 2) {
+    console.log("Running migration 002...");
+    migration002(db);
+    db.pragma("user_version = 2");
+  }
+
+  if (version < 3) {
+    console.log("Running migration 003...");
+    migration003(db);
+    db.pragma("user_version = 3");
+  }
+
+  console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/** Add a column only if it is missing — keeps migrations idempotent. */
+function addColumn(db: Database.Database, table: string, column: string, definition: string) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+function migration003(db: Database.Database) {
+  // Per-connection endpoint override, so one self-hosted provider entry can
+  // serve many different local servers (Ollama, vLLM, LM Studio, LiteLLM).
+  // Empty string means "use the registry baseUrl".
+  addColumn(db, "connections", "baseUrl", "TEXT NOT NULL DEFAULT ''");
+}
+
+function migration002(db: Database.Database) {
+  // Connections: load balancing + per-connection models + telemetry
+  addColumn(db, "connections", "weight", "INTEGER NOT NULL DEFAULT 1");
+  addColumn(db, "connections", "priority", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "connections", "models", "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, "connections", "stats", "TEXT NOT NULL DEFAULT '{}'");
+
+  // Combos: weighted strategy + description
+  addColumn(db, "combos", "weights", "TEXT");
+  addColumn(db, "combos", "description", "TEXT");
+
+  // API keys: usability + tracking
+  addColumn(db, "api_keys", "keyPreview", "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "api_keys", "lastUsedAt", "TEXT");
+  addColumn(db, "api_keys", "requestCount", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "api_keys", "enabled", "INTEGER NOT NULL DEFAULT 1");
+
+  // Usage: keep the failure reason for debugging
+  addColumn(db, "usage", "error", "TEXT");
+
+  // Settings key/value store
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+  `);
+
+  // The combos CHECK constraint predates the "weighted" strategy. SQLite cannot
+  // alter a constraint in place, so rebuild the table when the old one is present.
+  const comboSql = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='combos'")
+    .get() as { sql: string } | undefined;
+
+  if (comboSql?.sql.includes("'fusion'") && !comboSql.sql.includes("'weighted'")) {
+    db.exec("PRAGMA foreign_keys = OFF");
+    db.exec(`
+      CREATE TABLE combos_new (
+        name TEXT PRIMARY KEY,
+        strategy TEXT NOT NULL CHECK(strategy IN ('fallback','round-robin','fusion','weighted')),
+        models TEXT NOT NULL,
+        judgeModel TEXT,
+        stickyLimit INTEGER DEFAULT 1,
+        tuning TEXT,
+        weights TEXT,
+        description TEXT,
+        createdAt TEXT NOT NULL,
+        updatedAt TEXT NOT NULL
+      );
+      INSERT INTO combos_new (name, strategy, models, judgeModel, stickyLimit, tuning, weights, description, createdAt, updatedAt)
+        SELECT name, strategy, models, judgeModel, stickyLimit, tuning, weights, description, createdAt, updatedAt FROM combos;
+      DROP TABLE combos;
+      ALTER TABLE combos_new RENAME TO combos;
+    `);
+    db.exec("PRAGMA foreign_keys = ON");
+  }
+}
+
+function migration001(db: Database.Database) {
+  db.exec(`
+    -- Proxies (outbound proxy configuration)
+    CREATE TABLE IF NOT EXISTS proxies (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      type TEXT NOT NULL CHECK(type IN ('http','https','socks5')),
+      noProxy TEXT NOT NULL DEFAULT '',
+      isActive INTEGER NOT NULL DEFAULT 1,
+      strictProxy INTEGER NOT NULL DEFAULT 1,
+      testStatus TEXT NOT NULL DEFAULT 'unknown' CHECK(testStatus IN ('unknown','ok','fail')),
+      lastTestedAt TEXT,
+      lastEgressIp TEXT,
+      lastError TEXT,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+
+    -- Connections (provider credentials + proxy assignment)
+    CREATE TABLE IF NOT EXISTS connections (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      label TEXT NOT NULL,
+      authType TEXT NOT NULL CHECK(authType IN ('apikey','oauth')),
+      credentials TEXT NOT NULL,
+      proxyIds TEXT NOT NULL DEFAULT '[]',
+      proxyStrategy TEXT NOT NULL DEFAULT 'none' CHECK(proxyStrategy IN ('none','round-robin','random')),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      cooldownUntil TEXT,
+      lastError TEXT,
+      weight INTEGER NOT NULL DEFAULT 1,
+      priority INTEGER NOT NULL DEFAULT 0,
+      models TEXT NOT NULL DEFAULT '[]',
+      stats TEXT NOT NULL DEFAULT '{}',
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+
+    -- Combos (model groups with strategies)
+    CREATE TABLE IF NOT EXISTS combos (
+      name TEXT PRIMARY KEY,
+      strategy TEXT NOT NULL CHECK(strategy IN ('fallback','round-robin','fusion','weighted')),
+      models TEXT NOT NULL,
+      judgeModel TEXT,
+      stickyLimit INTEGER DEFAULT 1,
+      tuning TEXT,
+      weights TEXT,
+      description TEXT,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+
+    -- API keys (client authentication)
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id TEXT PRIMARY KEY,
+      keyHash TEXT NOT NULL UNIQUE,
+      label TEXT NOT NULL,
+      keyPreview TEXT NOT NULL DEFAULT '',
+      lastUsedAt TEXT,
+      requestCount INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      createdAt TEXT NOT NULL
+    );
+
+    -- Usage logs
+    CREATE TABLE IF NOT EXISTS usage (
+      id TEXT PRIMARY KEY,
+      ts TEXT NOT NULL,
+      combo TEXT,
+      model TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      connectionId TEXT NOT NULL,
+      proxyId TEXT,
+      status INTEGER NOT NULL,
+      latencyMs INTEGER NOT NULL,
+      promptTokens INTEGER NOT NULL DEFAULT 0,
+      completionTokens INTEGER NOT NULL DEFAULT 0,
+      error TEXT
+    );
+
+    -- Settings (key/value)
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage(ts);
+    CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage(provider);
+    CREATE INDEX IF NOT EXISTS idx_usage_connection ON usage(connectionId);
+  `);
+}
+
+export function closeDb() {
+  if (db) {
+    db.close();
+    db = null;
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "brouter",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Lightweight AI model router with fallback, round-robin, and fusion strategies",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "tsx scripts/verify-all.ts",
+    "test:verbose": "tsx scripts/verify-all.ts --verbose",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.7",
+    "better-sqlite3": "^13.0.3",
+    "dotenv": "^17.4.2",
+    "hono": "^4.6.17",
+    "socks": "^2.8.3",
+    "undici": "^7.3.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.10.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^5.0.0"
+  }
+}

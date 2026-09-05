@@ -1,0 +1,835 @@
+import { Hono } from "hono";
+import { config } from "../config.js";
+import {
+  createConnection,
+  getAllConnections,
+  getConnectionById,
+  updateConnection,
+  deleteConnection,
+  createApiKey,
+  getAllApiKeys,
+  updateApiKey,
+  deleteApiKey,
+  getAllProxies,
+  createProxy,
+  updateProxy,
+  deleteProxy,
+  getAllCombos,
+  getComboByName,
+  createCombo,
+  updateCombo,
+  deleteCombo,
+  getUsageLogs,
+  getUsageSummary,
+  clearUsageLogs,
+  getAllSettings,
+  setSetting,
+} from "../store/repos.js";
+import { REGISTRY, getRegistryEntry, resolveProviderKey } from "../providers/index.js";
+import { resetRotation } from "../net/resolveProxy.js";
+import type { Connection, ComboStrategy, ModelInfo, Proxy } from "../types.js";
+
+const admin = new Hono();
+
+const STRATEGIES: ComboStrategy[] = ["fallback", "round-robin", "fusion", "weighted"];
+
+// Auth: Bearer <ADMIN_PASSWORD>
+admin.use("*", async (c, next) => {
+  if (c.req.method === "OPTIONS") return next();
+
+  // The OAuth redirect lands in the browser without a header — it authenticates
+  // through the unguessable `state` that matches an in-memory session instead.
+  if (c.req.path === "/api/oauth/callback") return next();
+
+  const authHeader = c.req.header("Authorization");
+  const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null;
+
+  if (!token || token !== config.ADMIN_PASSWORD) {
+    return c.json({ error: "Unauthorized" }, 401);
+  }
+
+  await next();
+});
+
+/**
+ * Never send raw credentials to the browser. The dashboard only needs to know
+ * whether a secret exists and how it ends.
+ */
+function publicConnection(conn: Connection) {
+  const entry = getRegistryEntry(conn.provider);
+  const secret = conn.credentials?.apiKey || conn.credentials?.accessToken || "";
+
+  return {
+    id: conn.id,
+    provider: conn.provider,
+    providerAlias: entry?.alias ?? conn.provider,
+    providerName: entry?.display.name ?? conn.provider,
+    providerIcon: entry?.display.icon,
+    providerColor: entry?.display.color,
+    label: conn.label,
+    authType: conn.authType,
+    baseUrl: conn.baseUrl,
+    hasCredentials: secret.length > 0,
+    credentialPreview: secret ? `…${secret.slice(-4)}` : null,
+    tokenExpiresAt: conn.credentials?.expiresAt ?? null,
+    proxyIds: conn.proxyIds,
+    proxyStrategy: conn.proxyStrategy,
+    enabled: conn.enabled,
+    cooldownUntil: conn.cooldownUntil,
+    lastError: conn.lastError,
+    weight: conn.weight,
+    priority: conn.priority,
+    models: conn.models,
+    stats: conn.stats,
+    createdAt: conn.createdAt,
+    updatedAt: conn.updatedAt,
+  };
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Meta
+// ────────────────────────────────────────────────────────────────────────────────
+
+admin.get("/registry", (c) => {
+  const providers = REGISTRY.map((entry) => ({
+    id: entry.id,
+    alias: entry.alias,
+    name: entry.display.name,
+    icon: entry.display.icon,
+    color: entry.display.color,
+    website: entry.display.website,
+    category: entry.category,
+    format: entry.transport.format,
+    apiKeyUrl: entry.apiKeyUrl ?? null,
+    canScanModels: Boolean(entry.transport.modelsUrl),
+    models: entry.models,
+    authTypes: [
+      ...(entry.oauth ? ["oauth"] : []),
+      ...(entry.category === "oauth" && !entry.apiKeyUrl ? [] : ["apikey"]),
+    ],
+    oauth: entry.oauth
+      ? { flow: entry.oauth.flow, scopes: entry.oauth.scopes }
+      : null,
+  }));
+
+  return c.json(providers);
+});
+
+admin.get("/meta", (c) => {
+  const base = `http://${config.HOST}:${config.PORT}`;
+  return c.json({
+    baseUrl: `${base}/v1`,
+    chatCompletionsUrl: `${base}/v1/chat/completions`,
+    modelsUrl: `${base}/v1/models`,
+    strategies: STRATEGIES,
+    settings: getAllSettings(),
+  });
+});
+
+admin.patch("/settings", async (c) => {
+  const data = await c.req.json();
+  for (const [key, value] of Object.entries(data)) setSetting(key, value);
+  return c.json(getAllSettings());
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Connections
+// ────────────────────────────────────────────────────────────────────────────────
+
+admin.get("/connections", (c) => {
+  return c.json(getAllConnections().map(publicConnection));
+});
+
+admin.get("/connections/:id", (c) => {
+  const conn = getConnectionById(c.req.param("id"));
+  if (!conn) return c.json({ error: "Connection not found" }, 404);
+  return c.json(publicConnection(conn));
+});
+
+admin.post("/connections", async (c) => {
+  try {
+    const data = await c.req.json();
+
+    const entry = resolveProviderKey(data.provider);
+    if (!entry) return c.json({ error: `Unknown provider: ${data.provider}` }, 400);
+
+    const authType = data.authType === "oauth" ? "oauth" : "apikey";
+    if (authType === "oauth") {
+      return c.json(
+        { error: "Use POST /api/oauth/start to create an OAuth connection" },
+        400
+      );
+    }
+
+    // A self-hosted endpoint replaces the registry URL, so it is required here
+    // and rejected everywhere else — a stray override would silently redirect a
+    // real provider's traffic.
+    const wantsCustomEndpoint = entry.id === "custom";
+    let baseUrl = "";
+    if (wantsCustomEndpoint) {
+      if (!data.baseUrl) {
+        return c.json(
+          { error: "An endpoint URL is required for an OpenAI-compatible connection" },
+          400
+        );
+      }
+      const normalised = normaliseEndpointUrl(String(data.baseUrl));
+      if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
+      baseUrl = normalised;
+    } else if (data.baseUrl) {
+      return c.json(
+        { error: `${entry.display.name} has a fixed endpoint — remove baseUrl.` },
+        400
+      );
+    }
+
+    // Local servers (Ollama, vLLM, llama.cpp) usually have no key, but routing
+    // skips a connection with empty credentials, so keep a placeholder token.
+    const apiKey = String(data.credentials?.apiKey ?? "").trim();
+    if (!apiKey && !wantsCustomEndpoint) {
+      return c.json({ error: "An API key is required for apikey connections" }, 400);
+    }
+
+    // Only keep proxy ids that exist, so a stale id cannot break routing later.
+    const knownProxies = new Set(getAllProxies().map((p) => p.id));
+    const proxyIds: string[] = (data.proxyIds || []).filter((id: string) =>
+      knownProxies.has(id)
+    );
+
+    const connection = createConnection({
+      provider: entry.id,
+      label: data.label?.trim() || `${entry.display.name} key`,
+      authType,
+      credentials: { apiKey: apiKey || "no-auth" },
+      baseUrl,
+      proxyIds,
+      proxyStrategy:
+        proxyIds.length > 0 ? normaliseProxyStrategy(data.proxyStrategy) : "none",
+      enabled: data.enabled !== false,
+      cooldownUntil: null,
+      lastError: null,
+      weight: clampNumber(data.weight, 1, 0.01, 1000),
+      priority: clampNumber(data.priority, 0, 0, 100),
+      models: sanitiseModels(data.models) ?? entry.models,
+    });
+
+    return c.json(publicConnection(connection), 201);
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.patch("/connections/:id", async (c) => {
+  try {
+    const id = c.req.param("id");
+    const existing = getConnectionById(id);
+    if (!existing) return c.json({ error: "Connection not found" }, 404);
+
+    const data = await c.req.json();
+    const patch: Partial<Connection> = {};
+
+    if (typeof data.label === "string") patch.label = data.label.trim();
+    if (typeof data.enabled === "boolean") patch.enabled = data.enabled;
+    if (typeof data.baseUrl === "string") {
+      // Only the custom provider may carry an override; see POST for why.
+      if (existing.provider !== "custom") {
+        return c.json({ error: "Only OpenAI-compatible connections have an editable endpoint." }, 400);
+      }
+      const normalised = normaliseEndpointUrl(data.baseUrl);
+      if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
+      patch.baseUrl = normalised;
+    }
+    if (data.weight !== undefined) patch.weight = clampNumber(data.weight, 1, 0.01, 1000);
+    if (data.priority !== undefined) patch.priority = clampNumber(data.priority, 0, 0, 100);
+    if (Array.isArray(data.proxyIds)) {
+      const knownProxies = new Set(getAllProxies().map((p) => p.id));
+      const proxyIds: string[] = data.proxyIds.filter((pid: string) => knownProxies.has(pid));
+      patch.proxyIds = proxyIds;
+      patch.proxyStrategy =
+        proxyIds.length > 0
+          ? normaliseProxyStrategy(data.proxyStrategy ?? existing.proxyStrategy)
+          : "none";
+    } else if (data.proxyStrategy) {
+      patch.proxyStrategy = normaliseProxyStrategy(data.proxyStrategy);
+    }
+    // The round-robin cursor indexes into the old proxy list, so drop it
+    // whenever that list or the strategy changes.
+    if (patch.proxyIds || patch.proxyStrategy) resetRotation(id);
+    if (Array.isArray(data.models)) patch.models = sanitiseModels(data.models) ?? [];
+
+    // Only overwrite credentials when a new secret was actually supplied.
+    if (data.credentials?.apiKey) {
+      patch.credentials = {
+        ...existing.credentials,
+        apiKey: String(data.credentials.apiKey).trim(),
+      };
+      patch.lastError = null;
+      patch.cooldownUntil = null;
+    }
+
+    // Clearing the cooldown is an explicit "try this again now" action.
+    if (data.clearCooldown) {
+      patch.cooldownUntil = null;
+      patch.lastError = null;
+    }
+
+    const connection = updateConnection(id, patch);
+    return c.json(publicConnection(connection!));
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.delete("/connections/:id", (c) => {
+  const id = c.req.param("id");
+  if (!deleteConnection(id)) return c.json({ error: "Connection not found" }, 404);
+  return c.json({ success: true });
+});
+
+admin.post("/connections/:id/test", async (c) => {
+  const connection = getConnectionById(c.req.param("id"));
+  if (!connection) return c.json({ error: "Connection not found" }, 404);
+
+  const model = c.req.query("model") || undefined;
+  const { testConnection } = await import("../services/connectionTest.js");
+  return c.json(await testConnection(connection, model));
+});
+
+admin.post("/connections/:id/models/refresh", async (c) => {
+  const connection = getConnectionById(c.req.param("id"));
+  if (!connection) return c.json({ error: "Connection not found" }, 404);
+
+  try {
+    const { discoverModels } = await import("../services/connectionTest.js");
+    const result = await discoverModels(connection);
+    updateConnection(connection.id, { models: result.models });
+    return c.json(result);
+  } catch (error: any) {
+    return c.json({ error: error.message }, 500);
+  }
+});
+
+/** Replace a connection's model list with a manually entered one. */
+admin.put("/connections/:id/models", async (c) => {
+  const connection = getConnectionById(c.req.param("id"));
+  if (!connection) return c.json({ error: "Connection not found" }, 404);
+
+  const data = await c.req.json();
+  const models = sanitiseModels(data.models);
+  if (!models) return c.json({ error: "'models' must be an array" }, 400);
+
+  updateConnection(connection.id, { models });
+  return c.json({ models });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// OAuth login
+// ────────────────────────────────────────────────────────────────────────────────
+
+admin.post("/oauth/start", async (c) => {
+  try {
+    const data = await c.req.json();
+    const svc = await import("../services/oauthService.js");
+    const session = data.connectionId
+      ? await svc.startReauth(data.connectionId)
+      : await svc.startLogin(data.provider, data.label);
+    return c.json(svc.publicSession(session));
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.get("/oauth/session/:id", async (c) => {
+  const svc = await import("../services/oauthService.js");
+  try {
+    // Polling a device login is what advances it, so poll on read.
+    const session = await svc.pollLogin(c.req.param("id"));
+    return c.json(svc.publicSession(session));
+  } catch (error: any) {
+    return c.json({ error: error.message }, 404);
+  }
+});
+
+/** Browser redirect target for PKCE logins. Returns a small HTML page. */
+admin.get("/oauth/callback", async (c) => {
+  const svc = await import("../services/oauthService.js");
+  const state = c.req.query("state");
+  const code = c.req.query("code");
+  const error = c.req.query("error_description") || c.req.query("error");
+
+  if (error) return c.html(callbackPage(false, error));
+  if (!state || !code) return c.html(callbackPage(false, "Missing state or code"));
+
+  try {
+    const session = await svc.completeCallback(state, code);
+    return c.html(
+      session.status === "success"
+        ? callbackPage(true, "You can close this tab and return to the dashboard.")
+        : callbackPage(false, session.error || "Login failed")
+    );
+  } catch (err: any) {
+    return c.html(callbackPage(false, err.message));
+  }
+});
+
+function callbackPage(ok: boolean, message: string): string {
+  const color = ok ? "#22c55e" : "#ef4444";
+  const title = ok ? "Signed in" : "Sign-in failed";
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
+<style>body{background:#0f1117;color:#e5e7eb;font:15px/1.6 system-ui,sans-serif;display:flex;
+align-items:center;justify-content:center;height:100vh;margin:0}
+.card{background:#171a23;border:1px solid #262b38;border-radius:12px;padding:32px 40px;text-align:center;max-width:420px}
+h1{color:${color};font-size:20px;margin:0 0 8px}p{margin:0;color:#9ca3af}</style></head>
+<body><div class="card"><h1>${title}</h1><p>${escapeHtml(message)}</p></div>
+<script>setTimeout(function(){window.close()},${ok ? 2500 : 8000})</script></body></html>`;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!
+  );
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Proxies
+// ────────────────────────────────────────────────────────────────────────────────
+
+admin.get("/proxies", (c) => c.json(getAllProxies()));
+
+const PROXY_TYPES = ["http", "https", "socks5"] as const;
+
+admin.post("/proxies", async (c) => {
+  try {
+    const data = await c.req.json();
+    if (!data.url) return c.json({ error: "Proxy URL is required" }, 400);
+
+    const url = String(data.url).trim();
+    const urlError = validateProxyUrl(url);
+    if (urlError) return c.json({ error: urlError }, 400);
+
+    // Validate here rather than letting the CHECK constraint surface as a raw
+    // SQLite error.
+    const type = data.type ? String(data.type).trim().toLowerCase() : inferProxyType(url);
+    if (!PROXY_TYPES.includes(type as any)) {
+      return c.json(
+        { error: `Unsupported proxy type "${type}". Use one of: ${PROXY_TYPES.join(", ")}.` },
+        400
+      );
+    }
+
+    const proxy = createProxy({
+      name: data.name?.trim() || url,
+      url,
+      type: type as Proxy["type"],
+      noProxy: data.noProxy || "",
+      isActive: data.isActive !== false,
+      strictProxy: data.strictProxy !== false,
+      testStatus: "unknown",
+      lastTestedAt: null,
+      lastEgressIp: null,
+      lastError: null,
+    });
+    return c.json(proxy, 201);
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+function inferProxyType(url: string): Proxy["type"] {
+  if (url.startsWith("socks5")) return "socks5";
+  if (url.startsWith("https")) return "https";
+  return "http";
+}
+
+/**
+ * Normalise a self-hosted endpoint, or explain why it cannot work.
+ *
+ * People paste the server root ("http://localhost:11434") or the OpenAI base
+ * ("…/v1") far more often than the full chat path, so complete it for them
+ * rather than failing with a 404 on the first real request.
+ */
+function normaliseEndpointUrl(input: string): string | { error: string } {
+  const raw = input.trim();
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { error: `"${raw}" is not a valid URL. Try http://localhost:11434/v1` };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { error: `Endpoint must use http or https, not "${url.protocol.replace(":", "")}".` };
+  }
+
+  let path = url.pathname.replace(/\/+$/, "");
+  if (!path.endsWith("/chat/completions")) {
+    // "" → /v1/chat/completions, "/v1" → /v1/chat/completions
+    path = path === "" ? "/v1/chat/completions" : `${path}/chat/completions`;
+  }
+  url.pathname = path;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+/**
+ * Reject a proxy URL that could never connect. Without this the bad value is
+ * encrypted, stored, and only fails much later on a real request, where the
+ * error surfaces as an unrelated upstream failure.
+ */
+function validateProxyUrl(url: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return `"${url}" is not a valid URL. Use the form http://host:port or socks5://host:1080.`;
+  }
+  const scheme = parsed.protocol.replace(":", "");
+  if (!["http", "https", "socks5", "socks"].includes(scheme)) {
+    return `Unsupported proxy scheme "${scheme}". Use http, https or socks5.`;
+  }
+  if (!parsed.hostname) return "Proxy URL is missing a host.";
+  return null;
+}
+
+admin.patch("/proxies/:id", async (c) => {
+  try {
+    const proxy = updateProxy(c.req.param("id"), await c.req.json());
+    if (!proxy) return c.json({ error: "Proxy not found" }, 404);
+    return c.json(proxy);
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.delete("/proxies/:id", (c) => {
+  try {
+    if (!deleteProxy(c.req.param("id"))) {
+      return c.json({ error: "Proxy not found" }, 404);
+    }
+    return c.json({ success: true });
+  } catch (error: any) {
+    if (error.message.includes("used by")) return c.json({ error: error.message }, 409);
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.post("/proxies/:id/test", async (c) => {
+  try {
+    const id = c.req.param("id");
+    const { getProxyById } = await import("../store/repos.js");
+    const { testProxy } = await import("../net/proxyTest.js");
+
+    const proxy = getProxyById(id);
+    if (!proxy) return c.json({ error: "Proxy not found" }, 404);
+
+    const result = await testProxy(proxy);
+    const updated = updateProxy(id, {
+      testStatus: result.success ? "ok" : "fail",
+      lastTestedAt: new Date().toISOString(),
+      lastEgressIp: result.egressIp,
+      lastError: result.error,
+    });
+
+    return c.json({ ...result, proxy: updated });
+  } catch (error: any) {
+    return c.json({ error: error.message }, 500);
+  }
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Combos
+// ────────────────────────────────────────────────────────────────────────────────
+
+admin.get("/combos", (c) => c.json(getAllCombos()));
+
+/** Every model id that can go into a combo, grouped by connection. */
+admin.get("/combos/available-models", (c) => {
+  const groups = getAllConnections()
+    .filter((conn) => conn.enabled)
+    .map((conn) => {
+      const entry = getRegistryEntry(conn.provider);
+      if (!entry) return null;
+      const models = conn.models.length > 0 ? conn.models : entry.models;
+      return {
+        connectionId: conn.id,
+        connectionLabel: conn.label,
+        provider: entry.id,
+        providerAlias: entry.alias,
+        providerName: entry.display.name,
+        models: models.map((m) => ({
+          value: `${entry.alias}/${m.id}`,
+          id: m.id,
+          name: m.name,
+        })),
+      };
+    })
+    .filter(Boolean);
+
+  return c.json(groups);
+});
+
+/**
+ * A combo member must name a provider that actually exists — otherwise the
+ * mistake only surfaces as a runtime error on the first request that uses it.
+ */
+function validateComboMember(model: unknown): string | null {
+  if (typeof model !== "string" || !model.includes("/")) {
+    return `Invalid model entry: ${model}. Expected "provider/model".`;
+  }
+
+  const slash = model.indexOf("/");
+  const alias = model.slice(0, slash);
+  const modelId = model.slice(slash + 1);
+
+  if (!modelId) return `Missing model id in "${model}".`;
+  // Combos are written with the alias ("oai/gpt-4o"), but the id is valid too.
+  if (!resolveProviderKey(alias)) {
+    return `Unknown provider "${alias}" in "${model}".`;
+  }
+  return null;
+}
+
+function validateCombo(data: any, existing?: any): string | null {
+  const strategy = data.strategy ?? existing?.strategy;
+  if (!STRATEGIES.includes(strategy)) {
+    return `Strategy must be one of: ${STRATEGIES.join(", ")}`;
+  }
+
+  const models: string[] = data.models ?? existing?.models ?? [];
+  if (!Array.isArray(models) || models.length === 0) {
+    return "Pick at least one model for the combo";
+  }
+  for (const model of models) {
+    const invalid = validateComboMember(model);
+    if (invalid) return invalid;
+  }
+
+  if (strategy === "fusion") {
+    const judge = data.judgeModel ?? existing?.judgeModel;
+    if (!judge) return "Fusion needs a judge model";
+    if (models.length < 2) return "Fusion needs at least two panel models";
+    const badJudge = validateComboMember(judge);
+    if (badJudge) return `Judge model: ${badJudge}`;
+  }
+
+  const weights = data.weights ?? existing?.weights;
+  if (strategy === "weighted" && weights) {
+    if (!Array.isArray(weights) || weights.length !== models.length) {
+      return "Provide one weight per model";
+    }
+    if (weights.some((w: any) => typeof w !== "number" || w <= 0)) {
+      return "Weights must be positive numbers";
+    }
+  }
+
+  return null;
+}
+
+admin.post("/combos", async (c) => {
+  try {
+    const data = await c.req.json();
+
+    const name = String(data.name ?? "").trim();
+    if (!/^[a-zA-Z0-9._-]{1,48}$/.test(name)) {
+      return c.json(
+        { error: "Name may only use letters, numbers, dot, dash and underscore (max 48)" },
+        400
+      );
+    }
+    if (getComboByName(name)) {
+      return c.json({ error: `A combo named '${name}' already exists` }, 409);
+    }
+
+    const invalid = validateCombo(data);
+    if (invalid) return c.json({ error: invalid }, 400);
+
+    const combo = createCombo({
+      name,
+      strategy: data.strategy,
+      models: data.models,
+      judgeModel: data.judgeModel || undefined,
+      stickyLimit: clampNumber(data.stickyLimit, 1, 1, 100),
+      tuning: data.tuning,
+      weights: data.strategy === "weighted" ? data.weights : undefined,
+      description: data.description?.trim() || undefined,
+    });
+
+    return c.json(combo, 201);
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.patch("/combos/:name", async (c) => {
+  try {
+    const name = c.req.param("name");
+    const existing = getComboByName(name);
+    if (!existing) return c.json({ error: "Combo not found" }, 404);
+
+    const data = await c.req.json();
+    const invalid = validateCombo(data, existing);
+    if (invalid) return c.json({ error: invalid }, 400);
+
+    const combo = updateCombo(name, {
+      strategy: data.strategy ?? existing.strategy,
+      models: data.models ?? existing.models,
+      judgeModel: data.judgeModel ?? existing.judgeModel,
+      stickyLimit: clampNumber(data.stickyLimit, existing.stickyLimit || 1, 1, 100),
+      tuning: data.tuning ?? existing.tuning,
+      weights: data.weights ?? existing.weights,
+      description: data.description ?? existing.description,
+    });
+
+    return c.json(combo);
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.delete("/combos/:name", (c) => {
+  if (!deleteCombo(c.req.param("name"))) {
+    return c.json({ error: "Combo not found" }, 404);
+  }
+  return c.json({ success: true });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// API Keys
+// ────────────────────────────────────────────────────────────────────────────────
+
+admin.get("/keys", (c) => {
+  // keyHash is a secret-equivalent lookup value; keep it server side.
+  return c.json(getAllApiKeys().map(({ keyHash, ...rest }) => rest));
+});
+
+admin.post("/keys", async (c) => {
+  try {
+    const data = await c.req.json().catch(() => ({}));
+    const { key, apiKey } = createApiKey(data.label?.trim() || "Default key");
+    const { keyHash, ...safe } = apiKey;
+    // `key` is returned exactly once — it is only stored hashed.
+    return c.json({ key, apiKey: safe }, 201);
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
+admin.patch("/keys/:id", async (c) => {
+  const data = await c.req.json();
+  const updated = updateApiKey(c.req.param("id"), {
+    ...(typeof data.label === "string" ? { label: data.label.trim() } : {}),
+    ...(typeof data.enabled === "boolean" ? { enabled: data.enabled } : {}),
+  });
+  if (!updated) return c.json({ error: "API key not found" }, 404);
+  const { keyHash, ...safe } = updated;
+  return c.json(safe);
+});
+
+admin.delete("/keys/:id", (c) => {
+  if (!deleteApiKey(c.req.param("id"))) {
+    return c.json({ error: "API key not found" }, 404);
+  }
+  return c.json({ success: true });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Usage
+// ────────────────────────────────────────────────────────────────────────────────
+
+admin.get("/usage", (c) => {
+  const limit = Math.min(1000, Number(c.req.query("limit")) || 100);
+  return c.json(getUsageLogs(limit));
+});
+
+admin.get("/usage/summary", (c) => {
+  const hours = Math.min(24 * 90, Number(c.req.query("hours")) || 24 * 7);
+  return c.json(getUsageSummary(hours));
+});
+
+admin.delete("/usage", (c) => c.json({ deleted: clearUsageLogs() }));
+
+/** One-shot overview for the dashboard header. */
+admin.get("/stats", (c) => {
+  const connections = getAllConnections();
+  const now = Date.now();
+
+  // "Live" means a request could actually be routed to it right now, which is
+  // the same test the connection pool applies.
+  const isLive = (x: Connection) =>
+    x.enabled &&
+    Object.keys(x.credentials ?? {}).length > 0 &&
+    !(x.cooldownUntil && new Date(x.cooldownUntil).getTime() > now);
+
+  return c.json({
+    connections: {
+      total: connections.length,
+      enabled: connections.filter((x) => x.enabled).length,
+      live: connections.filter(isLive).length,
+      cooling: connections.filter(
+        (x) => x.cooldownUntil && new Date(x.cooldownUntil).getTime() > now
+      ).length,
+      failing: connections.filter((x) => x.stats.consecutiveFailures > 0).length,
+      unusable: connections.filter(
+        (x) => x.enabled && Object.keys(x.credentials ?? {}).length === 0
+      ).length,
+    },
+    combos: getAllCombos().length,
+    proxies: getAllProxies().length,
+    keys: getAllApiKeys().filter((k) => k.enabled).length,
+    usage: getUsageSummary(24).totals,
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Helpers
+// ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Map a caller-supplied proxy strategy onto the three values the schema allows.
+ *
+ * The dashboard and older clients used friendlier names ("failover", "rotate")
+ * that the CHECK constraint rejects outright, so accept them as aliases instead
+ * of failing the whole write. Anything unrecognised falls back to first-active.
+ */
+function normaliseProxyStrategy(value: any): Connection["proxyStrategy"] {
+  switch (String(value ?? "").trim().toLowerCase()) {
+    case "round-robin":
+    case "rotate":
+    case "roundrobin":
+      return "round-robin";
+    case "random":
+      return "random";
+    // "failover" means "always try the first one that is up", which is exactly
+    // what pickProxyId does when no rotation strategy is set.
+    case "failover":
+    case "none":
+    case "":
+      return "none";
+    default:
+      return "none";
+  }
+}
+
+function clampNumber(value: any, fallback: number, min: number, max: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function sanitiseModels(input: any): ModelInfo[] | null {
+  if (!Array.isArray(input)) return null;
+
+  const models: ModelInfo[] = [];
+  const seen = new Set<string>();
+
+  for (const item of input) {
+    const id = typeof item === "string" ? item.trim() : String(item?.id ?? "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    models.push({ id, name: (typeof item === "object" && item?.name) || id });
+  }
+
+  return models;
+}
+
+export default admin;

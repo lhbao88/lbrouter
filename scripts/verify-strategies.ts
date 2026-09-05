@@ -1,0 +1,187 @@
+/**
+ * Checks combo routing (round-robin, weighted, fusion), the connection test
+ * service and model discovery against a local fake upstream.
+ */
+import { createServer } from "node:http";
+import { PROVIDERS } from "../src/providers/index.js";
+import {
+  createConnection,
+  deleteConnection,
+  getAllConnections,
+  createCombo,
+  deleteCombo,
+  getComboByName,
+  clearUsageLogs,
+  getUsageLogs,
+} from "../src/store/repos.js";
+import { resolveTargets } from "../src/strategies/resolve.js";
+import { executeRoundRobin } from "../src/strategies/roundRobin.js";
+import { executeWeighted, weightedOrder } from "../src/strategies/weighted.js";
+import { executeFusion } from "../src/strategies/fusion.js";
+import { testConnection, discoverModels } from "../src/services/connectionTest.js";
+
+const served: string[] = [];
+
+const server = createServer((req, res) => {
+  const chunks: any[] = [];
+  req.on("data", (c) => chunks.push(c));
+  req.on("end", () => {
+    if (req.url?.includes("/models")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          data: [
+            { id: "llama-3.3-70b-versatile" },
+            { id: "llama-3.1-8b-instant" },
+            { id: "mixtral-8x7b" },
+          ],
+        })
+      );
+    }
+
+    const payload = JSON.parse(Buffer.concat(chunks).toString() || "{}");
+    served.push(payload.model);
+
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        id: "chatcmpl-fake",
+        object: "chat.completion",
+        created: Math.floor(Date.now() / 1000),
+        model: payload.model,
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: `answer from ${payload.model}` },
+            finish_reason: "stop",
+          },
+        ],
+        usage: { prompt_tokens: 4, completion_tokens: 6, total_tokens: 10 },
+      })
+    );
+  });
+});
+
+await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+const port = (server.address() as any).port;
+PROVIDERS.groq.baseUrl = `http://127.0.0.1:${port}/v1`;
+PROVIDERS.groq.modelsUrl = `http://127.0.0.1:${port}/v1/models`;
+
+function check(name: string, pass: boolean, extra = "") {
+  console.log(`${pass ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
+  if (!pass) process.exitCode = 1;
+}
+
+const made: string[] = [];
+for (const c of getAllConnections()) if (c.provider === "groq") deleteConnection(c.id);
+
+const conn = createConnection({
+  provider: "groq",
+  label: "combo-key",
+  authType: "apikey",
+  credentials: { apiKey: "key-x" },
+  models: [
+    { id: "llama-3.3-70b-versatile", name: "A" },
+    { id: "llama-3.1-8b-instant", name: "B" },
+  ],
+});
+made.push(conn.id);
+
+const body = { model: "@x", messages: [{ role: "user", content: "hi" }] };
+
+try {
+  clearUsageLogs();
+
+  // ── connection test service ──
+  const test = await testConnection(conn);
+  check("testConnection succeeds", test.success === true, JSON.stringify(test).slice(0, 120));
+  check("testConnection reports latency", (test.latencyMs ?? 0) >= 0);
+  check("testConnection names the model", !!test.model, test.model);
+
+  // ── model discovery ──
+  const discovered = await discoverModels(conn);
+  check("discoverModels hits the provider", discovered.source === "provider", discovered.source);
+  check("discoverModels returns ids", discovered.models.length === 3, discovered.models.map((m) => m.id).join(","));
+
+  // ── round-robin ──
+  createCombo({
+    name: "rr",
+    strategy: "round-robin",
+    models: ["groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"],
+    stickyLimit: 1,
+  });
+  served.length = 0;
+  for (let i = 0; i < 4; i++) {
+    const { targets } = resolveTargets("@rr");
+    const r = await executeRoundRobin("rr", targets, body, 1, "openai");
+    await r.response.text();
+  }
+  const rotated = new Set(served).size === 2;
+  check("round-robin rotates models", rotated, served.join(" → "));
+
+  // ── sticky round-robin ──
+  deleteCombo("rr");
+  createCombo({
+    name: "rr2",
+    strategy: "round-robin",
+    models: ["groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"],
+    stickyLimit: 2,
+  });
+  served.length = 0;
+  for (let i = 0; i < 4; i++) {
+    const { targets } = resolveTargets("@rr2");
+    const r = await executeRoundRobin("rr2", targets, body, 2, "openai");
+    await r.response.text();
+  }
+  check("sticky keeps 2 in a row", served[0] === served[1] && served[2] !== served[1], served.join(" → "));
+
+  // ── weighted ──
+  createCombo({
+    name: "wt",
+    strategy: "weighted",
+    models: ["groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"],
+    weights: [9, 1],
+    stickyLimit: 1,
+  });
+  const { targets: wTargets } = resolveTargets("@wt");
+  const counts: Record<string, number> = {};
+  for (let i = 0; i < 2000; i++) {
+    const firstPick = weightedOrder(wTargets)[0].model;
+    counts[firstPick] = (counts[firstPick] || 0) + 1;
+  }
+  const heavyShare = (counts["llama-3.3-70b-versatile"] || 0) / 2000;
+  check("weighted honours 9:1", heavyShare > 0.83 && heavyShare < 0.96, `${Math.round(heavyShare * 100)}%`);
+
+  served.length = 0;
+  const wr = await executeWeighted("wt", wTargets, body, "openai");
+  const wjson: any = await wr.response.json();
+  check("weighted returns a real answer", String(wjson.choices?.[0]?.message?.content).startsWith("answer from"));
+
+  // ── fusion ──
+  createCombo({
+    name: "fu",
+    strategy: "fusion",
+    models: ["groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"],
+    judgeModel: "groq/llama-3.3-70b-versatile",
+    stickyLimit: 1,
+  });
+  served.length = 0;
+  const { targets: fTargets, judgeTarget } = resolveTargets("@fu");
+  check("fusion resolves one target per member", fTargets.length === 2, `${fTargets.length}`);
+  check("fusion resolves a judge target", !!judgeTarget, judgeTarget?.model);
+  const fr = await executeFusion(fTargets, judgeTarget!, body, getComboByName("fu")!.tuning, "openai");
+  const fjson: any = await fr.response.json();
+  check("fusion returns a merged answer", !!fjson.choices?.[0]?.message?.content, JSON.stringify(fjson).slice(0, 100));
+  check("fusion queried the panel + judge", served.length >= 3, `${served.length} upstream calls`);
+
+  // ── usage rows accumulated across all of the above ──
+  check("usage logged for combos", getUsageLogs(100).some((l) => l.combo === "rr2"), "");
+} finally {
+  for (const name of ["rr", "rr2", "wt", "fu"]) {
+    try { deleteCombo(name); } catch {}
+  }
+  for (const id of made) deleteConnection(id);
+  clearUsageLogs();
+  server.close();
+  console.log("\ndone");
+}

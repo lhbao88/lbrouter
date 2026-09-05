@@ -1,0 +1,65 @@
+import openai from "./registry/openai.js";
+import anthropic from "./registry/anthropic.js";
+import gemini from "./registry/gemini.js";
+import openrouter from "./registry/openrouter.js";
+import groq from "./registry/groq.js";
+import deepseek from "./registry/deepseek.js";
+import glm from "./registry/glm.js";
+import copilot from "./registry/copilot.js";
+import codex from "./registry/codex.js";
+import claudecode from "./registry/claudecode.js";
+import custom from "./registry/custom.js";
+import type { ModelInfo, ProviderOAuthConfig, RegistryEntry } from "../types.js";
+import { buildTransport, type ResolvedTransport } from "./schema.js";
+
+const REGISTRY: RegistryEntry[] = [
+  openai,
+  anthropic,
+  gemini,
+  openrouter,
+  groq,
+  deepseek,
+  glm,
+  copilot,
+  codex,
+  claudecode,
+  // Last so it sits at the bottom of the provider picker — it is the fallback
+  // for anything the registry does not cover.
+  custom,
+];
+
+// Build PROVIDERS map (transport config by id)
+export const PROVIDERS: Record<string, ResolvedTransport> = {};
+for (const entry of REGISTRY) {
+  PROVIDERS[entry.id] = buildTransport(entry);
+}
+
+// Build PROVIDER_MODELS map (models by alias)
+export const PROVIDER_MODELS: Record<string, ModelInfo[]> = {};
+for (const entry of REGISTRY) {
+  PROVIDER_MODELS[entry.alias] = entry.models;
+}
+
+// Build PROVIDER_OAUTH map (oauth config by id)
+export const PROVIDER_OAUTH: Record<string, ProviderOAuthConfig> = {};
+for (const entry of REGISTRY) {
+  if (entry.oauth) {
+    PROVIDER_OAUTH[entry.id] = entry.oauth;
+  }
+}
+
+// Registry lookup helpers
+export function getRegistryEntry(id: string): RegistryEntry | null {
+  return REGISTRY.find((e) => e.id === id) || null;
+}
+
+export function getRegistryByAlias(alias: string): RegistryEntry | null {
+  return REGISTRY.find((e) => e.alias === alias) || null;
+}
+
+/** Accepts either a registry id ("openai") or an alias ("oai"). */
+export function resolveProviderKey(key: string): RegistryEntry | null {
+  return getRegistryEntry(key) || getRegistryByAlias(key);
+}
+
+export { REGISTRY };
