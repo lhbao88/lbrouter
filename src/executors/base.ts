@@ -58,9 +58,33 @@ export class BaseExecutor {
   }
 
   /**
-   * Build request headers
+   * Last chance to turn stored credentials into something the endpoint accepts.
+   *
+   * Nearly every provider sends what was stored. GitHub Copilot cannot: the
+   * OAuth token it hands out is only good for minting a short-lived Copilot
+   * token, so that exchange happens here — asynchronously, and through the same
+   * proxy as the request that needs it.
    */
-  buildHeaders(credentials: ConnectionCredentials, stream: boolean): Record<string, string> {
+  async prepareCredentials(
+    credentials: ConnectionCredentials,
+    _proxyConfig: ProxyConfig | null
+  ): Promise<ConnectionCredentials> {
+    return credentials;
+  }
+
+  /**
+   * Build request headers.
+   *
+   * `body` is the already-translated payload, for the few providers whose
+   * headers depend on what is being sent (Copilot wants to be told when a
+   * request carries an image). It is absent when there is no body — a model
+   * scan, for instance.
+   */
+  buildHeaders(
+    credentials: ConnectionCredentials,
+    stream: boolean,
+    body?: any
+  ): Record<string, string> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...this.config.headers,
@@ -158,8 +182,10 @@ export class BaseExecutor {
     // stream:false there is a 400, not a plain response.
     const stream = body.stream || this.forcesStream() || false;
     const url = this.buildUrl(model, stream, baseUrlOverride);
-    const headers = this.buildHeaders(credentials, stream);
-    const transformedBody = this.transformRequest(model, body, stream, credentials);
+    // Some endpoints need an auth pre-flight before a single header can be built.
+    const ready = await this.prepareCredentials(credentials, proxyConfig);
+    const transformedBody = this.transformRequest(model, body, stream, ready);
+    const headers = this.buildHeaders(ready, stream, transformedBody);
     const { requestTimeoutMs, streamTimeoutMs } = getSettings();
 
     return await proxyFetch(

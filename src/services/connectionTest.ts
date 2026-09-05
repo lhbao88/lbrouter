@@ -29,6 +29,17 @@ function hintFor(status: number, error: string): string | undefined {
   if (status === 402) {
     return "The provider reports no credit/billing on this account.";
   }
+  /**
+   * A failed auth pre-flight (Copilot's token exchange) never reaches the
+   * provider, so it arrives here as status 0 and would otherwise collect the
+   * "check your network" hint below — which sends the user looking in entirely
+   * the wrong place for what is an account problem.
+   */
+  if (/token exchange failed/i.test(error)) {
+    return /subscription/i.test(error)
+      ? "GitHub minted no Copilot token for this account. Check that it has an active Copilot subscription."
+      : "GitHub rejected the stored sign-in. Sign in again for this connection.";
+  }
   if (status === 0 && /timeout|timed out/i.test(error)) {
     return "The request timed out. If you are behind a proxy, test the proxy separately.";
   }
@@ -200,13 +211,16 @@ export async function discoverModels(
   try {
     const fresh = await ensureFreshConnection(connection);
     const executor = getExecutor(connection.provider);
-    const headers = executor.buildHeaders(fresh.credentials, false);
+    const proxyConfig = resolveProxyConfig(fresh);
+    // Copilot's catalogue needs the exchanged token too, not the GitHub one.
+    const credentials = await executor.prepareCredentials(fresh.credentials, proxyConfig);
+    const headers = executor.buildHeaders(credentials, false);
     delete headers["Content-Type"];
 
     const response = await proxyFetch(
       modelsUrl,
       { method: "GET", headers, signal: AbortSignal.timeout(30_000) },
-      resolveProxyConfig(fresh)
+      proxyConfig
     );
 
     if (!response.ok) {

@@ -20,6 +20,9 @@ export default {
       "Copilot-Integration-Id": "vscode-chat",
     },
     modelsUrl: "https://api.githubcopilot.com/models",
+    // The GitHub token from the device flow is not accepted here — it has to be
+    // exchanged for a short-lived Copilot token first, which is what this does.
+    executor: "copilot",
   },
   oauth: {
     flow: "device",
