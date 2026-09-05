@@ -208,6 +208,7 @@ function renderConnections() {
           </div>
         </div>
         ${!conn.hasCredentials ? '<div class="card-note">No usable credential stored. Edit this connection and enter the key again.</div>' : ""}
+        ${providerOf(conn.provider)?.note ? `<div class="card-note">${Modal.escape(providerOf(conn.provider).note)}</div>` : ""}
         ${cooling ? `<div class="card-note">In cooldown until ${new Date(conn.cooldownUntil).toLocaleTimeString()} — it will be skipped until then. <a href="#" onclick="clearCooldown('${conn.id}');return false">Clear now</a></div>` : ""}
         ${conn.lastError ? `<div class="card-error">${Modal.escape(conn.lastError)}</div>` : ""}
         ${conn.models.length ? `<div class="chips">${conn.models.slice(0, 8).map((m) => `<span class="chip">${Modal.escape(m.id)}</span>`).join("")}${conn.models.length > 8 ? `<span class="chip">+${conn.models.length - 8} more</span>` : ""}</div>` : ""}
@@ -325,10 +326,24 @@ function keyHint(provider) {
   if (provider.id === "custom") {
     return "Point brouter at any OpenAI-compatible server: Ollama, vLLM, LM Studio, llama.cpp or a gateway. Leave the key blank if your server does not check one.";
   }
+  const caveat = provider.note ? `<strong>Heads up:</strong> ${Modal.escape(provider.note)}<br>` : "";
   if (provider.apiKeyUrl) {
-    return `Get a key at <a href="${provider.apiKeyUrl}" target="_blank" rel="noopener">${new URL(provider.apiKeyUrl).host}</a>`;
+    return `${caveat}Get a key at <a href="${provider.apiKeyUrl}" target="_blank" rel="noopener">${new URL(provider.apiKeyUrl).host}</a>`;
   }
-  return provider.website ? `See <a href="${provider.website}" target="_blank" rel="noopener">${new URL(provider.website).host}</a>` : "";
+  return provider.website ? `${caveat}See <a href="${provider.website}" target="_blank" rel="noopener">${new URL(provider.website).host}</a>` : caveat;
+}
+
+/**
+ * What to say under the provider picker before a sign-in starts. A provider that
+ * carries a caveat leads with it: signing in and only then discovering the
+ * tokens will not serve traffic is the worst way to learn it.
+ */
+function loginHint(provider) {
+  if (!provider) return "";
+  if (provider.note) return `<strong>Heads up:</strong> ${Modal.escape(provider.note)}`;
+  return provider.oauth?.flow === "device"
+    ? "You will get a short code to type into the provider's own site — no password passes through brouter."
+    : "The provider's sign-in page opens in a new tab, and sends you back here when you approve.";
 }
 
 async function editConnection(id) {
@@ -610,6 +625,13 @@ async function showOAuthLogin() {
           value: p.id,
           label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})`,
         })),
+        // A provider whose tokens will not actually serve traffic has to say so
+        // here, not after the user has signed in and hit a 401.
+        onChange: (value, select) => {
+          const hint = select.closest(".field").querySelector(".field-hint");
+          if (hint) hint.innerHTML = loginHint(providerOf(value));
+        },
+        hint: loginHint(oauthProviders[0]),
       },
       { name: "label", label: "Label (optional)", placeholder: "e.g. Personal ChatGPT" },
     ],

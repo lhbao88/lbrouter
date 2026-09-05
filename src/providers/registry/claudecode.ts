@@ -10,6 +10,16 @@ export default {
     color: "#D97757",
     website: "https://claude.ai/code",
   },
+  /**
+   * The sign-in itself works and the tokens refresh, but Anthropic serves these
+   * subscription tokens to the Claude Code client specifically: a request that
+   * does not present itself as Claude Code is refused. Passing that check means
+   * impersonating another client to get around an access control, which brouter
+   * does not do, so this connection is expected to be rejected at request time.
+   * An Anthropic API key on the `anthropic` provider is the supported route.
+   */
+  note:
+    "Sign-in works, but Anthropic only serves Claude Code subscription tokens to the Claude Code client itself, and brouter does not impersonate it — expect requests to be rejected. Use the Anthropic provider with an API key instead.",
   transport: {
     baseUrl: "https://api.anthropic.com/v1/messages",
     format: "claude",

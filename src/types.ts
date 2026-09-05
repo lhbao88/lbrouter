@@ -111,6 +111,13 @@ export interface RegistryEntry {
   };
   /** Where the user creates an API key (shown in the dashboard). */
   apiKeyUrl?: string;
+  /**
+   * A caveat worth knowing before picking this provider, shown in the dashboard
+   * and used as the hint when its credentials are rejected. For the handful of
+   * providers whose access rules cannot be met by a router, this is the only
+   * honest thing to show instead of an unexplained 401.
+   */
+  note?: string;
   transport: ProviderTransport;
   oauth?: ProviderOAuthConfig;
   models: ModelInfo[];

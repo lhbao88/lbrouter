@@ -16,8 +16,12 @@ export interface TestResult {
   hint?: string;
 }
 
-function hintFor(status: number, error: string): string | undefined {
+function hintFor(status: number, error: string, note?: string): string | undefined {
   if (status === 401 || status === 403) {
+    // A provider with a documented access caveat explains itself here: "re-check
+    // the API key" is useless advice when the credentials are fine and the
+    // provider simply will not serve this kind of client.
+    if (note) return note;
     return "The credentials were rejected. Re-check the API key, or sign in again for OAuth connections.";
   }
   if (status === 404) {
@@ -133,7 +137,7 @@ export async function testConnection(
       status: response.status,
       model,
       error,
-      hint: hintFor(response.status, error),
+      hint: hintFor(response.status, error, entry.note),
     };
   } catch (error: any) {
     const latencyMs = Date.now() - startTime;
@@ -146,7 +150,7 @@ export async function testConnection(
       status: 0,
       model,
       error: message,
-      hint: hintFor(0, message),
+      hint: hintFor(0, message, entry.note),
     };
   }
 }

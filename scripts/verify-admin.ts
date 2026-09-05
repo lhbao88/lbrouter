@@ -114,6 +114,54 @@ check(
 );
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 2b. /registry is what the whole "add a connection" flow is built from
+// ────────────────────────────────────────────────────────────────────────────────
+// Every picker in the dashboard is populated from this one payload, so a field
+// missing here is a form the user cannot fill in correctly.
+
+const registry = await (await req("/api/registry")).json();
+check("the registry lists providers", Array.isArray(registry) && registry.length > 0, `${registry.length}`);
+check(
+  "each provider carries what a form needs",
+  registry.every((p: any) => p.id && p.name && p.category && Array.isArray(p.authTypes) && Array.isArray(p.models)),
+  registry.filter((p: any) => !p.id || !p.name || !p.category).map((p: any) => p.id).join(",")
+);
+check(
+  "no provider offers an empty set of auth types",
+  registry.every((p: any) => p.authTypes.length > 0),
+  registry.filter((p: any) => !p.authTypes.length).map((p: any) => p.id).join(",")
+);
+check(
+  "an oauth provider ships its flow",
+  registry.filter((p: any) => p.authTypes.includes("oauth")).every((p: any) => p.oauth?.flow),
+  registry.filter((p: any) => p.authTypes.includes("oauth")).map((p: any) => `${p.id}:${p.oauth?.flow}`).join(" ")
+);
+check(
+  "the scan button is only offered where a catalogue exists",
+  registry.every((p: any) => typeof p.canScanModels === "boolean") &&
+    registry.find((p: any) => p.id === "openai")?.canScanModels === true
+);
+// Never send a secret to the browser, even one baked into the registry.
+check(
+  "the registry payload carries no credentials",
+  !JSON.stringify(registry).match(/"(apiKey|accessToken|clientSecret)"/),
+);
+
+/**
+ * A provider whose access rules a router cannot satisfy has to say so before the
+ * user signs in. `claudecode` is the one: the login works, but Anthropic serves
+ * those subscription tokens to the Claude Code client itself.
+ */
+const claudecode = registry.find((p: any) => p.id === "claudecode");
+check("the caveat field reaches the dashboard", claudecode?.note !== undefined, String(claudecode?.note).slice(0, 60));
+check("claude code warns before sign-in", /api key/i.test(claudecode?.note ?? ""), claudecode?.note);
+check(
+  "providers that just work carry no caveat",
+  registry.find((p: any) => p.id === "openai")?.note === null &&
+    registry.find((p: any) => p.id === "copilot")?.note === null
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
 // 3. Settings are validated, not written through blind
 // ────────────────────────────────────────────────────────────────────────────────
 
