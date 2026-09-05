@@ -324,4 +324,12 @@ export interface ProxyConfig {
   type: "http" | "https" | "socks5";
   noProxy: string;
   strictProxy: boolean;
+  /**
+   * The connection is pinned to proxies and none of them is usable right now —
+   * every one is inactive, or the row is gone. `url` is empty. A strict
+   * connection has to fail here: falling through to a direct request would send
+   * traffic from the host's own address, which is the one thing the assignment
+   * ruled out.
+   */
+  unavailable?: boolean;
 }

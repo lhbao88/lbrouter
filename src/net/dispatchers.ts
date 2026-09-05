@@ -1,5 +1,6 @@
 import { ProxyAgent } from "undici";
 import { config } from "../config.js";
+import { closeSocksAgent, clearSocksAgents } from "./socks.js";
 
 // LRU cache for proxy agents
 const dispatchers = new Map<string, ProxyAgent>();
@@ -39,9 +40,11 @@ export async function getDispatcher(proxyUrl: string): Promise<ProxyAgent> {
  *
  * Called when a proxy is edited or deleted: the cache is keyed by URL, so a
  * changed URL simply builds a second agent and the old one would sit on its open
- * sockets until it happened to be evicted.
+ * sockets until it happened to be evicted. The SOCKS cache is keyed the same way
+ * and released here too, since the caller only knows the URL, not the type.
  */
 export function closeDispatcher(proxyUrl: string): void {
+  closeSocksAgent(proxyUrl);
   const agent = dispatchers.get(proxyUrl);
   if (!agent) return;
   dispatchers.delete(proxyUrl);
@@ -58,4 +61,5 @@ export function clearDispatchers(): void {
     agent.close();
   }
   dispatchers.clear();
+  clearSocksAgents();
 }

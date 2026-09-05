@@ -1,9 +1,10 @@
 /**
- * Runs a real HTTP CONNECT proxy locally and checks that proxy config, the
- * proxy test endpoint, NO_PROXY bypass and per-connection routing all work.
+ * Runs a real HTTP CONNECT proxy and a real SOCKS5 proxy locally, then checks
+ * that proxy config, the proxy test endpoint, NO_PROXY bypass and
+ * per-connection routing all work.
  */
 import { createServer, request as httpRequest } from "node:http";
-import { connect as netConnect } from "node:net";
+import { connect as netConnect, createServer as createTcpServer, type Socket } from "node:net";
 import { createProxy, deleteProxy, getAllProxies, createConnection, deleteConnection, getAllConnections } from "../src/store/repos.js";
 import { resolveProxyConfig } from "../src/net/resolveProxy.js";
 import { proxyFetch } from "../src/net/proxyFetch.js";
@@ -63,10 +64,98 @@ proxy.on("connect", (req, socket) => {
     socket.pipe(target);
   });
   target.on("error", () => socket.destroy());
+  // A tunnel is two sockets; pipe() only forwards a clean end, so without this
+  // the upstream half survives its client and the script never exits.
+  socket.on("close", () => target.destroy());
 });
 
 await new Promise<void>((r) => proxy.listen(0, "127.0.0.1", () => r()));
 const proxyPort = (proxy.address() as any).port;
+
+// ── a real SOCKS5 proxy ─────────────────────────────────────────────────────
+// Small enough to write out: greet, accept "no auth", read one CONNECT request,
+// dial it, pipe. Enough to prove the tunnel and, more importantly, that one
+// cached agent can reach two different hosts.
+let socksHits = 0;
+const socksTargets: string[] = [];
+// Every raw socket this script accepts, so it can tear them down and exit:
+// net.Server has no closeAllConnections() of its own, and a socket nobody
+// answered is a socket nobody else will close either.
+const openSockets: Socket[] = [];
+const socks = createTcpServer((client) => {
+  let stage: "greeting" | "request" | "piping" = "greeting";
+  let buffer = Buffer.alloc(0);
+
+  openSockets.push(client);
+  client.on("error", () => client.destroy());
+
+  client.on("data", (chunk) => {
+    if (stage === "piping") return;
+    buffer = Buffer.concat([buffer, chunk]);
+
+    if (stage === "greeting") {
+      if (buffer.length < 2) return;
+      const methods = buffer[1];
+      if (buffer.length < 2 + methods) return;
+      buffer = buffer.subarray(2 + methods);
+      client.write(Buffer.from([0x05, 0x00])); // no authentication
+      stage = "request";
+    }
+
+    if (stage === "request") {
+      if (buffer.length < 5) return;
+      const atyp = buffer[3];
+      let host: string;
+      let offset: number;
+
+      if (atyp === 0x01) {
+        if (buffer.length < 10) return;
+        host = Array.from(buffer.subarray(4, 8)).join(".");
+        offset = 8;
+      } else if (atyp === 0x03) {
+        const len = buffer[4];
+        if (buffer.length < 5 + len + 2) return;
+        host = buffer.subarray(5, 5 + len).toString();
+        offset = 5 + len;
+      } else {
+        client.destroy();
+        return;
+      }
+
+      const port = buffer.readUInt16BE(offset);
+      buffer = buffer.subarray(offset + 2);
+      socksHits++;
+      socksTargets.push(`${host}:${port}`);
+
+      const upstream = netConnect(port, host, () => {
+        // success, bound address 0.0.0.0:0 — clients ignore it for CONNECT
+        client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+        stage = "piping";
+        if (buffer.length) upstream.write(buffer);
+        client.pipe(upstream);
+        upstream.pipe(client);
+      });
+      upstream.on("error", () => {
+        client.write(Buffer.from([0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
+        client.destroy();
+      });
+      openSockets.push(upstream);
+      client.on("close", () => upstream.destroy());
+    }
+  });
+});
+await new Promise<void>((r) => socks.listen(0, "127.0.0.1", () => r()));
+const socksPort = (socks.address() as any).port;
+
+// A second origin, so one cached SOCKS agent has to reach two different hosts.
+let origin2Hits = 0;
+const origin2 = createServer((req, res) => {
+  origin2Hits++;
+  res.writeHead(200, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ ok: true, which: "second", url: req.url }));
+});
+await new Promise<void>((r) => origin2.listen(0, "127.0.0.1", () => r()));
+const origin2Port = (origin2.address() as any).port;
 
 const made: string[] = [];
 const madeProxies: string[] = [];
@@ -154,11 +243,107 @@ try {
   made.push(conn3.id);
   check("no proxies attached resolves to direct", resolveProxyConfig(conn3) === null);
 
-  // An inactive proxy must not be selected.
+  // ── a pinned connection whose proxies are all switched off ──
+  // This resolved to null, which proxyFetch reads as "no proxy preference" and
+  // turns into a direct request: flipping a proxy inactive quietly took the
+  // connection off it and sent traffic from this host's own address — the one
+  // outcome strictProxy exists to prevent, and it defaults to true.
   const { updateProxy } = await import("../src/store/repos.js");
   updateProxy(stored.id, { isActive: false });
-  check("inactive proxy is skipped", resolveProxyConfig(conn) === null);
+
+  const unusable = resolveProxyConfig(conn);
+  check("inactive proxy no longer resolves to direct", unusable !== null);
+  check("it reports itself unavailable", unusable?.unavailable === true);
+  check("an unavailable config carries no URL", unusable?.url === "");
+  check("an unavailable config stays strict", unusable?.strictProxy === true);
+
+  originHits = 0;
+  let refused = "";
+  try {
+    await proxyFetch(`http://127.0.0.1:${originPort}/leak`, { method: "GET" }, unusable!);
+  } catch (error: any) {
+    refused = error?.message || String(error);
+  }
+  check("strict + unavailable refuses to send", /no usable proxy/i.test(refused), refused.slice(0, 90));
+  check("the refused request never reached the origin", originHits === 0, `hits=${originHits}`);
+
+  // Non-strict is the explicit opt-in to that fallback, and it still has to work.
+  const lax = await proxyFetch(
+    `http://127.0.0.1:${originPort}/lax`,
+    { method: "GET" },
+    { ...unusable!, strictProxy: false }
+  );
+  check("non-strict + unavailable falls back to direct", ((await lax.json()) as any).via === "direct");
+
+  // A deleted proxy row is the same situation and must not read as "direct".
+  const ghost = createConnection({
+    provider: "groq",
+    label: "verify-ghost",
+    authType: "apikey",
+    credentials: { apiKey: "k" },
+    proxyIds: ["proxy-that-was-deleted"],
+  });
+  made.push(ghost.id);
+  const ghostCfg = resolveProxyConfig(ghost);
+  check("a missing proxy row is unavailable, not direct", ghostCfg?.unavailable === true && ghostCfg?.strictProxy === true);
+
   updateProxy(stored.id, { isActive: true });
+  check("re-enabling the proxy puts it back in service", resolveProxyConfig(conn)?.url === `http://127.0.0.1:${proxyPort}`);
+
+  // ── SOCKS5: one cached agent, many destinations ──
+  const { getSocksAgent, clearSocksAgents } = await import("../src/net/socks.js");
+  const { closeDispatcher } = await import("../src/net/dispatchers.js");
+  clearSocksAgents();
+  socksHits = 0;
+  socksTargets.length = 0;
+  originHits = 0;
+  origin2Hits = 0;
+
+  const socksCfg = {
+    enabled: true,
+    url: `socks5://127.0.0.1:${socksPort}`,
+    type: "socks5" as const,
+    noProxy: "",
+    strictProxy: true,
+  };
+
+  const s1: any = await (
+    await proxyFetch(`http://127.0.0.1:${originPort}/socks-1`, { method: "GET" }, socksCfg)
+  ).json();
+  check("SOCKS5 tunnel reaches the origin", s1.ok === true && s1.url === "/socks-1", JSON.stringify(s1));
+  check("the SOCKS proxy handled it", socksHits > 0, `${socksHits} tunnel(s) → ${socksTargets.join(", ")}`);
+
+  const agentA = getSocksAgent(socksCfg.url);
+  check("the SOCKS agent is cached, not rebuilt per request", agentA === getSocksAgent(socksCfg.url));
+
+  // The destination used to be baked into the agent when it was created, so a
+  // second host reached through the same agent landed on the first one.
+  const s2: any = await (
+    await proxyFetch(`http://127.0.0.1:${origin2Port}/socks-2`, { method: "GET" }, socksCfg)
+  ).json();
+  check("a second host reaches the second origin", s2.which === "second" && s2.url === "/socks-2", JSON.stringify(s2));
+  check("each origin was hit once", originHits === 1 && origin2Hits === 1, `first=${originHits} second=${origin2Hits}`);
+  check(
+    "the SOCKS proxy saw both destinations",
+    socksTargets.some((t) => t.endsWith(`:${originPort}`)) && socksTargets.some((t) => t.endsWith(`:${origin2Port}`)),
+    socksTargets.join(", ")
+  );
+
+  // Editing or deleting a proxy releases its agent, whichever kind it is.
+  closeDispatcher(socksCfg.url);
+  check("closing a dispatcher releases the SOCKS agent too", getSocksAgent(socksCfg.url) !== agentA);
+
+  let socksErr = "";
+  try {
+    await proxyFetch(
+      `http://127.0.0.1:${originPort}/socks-dead`,
+      { method: "GET" },
+      { ...socksCfg, url: "socks5://127.0.0.1:1" }
+    );
+  } catch (error: any) {
+    socksErr = error?.message || String(error);
+  }
+  check("an unreachable SOCKS proxy fails loudly under strictProxy", /proxy failed/i.test(socksErr), socksErr.slice(0, 90));
 
   // ── the proxy test endpoint ──
   const { testProxy } = await import("../src/net/proxyTest.js");
@@ -174,10 +359,67 @@ try {
   madeProxies.push(dead.id);
   const deadResult = await testProxy(dead);
   check("unreachable proxy fails cleanly", deadResult.success === false, String(deadResult.error).slice(0, 80));
+
+  // A bypass rule matching the probe host would send the test out directly and
+  // report *this machine's* address as the proxy's egress IP — a broken proxy
+  // passing its own test. The test has to ignore the proxy's own noProxy list.
+  // Checked by watching our local proxy: bypassed, it would see nothing at all.
+  const bypassAll = createProxy({
+    name: "verify-bypass-all",
+    url: `http://127.0.0.1:${proxyPort}`,
+    type: "http",
+    noProxy: "*",
+  });
+  madeProxies.push(bypassAll.id);
+  connectHits = 0;
+  // Same URL as the proxy just tested, so its agent still holds an open tunnel —
+  // drop it, or a reused keep-alive socket makes the CONNECT unobservable.
+  closeDispatcher(bypassAll.url);
+  await testProxy(bypassAll);
+  check("proxy test ignores the proxy's own noProxy list", connectHits > 0, `${connectHits} CONNECT attempt(s)`);
+
+  // ── a proxy that accepts and never answers must not hang the dashboard ──
+  // One budget covers the whole test, so three 10 s probes cannot add up to
+  // half a minute of spinner. Costs ~15 s of wall clock to prove.
+  const blackhole = createTcpServer((socket) => {
+    // Accept, answer nothing — and keep the socket so it can be torn down: an
+    // unanswered CONNECT is exactly the socket nobody else is holding.
+    openSockets.push(socket);
+  });
+  await new Promise<void>((r) => blackhole.listen(0, "127.0.0.1", () => r()));
+  const stalled = createProxy({
+    name: "verify-blackhole",
+    url: `http://127.0.0.1:${(blackhole.address() as any).port}`,
+    type: "http",
+  });
+  madeProxies.push(stalled.id);
+  const stalledAt = Date.now();
+  const stalledResult = await testProxy(stalled);
+  const stalledMs = Date.now() - stalledAt;
+  blackhole.close();
+  closeDispatcher(stalled.url);
+  check("a stalled proxy fails instead of hanging", stalledResult.success === false);
+  check("it says it timed out", /timed out/i.test(String(stalledResult.error)), String(stalledResult.error).slice(0, 90));
+  check("the whole test stays inside one budget", stalledMs < 20_000, `${stalledMs}ms`);
 } finally {
   for (const id of made) deleteConnection(id);
   for (const id of madeProxies) deleteProxy(id);
-  origin.close();
-  proxy.close();
+
+  /**
+   * Every socket has to go, or the script prints its results and then sits there:
+   * the cached agents hold tunnels open, the direct fetches left keep-alive
+   * sockets on undici's global agent, and a listening server that closes still
+   * keeps its established connections.
+   */
+  const { clearDispatchers } = await import("../src/net/dispatchers.js");
+  const { getGlobalDispatcher } = await import("undici");
+  clearDispatchers();
+  await getGlobalDispatcher().close().catch(() => {});
+  for (const server of [origin, origin2, proxy]) {
+    server.closeAllConnections?.();
+    server.close();
+  }
+  for (const socket of openSockets) socket.destroy();
+  socks.close();
   console.log("\ndone");
 }

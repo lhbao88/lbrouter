@@ -50,27 +50,40 @@ export function resetRotation(connectionId?: string): void {
  * Resolve proxy config for a connection
  */
 export function resolveProxyConfig(connection: Connection): ProxyConfig | null {
-  // No proxy assignment
+  // Nothing assigned: no preference either way, so proxyFetch may still apply an
+  // environment proxy. This is the only way to ask for a direct connection.
   if (!connection.proxyIds || connection.proxyIds.length === 0) {
-    return null; // Will use env proxy in proxyFetch
+    return null;
   }
 
-  // Pick proxy based on strategy
   const proxyId = pickProxyId(
     connection.proxyIds,
     connection.proxyStrategy,
     connection.id
   );
 
-  if (!proxyId) {
-    // All proxies inactive
-    return null;
-  }
+  const proxy = proxyId ? getProxyById(proxyId) : null;
 
-  const proxy = getProxyById(proxyId);
+  /**
+   * Assigned, but nothing usable — every proxy is switched off, or the row is
+   * missing.
+   *
+   * Returning null here meant "no proxy preference", so the request went out
+   * direct: toggling a proxy inactive quietly took a pinned connection off it
+   * and revealed the host's own address, which is exactly what strictProxy
+   * exists to prevent. Report the state instead and let proxyFetch decide.
+   */
   if (!proxy) {
-    console.warn(`[resolveProxyConfig] Proxy ${proxyId} not found`);
-    return null;
+    return {
+      enabled: true,
+      url: "",
+      type: "http",
+      noProxy: "",
+      // Strict unless every assigned proxy has opted out of it. A deleted row
+      // counts as strict: refusing is the recoverable direction.
+      strictProxy: connection.proxyIds.some((id) => getProxyById(id)?.strictProxy ?? true),
+      unavailable: true,
+    };
   }
 
   return {

@@ -100,6 +100,24 @@ export async function proxyFetch(
 ): Promise<Response> {
   const targetUrl = typeof url === "string" ? url : url.toString();
 
+  /**
+   * The connection is pinned to a proxy and none is usable. Going direct would
+   * send the request from this host's own address — the one outcome the
+   * assignment ruled out — so a strict connection fails here with something the
+   * user can act on, rather than succeeding from the wrong IP or failing later
+   * for a reason that looks unrelated.
+   */
+  if (proxyConfig?.unavailable) {
+    if (proxyConfig.strictProxy) {
+      throw new Error(
+        "No usable proxy: every proxy assigned to this connection is inactive or missing. " +
+          "Enable one, or remove the proxy assignment to allow direct requests."
+      );
+    }
+    console.warn("[proxyFetch] No usable proxy for this connection; going direct");
+    return fetch(url, init);
+  }
+
   // Determine proxy to use
   let proxyUrl: string | null = null;
   let strictProxy = false;
@@ -107,7 +125,7 @@ export async function proxyFetch(
 
   if (proxyConfig?.enabled) {
     // Use explicit proxy config
-    proxyUrl = proxyConfig.url;
+    proxyUrl = normalizeProxyUrl(proxyConfig.url);
     strictProxy = proxyConfig.strictProxy;
     noProxy = proxyConfig.noProxy;
   } else {
@@ -134,7 +152,7 @@ export async function proxyFetch(
 
     if (proxyConfig?.type === "socks5") {
       // SOCKS5 requires custom agent
-      dispatcher = await getSocksAgent(proxyUrl, targetUrl);
+      dispatcher = getSocksAgent(proxyUrl);
     } else {
       // HTTP/HTTPS proxy via undici ProxyAgent
       dispatcher = await getDispatcher(proxyUrl);
