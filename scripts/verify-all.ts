@@ -27,6 +27,7 @@ const SCRIPTS = [
   "verify-copilot",
   "verify-fusion",
   "verify-oauth",
+  "verify-server",
   "verify-admin",
 ];
 

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { cors } from "hono/cors";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { config, publicBaseUrl } from "./config.js";
 import { getDb, closeDb } from "./store/db.js";
 import { pruneUsageLogs } from "./store/repos.js";
@@ -11,6 +11,14 @@ import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
 
 const app = new Hono();
+
+/**
+ * Where the dashboard lives, resolved from this module rather than the working
+ * directory: `./public` only worked when the process happened to be started from
+ * the project root, and `node dist/index.js` from anywhere else served nothing at
+ * all. Sits beside `src/` and `dist/` alike, so one path covers both.
+ */
+const PUBLIC_DIR = fileURLToPath(new URL("../public", import.meta.url));
 
 // OpenAI-compatible clients run from browsers and other origins; the /v1 surface
 // is already gated by its own API keys, so a permissive CORS policy is safe here.
@@ -33,7 +41,7 @@ app.route("/v1", v1);
 app.route("/api", admin);
 
 // Dashboard
-app.use("/*", serveStatic({ root: "./public" }));
+app.use("/*", serveStatic({ root: PUBLIC_DIR }));
 
 // Any unhandled throw must still return JSON — clients parse error bodies.
 app.onError((error, c) => {
@@ -41,28 +49,67 @@ app.onError((error, c) => {
   return c.json({ error: { message: error.message || "Internal server error" } }, 500);
 });
 
-app.notFound((c) =>
-  c.req.path.startsWith("/api") || c.req.path.startsWith("/v1")
-    ? c.json({ error: { message: `No such endpoint: ${c.req.path}` } }, 404)
-    : c.redirect("/")
-);
-
-function shutdown(signal: string) {
-  console.log(`\n${signal} received — shutting down...`);
-  try {
-    server?.close();
-    server6?.close();
-  } catch {
-    // Already closed — nothing to do.
+app.notFound((c) => {
+  const path = c.req.path;
+  if (path.startsWith("/api") || path.startsWith("/v1")) {
+    return c.json({ error: { message: `No such endpoint: ${path}` } }, 404);
   }
-  if (pruneTimer) clearInterval(pruneTimer);
-  closeDb();
-  process.exit(0);
-}
+
+  /**
+   * A missing file has to say so. Redirecting everything to "/" answered a
+   * request for a stylesheet or a script with the dashboard's HTML, so the
+   * browser reported a MIME-type error and never mentioned the missing file —
+   * and when "/" itself was missing, the redirect pointed at itself and the
+   * browser gave up after a dozen hops. Only extensionless paths, which are
+   * deep links into the single-page dashboard, are worth redirecting.
+   */
+  if (path === "/" || /\.[a-z0-9]+$/i.test(path)) {
+    return c.text(`Not found: ${path}\n\nDashboard files are expected in ${PUBLIC_DIR}\n`, 404);
+  }
+  return c.redirect("/");
+});
 
 let server: ReturnType<typeof serve> | null = null;
 let server6: ReturnType<typeof serve> | null = null;
 let pruneTimer: ReturnType<typeof setInterval> | null = null;
+let shuttingDown = false;
+
+/**
+ * Stop listening, let what is in flight finish, then close the database.
+ *
+ * Bounded on purpose: `close()` waits for every connection to end, and a browser
+ * holding a keep-alive socket or a client reading a stream would otherwise leave
+ * Ctrl+C hanging indefinitely. Idle sockets are dropped at once, in-flight ones
+ * get a few seconds, and a second signal exits immediately.
+ */
+function shutdown(signal: string) {
+  if (shuttingDown) {
+    console.log(`\n${signal} again — exiting now.`);
+    process.exit(130);
+  }
+  shuttingDown = true;
+  console.log(`\n${signal} received — shutting down...`);
+
+  if (pruneTimer) clearInterval(pruneTimer);
+
+  const finish = () => {
+    closeDb();
+    process.exit(0);
+  };
+
+  let pending = 0;
+  for (const listener of [server, server6]) {
+    if (!listener) continue;
+    pending++;
+    (listener as any).closeIdleConnections?.();
+    listener.close(() => {
+      if (--pending === 0) finish();
+    });
+  }
+
+  if (pending === 0) finish();
+  else setTimeout(finish, 3000);
+}
 
 /**
  * Trim the usage log to the configured retention window.
@@ -134,17 +181,45 @@ export function start(): void {
   );
 
   /**
+   * A failed bind arrives as an event, not a throw: `serve()` returns before
+   * `listen()` reports anything. Without this handler the error reached the
+   * uncaughtException hook above and printed a stack trace for what is almost
+   * always one thing — the port is taken.
+   */
+  server.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EADDRINUSE") {
+      console.error(`\nFATAL: port ${config.PORT} is already in use.`);
+      console.error("brouter may already be running. Stop it, or set PORT to a free port.");
+    } else if (error.code === "EACCES") {
+      console.error(`\nFATAL: not allowed to bind ${config.HOST}:${config.PORT}.`);
+      console.error("Ports below 1024 need elevated privileges — set PORT to something higher.");
+    } else {
+      console.error(`\nFATAL: could not listen on ${config.HOST}:${config.PORT}: ${error.message}`);
+    }
+    closeDb();
+    process.exit(1);
+  });
+
+  /**
    * "localhost" resolves to ::1 before 127.0.0.1 on Windows and on Node 18+, so a
    * server bound only to the IPv4 loopback refuses connections from a browser
    * typing http://localhost:PORT. Bind the IPv6 loopback too — still loopback
    * only, so nothing is exposed to the network.
    */
   if (config.HOST === "127.0.0.1") {
-    try {
-      server6 = serve({ fetch: app.fetch, hostname: "::1", port: config.PORT });
-    } catch (error: any) {
-      console.warn(`[warn] Could not bind IPv6 loopback: ${error.message}`);
-    }
+    const ipv6 = serve({ fetch: app.fetch, hostname: "::1", port: config.PORT });
+    server6 = ipv6;
+    // Optional, so a host without IPv6 loses http://localhost and nothing else.
+    // This has to be an error listener rather than a try/catch: the bind fails
+    // asynchronously, so the old catch never ran and a missing ::1 took the whole
+    // process down through the uncaughtException hook.
+    ipv6.on("error", (error: NodeJS.ErrnoException) => {
+      console.warn(
+        `[warn] IPv6 loopback not bound (${error.code || error.message}); ` +
+          `use http://127.0.0.1:${config.PORT} if http://localhost fails.`
+      );
+      if (server6 === ipv6) server6 = null;
+    });
   }
 }
 
