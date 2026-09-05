@@ -14,6 +14,36 @@ const DEFAULT_TUNING: Required<FusionTuning> = {
   panelHardTimeoutMs: 90000,
 };
 
+interface PanelOutcome {
+  target: ResolvedTarget;
+  response: any;
+  latencyMs: number;
+  error: string | null;
+}
+
+/**
+ * Resolve once `promise` settles, or after `ms`, whichever comes first.
+ *
+ * The timer is always cleared: a bare `setTimeout` inside `Promise.race` keeps
+ * firing after the race is decided, holding the event loop open for the full
+ * timeout and delaying shutdown on every fusion request.
+ */
+function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    );
+  });
+}
+
 /**
  * Fusion strategy: parallel panel + judge picks best
  */
@@ -38,84 +68,81 @@ export async function executeFusion(
   }
 
   // Launch panel in parallel
-  const panelPromises = targets.map(async (target) => {
+  const panelPromises: Array<Promise<PanelOutcome>> = targets.map(async (target) => {
     const startTime = Date.now();
     try {
       const result = await executeFallback([target], body, inboundFormat);
-      const responseJson = await result.response.json();
-      return {
-        target,
-        response: responseJson,
-        latencyMs: Date.now() - startTime,
-        error: null,
+      const responseJson = (await result.response.json()) as {
+        choices?: unknown[];
+        error?: { message?: string };
       };
+      /**
+       * A failing upstream is *returned* by executeFallback, not thrown, so an
+       * unchecked member counts `{error:…}` as an answer: the judge is then
+       * asked to grade empty strings, and whichever error it picks is handed to
+       * the client as a 200. Only a reply carrying a real choice is an answer.
+       */
+      if (!result.response.ok || !Array.isArray(responseJson?.choices) || responseJson.choices.length === 0) {
+        const detail = responseJson?.error?.message ?? `HTTP ${result.response.status}`;
+        return { target, response: null, latencyMs: Date.now() - startTime, error: String(detail) };
+      }
+      return { target, response: responseJson, latencyMs: Date.now() - startTime, error: null };
     } catch (error: any) {
-      return {
-        target,
-        response: null,
-        latencyMs: Date.now() - startTime,
-        error: error.message,
-      };
+      return { target, response: null, latencyMs: Date.now() - startTime, error: error.message };
     }
   });
 
-  // Wait for quorum with grace period
-  const quorumResults: Array<{
-    target: ResolvedTarget;
-    response: any;
-    latencyMs: number;
-  }> = [];
-  const startTime = Date.now();
+  /**
+   * Collect answers as they arrive, fastest first.
+   *
+   * Awaiting the panel in list order would stall on a slow first member for its
+   * whole timeout even when the rest had already answered — which is the entire
+   * point of running a panel. Racing the outstanding set instead means quorum is
+   * reached as soon as any `minPanel` members are done.
+   */
+  const quorumResults: PanelOutcome[] = [];
+  const panelDeadline = Date.now() + config.panelHardTimeoutMs;
 
+  // Each promise is wrapped so that racing them reveals *which* one settled, and
+  // it can then be dropped from the pending set by identity. Racing a bare set
+  // would hand back only the value, leaving no way to stop re-awaiting it.
+  type Settled = { wrapper: Promise<Settled>; outcome: PanelOutcome };
+  const pending = new Set<Promise<Settled>>();
   for (const promise of panelPromises) {
-    const result = await Promise.race([
-      promise,
-      new Promise((resolve) =>
-        setTimeout(
-          () =>
-            resolve({
-              target: null,
-              response: null,
-              latencyMs: config.panelHardTimeoutMs,
-              error: "timeout",
-            }),
-          config.panelHardTimeoutMs
-        )
-      ),
-    ]);
-
-    if ((result as any).response) {
-      quorumResults.push(result as any);
-    }
-
-    // Check if quorum reached
-    if (quorumResults.length >= config.minPanel) {
-      // Wait for stragglers
-      const elapsed = Date.now() - startTime;
-      const remaining = config.stragglerGraceMs - elapsed;
-
-      if (remaining > 0) {
-        await new Promise((resolve) => setTimeout(resolve, remaining));
-
-        // Collect stragglers
-        for (const p of panelPromises) {
-          const settled = await Promise.race([
-            p,
-            new Promise((resolve) => setTimeout(() => resolve(null), 100)),
-          ]);
-          if (
-            settled &&
-            (settled as any).response &&
-            !quorumResults.some((r) => r.target.connection.id === (settled as any).target.connection.id)
-          ) {
-            quorumResults.push(settled as any);
-          }
-        }
-      }
-
-      break;
-    }
+    const wrapper: Promise<Settled> = promise.then((outcome) => ({ wrapper, outcome }));
+    pending.add(wrapper);
   }
+
+  const collectOne = async (budgetMs: number): Promise<boolean> => {
+    if (pending.size === 0 || budgetMs <= 0) return false;
+    const settled = await withDeadline(Promise.race([...pending]), budgetMs);
+    if (!settled) return false; // budget expired
+    pending.delete(settled.wrapper);
+    if (settled.outcome.response) quorumResults.push(settled.outcome);
+    return true;
+  };
+
+  // Phase 1 — gather until quorum, or until every member has answered.
+  while (quorumResults.length < config.minPanel && pending.size > 0) {
+    const ok = await collectOne(panelDeadline - Date.now());
+    if (!ok) break; // hard timeout
+  }
+
+  /**
+   * Phase 2 — a short grace window for stragglers, measured from the moment
+   * quorum was reached. Measuring it from the start of the panel (as before)
+   * made the window negative whenever the panel itself took longer than the
+   * grace period, so a nearly-finished third answer was always thrown away.
+   */
+  const graceDeadline = Date.now() + config.stragglerGraceMs;
+  while (pending.size > 0 && quorumResults.length >= config.minPanel) {
+    const budget = Math.min(graceDeadline, panelDeadline) - Date.now();
+    const ok = await collectOne(budget);
+    if (!ok) break;
+  }
+
+  // Any member still running is left to finish on its own; its usage is already
+  // logged by executeFallback, and nothing here awaits it.
 
   // Check if we have enough results
   if (quorumResults.length < config.minPanel) {
@@ -139,11 +166,31 @@ export async function executeFusion(
   // Build judge prompt
   const judgePrompt = buildJudgePrompt(body.messages, quorumResults);
 
-  // Execute judge
+  /**
+   * The judge is a fresh question, not a continuation of the client's, so the
+   * client's own parameters are dropped rather than inherited. Each of these
+   * silently breaks judging: a `response_format` schema or a forced `tool_choice`
+   * leaves no room for the "ANSWER_N" reply this parses; a small `max_tokens`
+   * truncates the decision away; `n > 1` and `stop` distort it. The remaining
+   * knobs (model routing, temperature and so on) stay.
+   */
+  const {
+    tools: _tools,
+    tool_choice: _toolChoice,
+    response_format: _responseFormat,
+    max_tokens: _maxTokens,
+    max_completion_tokens: _maxCompletionTokens,
+    n: _n,
+    stop: _stop,
+    stream_options: _streamOptions,
+    ...judgeRest
+  } = body;
+
   const judgeBody = {
-    ...body,
+    ...judgeRest,
     messages: [{ role: "user", content: judgePrompt }],
     stream: false,
+    max_tokens: 512,
   };
 
   try {
@@ -194,18 +241,39 @@ export async function executeFusion(
 }
 
 /**
+ * Flatten a chat `content` value to plain text.
+ *
+ * Content is a string in the simple case but an array of parts for multimodal
+ * requests; interpolating that array into the prompt yields "[object Object]",
+ * so the judge would be asked to grade a question it cannot read.
+ */
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part: any) => (typeof part === "string" ? part : part?.type === "text" ? part.text ?? "" : ""))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+/**
  * Build judge prompt from panel results
  */
 function buildJudgePrompt(
   originalMessages: any[],
   panelResults: Array<{ target: ResolvedTarget; response: any; latencyMs: number }>
 ): string {
-  const lastUserMsg = [...originalMessages].reverse().find((m) => m.role === "user");
-  const userQuery = lastUserMsg?.content || "(no query)";
+  const lastUserMsg = [...(originalMessages ?? [])].reverse().find((m) => m.role === "user");
+  const userQuery = textOf(lastUserMsg?.content) || "(no query)";
 
   const answers = panelResults
     .map((result, i) => {
-      const text = result.response.choices?.[0]?.message?.content || "(empty)";
+      const message = result.response?.choices?.[0]?.message;
+      // Reasoning models can return an empty `content` alongside their thinking;
+      // grading "(empty)" against a real answer would throw the pick.
+      const text = textOf(message?.content) || textOf(message?.reasoning_content) || "(empty)";
       return `ANSWER_${i + 1} (from ${result.target.provider}/${result.target.model}, ${result.latencyMs}ms):\n${text}`;
     })
     .join("\n\n---\n\n");
