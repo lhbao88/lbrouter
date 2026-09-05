@@ -44,6 +44,16 @@ function hintFor(status: number, error: string, note?: string): string | undefin
       ? "GitHub minted no Copilot token for this account. Check that it has an active Copilot subscription."
       : "GitHub rejected the stored sign-in. Sign in again for this connection.";
   }
+  /**
+   * Gemini CLI's project lookup is the same class of failure: it resolves the
+   * account's Code Assist project before a model is contacted, so it also
+   * arrives as status 0 and would otherwise be blamed on the network.
+   */
+  if (/code assist/i.test(error)) {
+    return /HTTP 401/.test(error)
+      ? "The Google sign-in for this connection has expired. Sign in again."
+      : "Gemini Code Assist rejected this account before any model was contacted — an account or project problem rather than a network one.";
+  }
   if (status === 0 && /timeout|timed out/i.test(error)) {
     return "The request timed out. If you are behind a proxy, test the proxy separately.";
   }

@@ -86,6 +86,17 @@ export interface ProviderTransport {
 export interface ProviderOAuthConfig {
   flow: OAuthFlow;
   clientId: string;
+  /**
+   * Sent with the code exchange and every refresh, when the provider's client is
+   * registered as one that has a secret.
+   *
+   * Not a secret in the usual sense: these belong to installed applications that
+   * ship the value to every user, which is why PKCE carries the actual proof of
+   * possession (RFC 8252 §8.5). Google is the reason this exists — its desktop
+   * clients reject a token request without `client_secret` even when PKCE is in
+   * use, so a login that omits it fails at the exchange with `invalid_client`.
+   */
+  clientSecret?: string;
   /** Required for the pkce flow. */
   authorizeUrl?: string;
   tokenUrl: string;

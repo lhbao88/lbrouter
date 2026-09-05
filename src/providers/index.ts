@@ -1,10 +1,13 @@
 import openai from "./registry/openai.js";
 import anthropic from "./registry/anthropic.js";
 import gemini from "./registry/gemini.js";
+import geminicli from "./registry/geminicli.js";
 import openrouter from "./registry/openrouter.js";
 import groq from "./registry/groq.js";
 import deepseek from "./registry/deepseek.js";
 import glm from "./registry/glm.js";
+import xai from "./registry/xai.js";
+import qwen from "./registry/qwen.js";
 import copilot from "./registry/copilot.js";
 import codex from "./registry/codex.js";
 import claudecode from "./registry/claudecode.js";
@@ -16,10 +19,13 @@ const REGISTRY: RegistryEntry[] = [
   openai,
   anthropic,
   gemini,
+  geminicli,
   openrouter,
   groq,
   deepseek,
   glm,
+  xai,
+  qwen,
   copilot,
   codex,
   claudecode,

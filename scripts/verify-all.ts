@@ -25,6 +25,7 @@ const SCRIPTS = [
   "verify-translate",
   "verify-responses",
   "verify-copilot",
+  "verify-geminicli",
   "verify-fusion",
   "verify-oauth",
   "verify-server",

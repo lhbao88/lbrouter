@@ -61,7 +61,8 @@ export async function exchangeCode(
   clientId: string,
   redirectUri: string,
   code: string,
-  codeVerifier: string
+  codeVerifier: string,
+  clientSecret?: string
 ): Promise<{
   accessToken: string;
   refreshToken?: string;
@@ -75,6 +76,11 @@ export async function exchangeCode(
     code,
     code_verifier: codeVerifier,
   });
+
+  // Only when the provider's client has one. Sending an empty client_secret is
+  // not the same as omitting it: some servers then treat the request as a
+  // confidential client failing authentication and answer invalid_client.
+  if (clientSecret) params.set("client_secret", clientSecret);
 
   let response: Response;
   try {

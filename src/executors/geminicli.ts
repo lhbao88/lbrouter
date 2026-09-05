@@ -1,0 +1,488 @@
+import { createHash } from "node:crypto";
+import { BaseExecutor } from "./base.js";
+import { proxyFetch } from "../net/proxyFetch.js";
+import { parseSSE } from "../translate/stream.js";
+import type { ConnectionCredentials, ProxyConfig } from "../types.js";
+
+/**
+ * Gemini CLI, via the Gemini Code Assist API.
+ *
+ * A Google account sign-in does not give access to `generativelanguage`; it
+ * gives access to `cloudcode-pa.googleapis.com`, which is the same API but with
+ * three differences that all have to be handled here:
+ *
+ *  - the method is part of the URL and the model is part of the body, the
+ *    opposite of every other Gemini endpoint;
+ *  - the payload is nested under `request`, alongside the Cloud project the
+ *    account's entitlement is attached to;
+ *  - the reply is nested under `response`.
+ *
+ * The project id is not something the user knows — for a personal account it is
+ * a managed project Google creates on first use — so it is resolved here and
+ * cached. Unwrapping the reply is what keeps this provider invisible to the rest
+ * of the router: the translate layer and streaming clients see plain Gemini.
+ */
+export class GeminiCliExecutor extends BaseExecutor {
+  buildUrl(_model: string, stream: boolean, baseUrlOverride?: string): string {
+    const base = trimBase(baseUrlOverride?.trim() || this.config.baseUrl);
+    // No `{model}` substitution and no model path segment: Code Assist hangs the
+    // method straight off the API version. See transformRequest for the model.
+    const method = stream ? "streamGenerateContent" : "generateContent";
+    return `${base}:${method}${stream ? "?alt=sse" : ""}`;
+  }
+
+  async prepareCredentials(
+    credentials: ConnectionCredentials,
+    proxyConfig: ProxyConfig | null
+  ): Promise<ConnectionCredentials> {
+    if (!credentials.accessToken) return credentials;
+
+    const projectId = await resolveProject(
+      trimBase(this.config.baseUrl),
+      credentials,
+      proxyConfig
+    );
+
+    // Carried on the credentials because transformRequest is the next thing to
+    // run and has no other channel to reach. Never written back to the store.
+    return {
+      ...credentials,
+      providerSpecificData: { ...credentials.providerSpecificData, projectId },
+    };
+  }
+
+  transformRequest(
+    model: string,
+    body: any,
+    stream: boolean,
+    credentials: ConnectionCredentials
+  ): any {
+    // The base strips `model` and `stream` for the gemini format; what is left is
+    // exactly the Vertex-shaped payload that belongs under `request`.
+    const request = super.transformRequest(model, body, stream, credentials);
+    const project = credentials.providerSpecificData?.projectId;
+
+    return {
+      model,
+      ...(typeof project === "string" && project ? { project } : {}),
+      request,
+    };
+  }
+
+  async execute(
+    model: string,
+    body: any,
+    credentials: ConnectionCredentials,
+    proxyConfig: ProxyConfig | null,
+    baseUrlOverride?: string
+  ): Promise<Response> {
+    const response = await super.execute(
+      model,
+      body,
+      credentials,
+      proxyConfig,
+      baseUrlOverride
+    );
+
+    // A failure body is left exactly as it arrived, so parseError still finds
+    // Google's own message instead of an unwrapped fragment of it.
+    if (!response.ok) return response;
+
+    return unwrap(response);
+  }
+}
+
+function trimBase(url: string): string {
+  return url.replace(/\/+$/, "");
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Response unwrapping
+// ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Turn `{response: <GenerateContentResponse>, traceId}` back into a plain Gemini
+ * reply, for a single JSON body or for every event of an SSE stream.
+ *
+ * A payload that is already unnested is passed through, so a body that does not
+ * carry the wrapper is never damaged.
+ */
+async function unwrap(response: Response): Promise<Response> {
+  const contentType = response.headers.get("content-type") ?? "";
+  return contentType.includes("text/event-stream")
+    ? unwrapStream(response)
+    : unwrapJson(response);
+}
+
+/**
+ * Headers for a re-encoded body. The original length and encoding described
+ * bytes that no longer exist; forwarding either makes a client either truncate
+ * the reply or try to gunzip plain text.
+ */
+function bodyHeaders(response: Response): Headers {
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  return headers;
+}
+
+async function unwrapJson(response: Response): Promise<Response> {
+  const text = await response.text();
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    // Not JSON at all — a gateway's HTML, most likely. Hand it back untouched
+    // and let the caller's own parse produce the error.
+    return new Response(text, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: bodyHeaders(response),
+    });
+  }
+
+  return new Response(JSON.stringify(inner(payload)), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: bodyHeaders(response),
+  });
+}
+
+/** The nested reply, or the payload itself when there is no wrapper. */
+function inner(payload: unknown): unknown {
+  if (payload && typeof payload === "object" && "response" in payload) {
+    const nested = (payload as { response?: unknown }).response;
+    if (nested !== undefined && nested !== null) return nested;
+  }
+  return payload;
+}
+
+/**
+ * Re-frame an SSE stream with each event's payload unwrapped.
+ *
+ * parseSSE is reused rather than re-implemented because it already handles the
+ * framing details that break streams silently — CRLF endings, `data:` split
+ * across several lines, and a final event that EOF cuts off before its blank
+ * line. The output is canonical `data: …\n\n` frames, which is all any Gemini
+ * consumer reads.
+ */
+function unwrapStream(response: Response): Response {
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        for await (const { data } of parseSSE(response)) {
+          if (data === "[DONE]") {
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            continue;
+          }
+
+          let payload: unknown;
+          try {
+            payload = JSON.parse(data);
+          } catch {
+            // One malformed chunk is not worth killing a reply that is already
+            // half delivered; the rest of the stream still parses.
+            continue;
+          }
+
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify(inner(payload))}\n\n`)
+          );
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: bodyHeaders(response),
+  });
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Project resolution
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** Tier ids the Code Assist API uses. Only the free tier changes what we send. */
+const FREE_TIER = "free-tier";
+const LEGACY_TIER = "legacy-tier";
+
+/** Client identity the API expects. Unspecified is the honest answer here. */
+const CLIENT_METADATA = {
+  ideType: "IDE_UNSPECIFIED",
+  platform: "PLATFORM_UNSPECIFIED",
+  pluginType: "GEMINI",
+} as const;
+
+const PROJECT_TTL_MS = 30 * 60 * 1000;
+const ONBOARD_POLL_MS = 2_000;
+const ONBOARD_TIMEOUT_MS = 60_000;
+
+interface CachedProject {
+  projectId: string;
+  expiresAt: number;
+}
+
+/**
+ * Keyed by a digest of the access token, never the token, matching the Copilot
+ * executor. Keying by token means a refresh re-resolves — one extra call an hour
+ * against a value that is stable — which is the cheap side of the trade against
+ * caching a project id past a sign-out.
+ */
+const projects = new Map<string, CachedProject>();
+/** In-flight resolutions, so concurrent first requests make one round trip. */
+const pending = new Map<string, Promise<string>>();
+
+function prune(): void {
+  const now = Date.now();
+  for (const [key, entry] of projects) {
+    if (entry.expiresAt <= now) projects.delete(key);
+  }
+}
+
+async function resolveProject(
+  base: string,
+  credentials: ConnectionCredentials,
+  proxyConfig: ProxyConfig | null
+): Promise<string> {
+  // An explicitly stored project wins: it is the escape hatch for a Workspace
+  // account, whose entitlement is attached to a project Google will not name.
+  const preset = credentials.providerSpecificData?.projectId;
+  if (typeof preset === "string" && preset.trim()) return preset.trim();
+
+  const token = credentials.accessToken!;
+  const key = createHash("sha256").update(token).digest("hex").slice(0, 16);
+
+  prune();
+  const cached = projects.get(key);
+  if (cached) return cached.projectId;
+
+  const inFlight = pending.get(key);
+  if (inFlight) return inFlight;
+
+  const attempt = discoverProject(base, token, proxyConfig)
+    .then((projectId) => {
+      projects.set(key, { projectId, expiresAt: Date.now() + PROJECT_TTL_MS });
+      return projectId;
+    })
+    .finally(() => pending.delete(key));
+
+  pending.set(key, attempt);
+  return attempt;
+}
+
+interface Tier {
+  id?: string;
+  name?: string;
+  isDefault?: boolean;
+}
+
+interface LoadCodeAssistResponse {
+  currentTier?: Tier | null;
+  allowedTiers?: Tier[];
+  cloudaicompanionProject?: string;
+  ineligibleTiers?: Array<{ reasonMessage?: string }>;
+}
+
+interface Operation {
+  name?: string;
+  done?: boolean;
+  response?: { cloudaicompanionProject?: { id?: string } };
+}
+
+/**
+ * A project id named in the environment, as gemini-cli reads it.
+ *
+ * A numeric value is the project *number*, which the API rejects in a way that
+ * looks like a permission problem — worth catching before the round trip.
+ */
+function envProjectId(): string {
+  const value = (
+    process.env.GOOGLE_CLOUD_PROJECT ||
+    process.env.GOOGLE_CLOUD_PROJECT_ID ||
+    ""
+  ).trim();
+
+  if (value && /^\d+$/.test(value)) {
+    throw new Error(
+      `GOOGLE_CLOUD_PROJECT is set to "${value}", which is a project number. Use the string project id (for example "my-project-123").`
+    );
+  }
+
+  return value;
+}
+
+/**
+ * Ask the account which project its Code Assist entitlement lives on, onboarding
+ * it first when it has never used Code Assist before.
+ *
+ * The order here follows gemini-cli's own setup step rather than a shortcut,
+ * because this is an internal API that cannot be exercised without a real Google
+ * account: matching the reference flow is the only available correctness check.
+ */
+async function discoverProject(
+  base: string,
+  token: string,
+  proxyConfig: ProxyConfig | null
+): Promise<string> {
+  const envProject = envProjectId();
+
+  const load = await callMethod<LoadCodeAssistResponse>(
+    base,
+    "loadCodeAssist",
+    {
+      cloudaicompanionProject: envProject || undefined,
+      metadata: { ...CLIENT_METADATA, duetProject: envProject || undefined },
+    },
+    token,
+    proxyConfig
+  );
+
+  if (load.currentTier) {
+    if (load.cloudaicompanionProject) return load.cloudaicompanionProject;
+    if (envProject) return envProject;
+    // On a tier, but with no project on either side. Onboarding cannot conjure
+    // one for an account in this state.
+    throw ineligible(load);
+  }
+
+  const tierId = load.allowedTiers?.find((tier) => tier.isDefault)?.id ?? LEGACY_TIER;
+
+  /**
+   * The free tier runs on a project Google manages, and naming one in the
+   * onboarding request is a `Precondition Failed` rather than an override.
+   */
+  const request =
+    tierId === FREE_TIER
+      ? { tierId, cloudaicompanionProject: undefined, metadata: CLIENT_METADATA }
+      : {
+          tierId,
+          cloudaicompanionProject: envProject || undefined,
+          metadata: { ...CLIENT_METADATA, duetProject: envProject || undefined },
+        };
+
+  let operation = await callMethod<Operation>(base, "onboardUser", request, token, proxyConfig);
+
+  const startedAt = Date.now();
+  while (!operation.done && operation.name) {
+    if (Date.now() - startedAt > ONBOARD_TIMEOUT_MS) {
+      throw new Error(
+        "Gemini Code Assist onboarding did not finish in time — test this connection again in a minute"
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, ONBOARD_POLL_MS));
+    operation = await getOperation(base, operation.name, token, proxyConfig);
+  }
+
+  const onboarded = operation.response?.cloudaicompanionProject?.id;
+  if (onboarded) return onboarded;
+  if (envProject) return envProject;
+  throw ineligible(load);
+}
+
+/**
+ * Why an account cannot use Code Assist, in the API's own words when it gave
+ * any. The fallback names the one thing a user can actually do about it.
+ */
+function ineligible(load: LoadCodeAssistResponse): Error {
+  const reasons = (load.ineligibleTiers ?? [])
+    .map((tier) => tier.reasonMessage)
+    .filter((reason): reason is string => Boolean(reason))
+    .join("; ");
+
+  if (reasons) {
+    return new Error(`This Google account cannot use Gemini Code Assist: ${reasons}`);
+  }
+
+  return new Error(
+    "This Google account has no Gemini Code Assist project. Set GOOGLE_CLOUD_PROJECT to a Cloud project id with the Gemini for Google Cloud API enabled, then test again."
+  );
+}
+
+/** POST one of the `v1internal:<method>` calls. */
+async function callMethod<T>(
+  base: string,
+  method: string,
+  body: unknown,
+  token: string,
+  proxyConfig: ProxyConfig | null
+): Promise<T> {
+  return request<T>(
+    `${base}:${method}`,
+    { method: "POST", body: JSON.stringify(body) },
+    method,
+    token,
+    proxyConfig
+  );
+}
+
+/** Poll a long-running operation. Its name is already a full resource path. */
+async function getOperation(
+  base: string,
+  name: string,
+  token: string,
+  proxyConfig: ProxyConfig | null
+): Promise<Operation> {
+  return request<Operation>(
+    `${base}/${name}`,
+    { method: "GET" },
+    "getOperation",
+    token,
+    proxyConfig
+  );
+}
+
+async function request<T>(
+  url: string,
+  init: RequestInit,
+  label: string,
+  token: string,
+  proxyConfig: ProxyConfig | null
+): Promise<T> {
+  const response = await proxyFetch(
+    url,
+    {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      // The same egress as the request this is setting up, so a pinned proxy is
+      // not bypassed by the pre-flight.
+      signal: AbortSignal.timeout(30_000),
+    },
+    proxyConfig
+  );
+
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 200);
+    /**
+     * Spelled out because these two arrive here, before any model is contacted,
+     * and would otherwise surface as an unexplained failure on a connection the
+     * user just signed in to.
+     */
+    const hint =
+      response.status === 401
+        ? " — the Google sign-in has expired, sign in again for this connection"
+        : response.status === 403
+          ? " — this Google account has no Gemini Code Assist access"
+          : "";
+    throw new Error(`Code Assist ${label} failed (HTTP ${response.status})${hint}: ${detail}`);
+  }
+
+  return (await response.json()) as T;
+}
+
+/** Drop cached project ids. Exported for tests; the cache is self-managing. */
+export function clearGeminiCliProjectCache(): void {
+  projects.clear();
+  pending.clear();
+}

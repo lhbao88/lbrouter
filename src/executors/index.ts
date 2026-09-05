@@ -2,6 +2,7 @@ import { BaseExecutor } from "./base.js";
 import { DefaultExecutor } from "./default.js";
 import { CodexExecutor } from "./codex.js";
 import { CopilotExecutor } from "./copilot.js";
+import { GeminiCliExecutor } from "./geminicli.js";
 import { PROVIDERS } from "../providers/index.js";
 
 /**
@@ -11,6 +12,7 @@ import { PROVIDERS } from "../providers/index.js";
 const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
   codex: CodexExecutor,
   copilot: CopilotExecutor,
+  geminicli: GeminiCliExecutor,
 };
 
 const cache = new Map<string, BaseExecutor>();
@@ -34,4 +36,5 @@ export { BaseExecutor } from "./base.js";
 export { DefaultExecutor } from "./default.js";
 export { CodexExecutor } from "./codex.js";
 export { CopilotExecutor } from "./copilot.js";
+export { GeminiCliExecutor } from "./geminicli.js";
 

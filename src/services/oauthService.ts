@@ -173,7 +173,8 @@ export async function completeCallback(
       oauth.clientId,
       session.redirectUri!,
       code,
-      session.codeVerifier!
+      session.codeVerifier!,
+      oauth.clientSecret
     );
 
     session.connectionId = persistConnection(session, tokens);

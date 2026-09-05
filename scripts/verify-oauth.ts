@@ -13,6 +13,7 @@ import {
   refreshToken,
   refreshConnectionToken,
   maybeRefreshConnection,
+  ensureFreshConnection,
   OAuthRefreshError,
 } from "../src/oauth/refresh.js";
 import { exchangeCode } from "../src/oauth/pkce.js";
@@ -131,9 +132,13 @@ const port = (server.address() as any).port;
 const tokenUrl = (mode: string) => `http://127.0.0.1:${port}/t/${mode}`;
 
 const made: string[] = [];
-function oauthConnection(label: string, credentials: Record<string, unknown>) {
+function oauthConnection(
+  label: string,
+  credentials: Record<string, unknown>,
+  provider = "claudecode"
+) {
   const conn = createConnection({
-    provider: "claudecode",
+    provider,
     label,
     authType: "oauth",
     credentials: credentials as any,
@@ -526,6 +531,72 @@ try {
     } finally {
       Object.assign(claude.oauth!, original);
     }
+  }
+
+  // ── client_secret plumbing ────────────────────────────────────────────────
+  /**
+   * Google's installed-app clients reject a token request that omits
+   * client_secret, even with PKCE. It has to reach *both* the code exchange and
+   * every later refresh: sending it once and dropping it afterwards produces a
+   * connection that signs in cleanly and then dies permanently at first expiry
+   * with an opaque invalid_client.
+   */
+  {
+    await refreshToken(tokenUrl("ok"), "c", "r", null, "sec-refresh");
+    check("a configured secret reaches the refresh", lastForm.get("client_secret") === "sec-refresh", lastForm.get("client_secret") ?? "");
+
+    await refreshToken(tokenUrl("ok"), "c", "r");
+    check("a provider without one sends no client_secret", !lastForm.has("client_secret"), lastForm.toString());
+
+    await exchangeCode(tokenUrl("exchange-ok"), "c", "http://127.0.0.1/cb", "code", "verifier", "sec-exchange");
+    check("a configured secret reaches the exchange", lastForm.get("client_secret") === "sec-exchange", lastForm.get("client_secret") ?? "");
+
+    await exchangeCode(tokenUrl("exchange-ok"), "c", "http://127.0.0.1/cb", "code", "verifier");
+    // Not the same as sending an empty one: some servers read that as a
+    // confidential client failing authentication and answer invalid_client.
+    check("and is absent, not empty, when unset", !lastForm.has("client_secret"), lastForm.toString());
+  }
+
+  // ── the secret travels the real login and refresh paths ───────────────────
+  {
+    const gcli = getRegistryEntry("geminicli")!;
+    const original = { ...gcli.oauth! };
+    try {
+      gcli.oauth!.tokenUrl = tokenUrl("exchange-ok");
+
+      const session = await startLogin("geminicli", "gcli-secret-test");
+      const done = await completeCallback(session.id, "auth-code-gcli");
+      if (done.connectionId) made.push(done.connectionId);
+      check("the login sends the provider's configured secret", lastForm.get("client_secret") === original.clientSecret, done.status);
+
+      gcli.oauth!.tokenUrl = tokenUrl("ok");
+      const conn = oauthConnection(
+        "gcli-refresh-test",
+        { accessToken: "old", refreshToken: "keep", expiresAt: expiringSoon() },
+        "geminicli"
+      );
+      await ensureFreshConnection(conn);
+      check("and so does a refresh on the request path", lastForm.get("client_secret") === original.clientSecret, lastForm.get("grant_type") ?? "");
+    } finally {
+      Object.assign(gcli.oauth!, original);
+    }
+  }
+
+  // ── the Gemini CLI entry's own requirements ───────────────────────────────
+  {
+    const gcli = getRegistryEntry("geminicli")!;
+    const params = gcli.oauth?.extraAuthParams ?? {};
+    check("gemini cli configures a client secret", Boolean(gcli.oauth?.clientSecret));
+    // Without offline access Google returns no refresh token at all; without
+    // prompt=consent it only returns one on the account's first authorisation,
+    // so anyone who has run gemini-cli would re-auth into a refreshless token.
+    check("gemini cli asks for offline access", params.access_type === "offline", params.access_type ?? "");
+    check("gemini cli forces the consent screen", params.prompt === "consent", params.prompt ?? "");
+
+    const authUrl = new URL((await startLogin("geminicli", "gcli-url-test")).authUrl!);
+    check("the extra params land on the authorize URL", authUrl.searchParams.get("access_type") === "offline");
+    check("the challenge method matches the verifier", authUrl.searchParams.get("code_challenge_method") === "S256");
+    check("the redirect is the callback the browser can open", (authUrl.searchParams.get("redirect_uri") ?? "").endsWith("/api/oauth/callback"), authUrl.searchParams.get("redirect_uri") ?? "");
   }
 } finally {
   for (const id of made) {

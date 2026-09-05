@@ -146,6 +146,15 @@ check(
   "the registry payload carries no credentials",
   !JSON.stringify(registry).match(/"(apiKey|accessToken|clientSecret)"/),
 );
+/**
+ * By value as well as by field name. Gemini CLI is the first entry to carry a
+ * client secret at all, so a future projection that forwarded `oauth` wholesale
+ * would ship it to every browser and this is what would catch it.
+ */
+check(
+  "and no installed-app client secret by value",
+  !/GOCSPX-/.test(JSON.stringify(registry))
+);
 
 /**
  * A provider whose access rules a router cannot satisfy has to say so before the
@@ -160,6 +169,30 @@ check(
   registry.find((p: any) => p.id === "openai")?.note === null &&
     registry.find((p: any) => p.id === "copilot")?.note === null
 );
+
+// ── the account logins beyond an API key ────────────────────────────────────
+{
+  const gcli = registry.find((p: any) => p.id === "geminicli");
+  check("gemini cli is offered as a login", gcli?.category === "oauth" && gcli?.oauth?.flow === "pkce", `${gcli?.category} ${gcli?.oauth?.flow}`);
+  // Pasting a raw Google access token would work for an hour and then die with
+  // no way to refresh it, so the key field is deliberately not offered.
+  check("and only as a login", JSON.stringify(gcli?.authTypes) === '["oauth"]', JSON.stringify(gcli?.authTypes));
+  check("with the loopback caveat spelled out", /127\.0\.0\.1|localhost/.test(gcli?.note ?? ""), gcli?.note);
+  check("and no model scan it cannot perform", gcli?.canScanModels === false);
+
+  /**
+   * These two are API-key only, and the note is where that is justified: xAI
+   * publishes no client for Grok CLI's sign-in, and Qwen withdrew its device
+   * flow. Without it "why is there no login button" has no answer in the UI.
+   */
+  for (const id of ["xai", "qwen"]) {
+    const entry = registry.find((p: any) => p.id === id);
+    check(`${id} is offered with an api key`, JSON.stringify(entry?.authTypes) === '["apikey"]', JSON.stringify(entry?.authTypes));
+    check(`${id} says where to get one`, /^https:\/\//.test(entry?.apiKeyUrl ?? ""), entry?.apiKeyUrl);
+    check(`${id} explains why there is no login`, /sign-in|retired|does not publish/i.test(entry?.note ?? ""), entry?.note);
+    check(`${id} can scan its own catalogue`, entry?.canScanModels === true);
+  }
+}
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 3. Settings are validated, not written through blind

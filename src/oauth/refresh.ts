@@ -42,7 +42,8 @@ export async function refreshToken(
   tokenUrl: string,
   clientId: string,
   refreshToken: string,
-  proxyConfig: ProxyConfig | null = null
+  proxyConfig: ProxyConfig | null = null,
+  clientSecret?: string
 ): Promise<{
   accessToken: string;
   refreshToken?: string;
@@ -54,6 +55,11 @@ export async function refreshToken(
     grant_type: "refresh_token",
     refresh_token: refreshToken,
   });
+
+  // See ProviderOAuthConfig.clientSecret: the providers that need one on the
+  // exchange need it on every refresh too, and omitting it here turns a working
+  // connection into a permanent invalid_client the first time its token expires.
+  if (clientSecret) params.set("client_secret", clientSecret);
 
   let response: Response;
   try {
@@ -137,7 +143,8 @@ export async function refreshToken(
 export async function refreshConnectionToken(
   connection: Connection,
   tokenUrl: string,
-  clientId: string
+  clientId: string,
+  clientSecret?: string
 ): Promise<ConnectionCredentials> {
   // Check if refresh already in progress
   const existingLock = refreshLocks.get(connection.id);
@@ -161,7 +168,8 @@ export async function refreshConnectionToken(
       tokenUrl,
       clientId,
       oldRefreshToken,
-      resolveProxyConfig(connection)
+      resolveProxyConfig(connection),
+      clientSecret
     );
 
     /**
@@ -230,7 +238,8 @@ export async function ensureFreshConnection(connection: Connection): Promise<Con
     connection,
     oauth.tokenUrl,
     oauth.clientId,
-    oauth.refreshLeadMs
+    oauth.refreshLeadMs,
+    oauth.clientSecret
   );
 }
 
@@ -249,7 +258,8 @@ export async function maybeRefreshConnection(
   connection: Connection,
   tokenUrl: string,
   clientId: string,
-  refreshLeadMs?: number
+  refreshLeadMs?: number,
+  clientSecret?: string
 ): Promise<Connection> {
   const { expiresAt, refreshToken } = connection.credentials;
 
@@ -266,7 +276,12 @@ export async function maybeRefreshConnection(
   // Refresh if expiring soon
   if (expiresAtMs - now < leadTimeMs) {
     try {
-      const newCredentials = await refreshConnectionToken(connection, tokenUrl, clientId);
+      const newCredentials = await refreshConnectionToken(
+        connection,
+        tokenUrl,
+        clientId,
+        clientSecret
+      );
       return {
         ...connection,
         credentials: newCredentials,
