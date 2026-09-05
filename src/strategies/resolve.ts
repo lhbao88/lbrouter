@@ -1,37 +1,71 @@
 import type { Connection, ResolvedTarget } from "../types.js";
-import { getComboByName } from "../store/repos.js";
-import { getRegistryByAlias } from "../providers/index.js";
+import { getComboByName, getAllConnections } from "../store/repos.js";
+import { REGISTRY, resolveProviderKey, PROVIDER_MODELS } from "../providers/index.js";
 import { orderConnections, type BalanceMode } from "./connectionPool.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { getProxyById } from "../store/repos.js";
 
 /**
- * Parse model string: "provider/model" or "combo:name"
+ * A model string the caller got wrong, as distinct from something broken here.
+ *
+ * The gateway's catch-all reports 500 with the thrown message, so every mistyped
+ * model name — and, before the fixes below, every *correctly* typed bare name —
+ * was announced to the client as an internal server error. A 500 also tells an
+ * SDK to retry, which is precisely wrong for a request that can never succeed.
+ */
+export class ModelResolutionError extends Error {
+  readonly status: 400 | 404;
+
+  constructor(message: string, status: 400 | 404 = 400) {
+    super(message);
+    this.name = "ModelResolutionError";
+    this.status = status;
+  }
+}
+
+/**
+ * Parse model string: "provider/model", "@combo", or a bare model id.
  */
 export function parseModelString(modelStr: string): {
-  type: "direct" | "combo";
+  type: "direct" | "combo" | "bare";
   provider?: string;
   model?: string;
   comboName?: string;
 } {
+  const trimmed = modelStr.trim();
+
   // Combo format: "combo:name" or "@name"
-  if (modelStr.startsWith("combo:") || modelStr.startsWith("@")) {
-    const comboName = modelStr.startsWith("@") ? modelStr.slice(1) : modelStr.slice(6);
+  if (trimmed.startsWith("combo:") || trimmed.startsWith("@")) {
+    const comboName = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed.slice(6);
+    if (!comboName) {
+      throw new ModelResolutionError(`Missing combo name in '${modelStr}'`);
+    }
     return { type: "combo", comboName };
+  }
+
+  if (!trimmed) {
+    throw new ModelResolutionError("Model name must not be empty");
   }
 
   // Direct format: "alias/model-id" — the model id itself may contain slashes
   // (e.g. openrouter's "or/meta-llama/llama-3.1-70b-instruct").
-  const slash = modelStr.indexOf("/");
-  if (slash <= 0 || slash === modelStr.length - 1) {
-    throw new Error(`Invalid model format: ${modelStr}. Use "provider/model" or "@combo"`);
+  const slash = trimmed.indexOf("/");
+  if (slash > 0 && slash < trimmed.length - 1) {
+    return {
+      type: "direct",
+      provider: trimmed.slice(0, slash),
+      model: trimmed.slice(slash + 1),
+    };
   }
 
-  return {
-    type: "direct",
-    provider: modelStr.slice(0, slash),
-    model: modelStr.slice(slash + 1),
-  };
+  /**
+   * Anything else is a bare model id such as "gpt-4o".
+   *
+   * This used to throw, and the gateway turned the throw into a 500 — for the
+   * single most likely thing to arrive, since every OpenAI client and SDK ships
+   * with unqualified model names baked in. resolveBare figures out the provider.
+   */
+  return { type: "bare", model: trimmed };
 }
 
 function buildTarget(
@@ -65,15 +99,88 @@ export function resolveDirectAll(
   modelId: string,
   mode: BalanceMode = "weighted"
 ): ResolvedTarget[] {
-  const entry = getRegistryByAlias(providerAlias);
+  /**
+   * Accepts the registry id as well as the alias.
+   *
+   * The aliases are three-letter abbreviations ("oai", "ant", "gem") but the
+   * names users know are "openai" and "anthropic", so "openai/gpt-4o" is what
+   * they type. Matching on alias alone made that throw, which the gateway then
+   * reported as a 500.
+   */
+  const entry = resolveProviderKey(providerAlias);
   if (!entry) {
-    throw new Error(`Unknown provider alias: ${providerAlias}`);
+    throw new ModelResolutionError(
+      `Unknown provider '${providerAlias}'. Known providers: ${REGISTRY.map((e) => e.id).join(", ")}.`,
+      404
+    );
   }
 
   const ordered = orderConnections(entry.id, mode);
   return selectByModel(ordered, modelId).map((conn) =>
     buildTarget(entry.id, modelId, conn)
   );
+}
+
+/**
+ * Resolve a bare model id — "gpt-4o", with no provider prefix.
+ *
+ * A combo of that name wins: it is something the user created here on purpose.
+ * Otherwise every provider that can serve the id contributes its connections, so
+ * a model available through two accounts falls back across both without the
+ * caller having to know either exists.
+ */
+function resolveBare(modelId: string): {
+  type: "direct" | "combo";
+  targets: ResolvedTarget[];
+  comboName?: string;
+  judgeTarget?: ResolvedTarget;
+} {
+  const combo = getComboByName(modelId);
+  if (combo) {
+    const { targets, judgeTarget } = resolveCombo(modelId);
+    return { type: "combo", targets, comboName: modelId, judgeTarget };
+  }
+
+  const providerIds = providersServing(modelId);
+  if (providerIds.length === 0) {
+    throw new ModelResolutionError(
+      `Unknown model '${modelId}'. No connection or combo provides it — ` +
+        `qualify it as 'provider/${modelId}' if the provider is configured, or add a connection first.`,
+      404
+    );
+  }
+
+  const targets: ResolvedTarget[] = [];
+  for (const providerId of providerIds) {
+    targets.push(...resolveDirectAll(providerId, modelId));
+  }
+  return { type: "direct", targets };
+}
+
+/**
+ * Which configured providers can serve this exact model id.
+ *
+ * A connection's own catalogue is authoritative — it was scanned from the live
+ * endpoint. The registry catalogue is consulted only for providers whose
+ * connections have never been scanned, which is the normal state right after
+ * someone pastes an API key.
+ */
+function providersServing(modelId: string): string[] {
+  const scanned = new Set<string>();
+  const unscanned = new Set<string>();
+
+  for (const conn of getAllConnections()) {
+    if (!conn.enabled) continue;
+    if (conn.models.some((m) => m.id === modelId)) scanned.add(conn.provider);
+    else if (conn.models.length === 0) unscanned.add(conn.provider);
+  }
+
+  if (scanned.size > 0) return [...scanned];
+
+  return [...unscanned].filter((providerId) => {
+    const entry = REGISTRY.find((e) => e.id === providerId);
+    return entry ? (PROVIDER_MODELS[entry.alias] || []).some((m) => m.id === modelId) : false;
+  });
 }
 
 /**
@@ -126,7 +233,7 @@ export function resolveCombo(comboName: string): {
 } {
   const combo = getComboByName(comboName);
   if (!combo) {
-    throw new Error(`Combo not found: ${comboName}`);
+    throw new ModelResolutionError(`Combo not found: ${comboName}`, 404);
   }
 
   const targets: ResolvedTarget[] = [];
@@ -139,19 +246,25 @@ export function resolveCombo(comboName: string): {
       console.warn(`[resolveCombo] Invalid model format in combo: ${modelStr}`);
       return;
     }
-    if (parsed.type !== "direct") {
+    if (parsed.type === "combo") {
       console.warn(`[resolveCombo] Nested combos are not supported: ${modelStr}`);
       return;
     }
 
     let entryTargets: ResolvedTarget[];
     try {
+      /**
+       * A member may be a bare id, since that is what the model picker offers
+       * for a self-hosted endpoint whose catalogue was typed by hand.
+       */
+      const all =
+        parsed.type === "bare"
+          ? resolveBare(parsed.model!).targets
+          : resolveDirectAll(parsed.provider!, parsed.model!);
+
       // Fusion sends one request per member, so each member must appear exactly
       // once; the other strategies benefit from having every key as a fallback.
-      entryTargets =
-        combo.strategy === "fusion"
-          ? resolveDirectAll(parsed.provider!, parsed.model!).slice(0, 1)
-          : resolveDirectAll(parsed.provider!, parsed.model!);
+      entryTargets = combo.strategy === "fusion" ? all.slice(0, 1) : all;
     } catch (error: any) {
       console.warn(`[resolveCombo] ${error.message}`);
       return;
@@ -172,7 +285,9 @@ export function resolveCombo(comboName: string): {
   if (combo.strategy === "fusion" && combo.judgeModel) {
     try {
       const parsed = parseModelString(combo.judgeModel);
-      if (parsed.type === "direct") {
+      if (parsed.type === "bare") {
+        judgeTarget = resolveBare(parsed.model!).targets[0];
+      } else if (parsed.type === "direct") {
         judgeTarget = resolveDirect(parsed.provider!, parsed.model!) ?? undefined;
       }
     } catch (error: any) {
@@ -193,6 +308,10 @@ export function resolveTargets(modelStr: string): {
   judgeTarget?: ResolvedTarget;
 } {
   const parsed = parseModelString(modelStr);
+
+  if (parsed.type === "bare") {
+    return resolveBare(parsed.model!);
+  }
 
   if (parsed.type === "direct") {
     return {

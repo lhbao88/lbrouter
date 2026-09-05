@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName } from "../store/repos.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
-import { resolveTargets } from "../strategies/resolve.js";
+import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
 import type { ApiKey } from "../types.js";
 
 type Vars = { Variables: { apiKey: ApiKey } };
@@ -77,7 +77,25 @@ v1.post("/chat/completions", async (c) => {
       );
     }
 
-    const resolved = resolveTargets(modelStr);
+    /**
+     * A model name the caller got wrong is a 4xx, not a 5xx.
+     *
+     * Every resolution failure used to reach the catch-all below and come back as
+     * "Internal server error" — which also tells an SDK to retry a request that
+     * can never succeed.
+     */
+    let resolved;
+    try {
+      resolved = resolveTargets(modelStr);
+    } catch (error: any) {
+      if (error instanceof ModelResolutionError) {
+        return c.json(
+          { error: { message: error.message, type: "invalid_request_error", param: "model" } },
+          error.status
+        );
+      }
+      throw error;
+    }
 
     if (resolved.targets.length === 0) {
       return c.json(
@@ -222,8 +240,10 @@ function passthrough(response: Response): Response {
 }
 
 // GET /v1/models — every routable model id, so clients can populate a picker
-v1.get("/models", (c) => {
-  const models: Array<{ id: string; object: string; created: number; owned_by: string }> = [];
+type ModelEntry = { id: string; object: string; created: number; owned_by: string };
+
+function listModels(): ModelEntry[] {
+  const models: ModelEntry[] = [];
   const seen = new Set<string>();
   const created = Math.floor(Date.now() / 1000);
 
@@ -250,7 +270,46 @@ v1.get("/models", (c) => {
     add(`@${combo.name}`, `brouter:${combo.strategy}`);
   }
 
-  return c.json({ object: "list", data: models });
+  return models;
+}
+
+v1.get("/models", (c) => c.json({ object: "list", data: listModels() }));
+
+/**
+ * GET /v1/models/:id — part of the OpenAI surface, and some clients probe it
+ * before every request to decide whether a model is available.
+ *
+ * The `{.+}` pattern is required: model ids contain slashes ("oai/gpt-4o", and
+ * openrouter's are deeper still), which a plain :id param would truncate.
+ */
+v1.get("/models/:id{.+}", (c) => {
+  const id = decodeURIComponent(c.req.param("id"));
+  const found = listModels().find((m) => m.id === id);
+  if (found) return c.json(found);
+
+  /**
+   * Not in the catalogue is not the same as not routable: a bare id or a
+   * registry-id prefix resolves fine even though the listing publishes the
+   * canonical alias form. Ask the resolver rather than guessing.
+   */
+  try {
+    const resolved = resolveTargets(id);
+    if (resolved.targets.length > 0) {
+      return c.json({
+        id,
+        object: "model",
+        created: Math.floor(Date.now() / 1000),
+        owned_by: resolved.type === "combo" ? "brouter" : resolved.targets[0].provider,
+      });
+    }
+  } catch {
+    // Falls through to the 404 below — that is the answer either way.
+  }
+
+  return c.json(
+    { error: { message: `Model '${id}' not found`, type: "invalid_request_error", param: "model" } },
+    404
+  );
 });
 
 export default v1;

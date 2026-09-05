@@ -201,7 +201,118 @@ const noKey = await app.request("/v1/chat/completions", {
 check("a missing API key is a 401", noKey.status === 401, `status ${noKey.status}`);
 
 // ────────────────────────────────────────────────────────────────────────────────
-// 5. OAuth redirect URI
+// 5. Model name resolution
+// ────────────────────────────────────────────────────────────────────────────────
+// Every case below used to reach the catch-all and come back as HTTP 500 — which
+// also tells an SDK to retry a request that can never succeed. Two of them are
+// not even mistakes: a bare "gpt-4o" is what every OpenAI client sends by
+// default, and "openai/..." is the provider name users know (the alias is "oai").
+
+const { ModelResolutionError } = await import("../src/strategies/resolve.js");
+
+async function chat(model: string): Promise<Response> {
+  return app.request("/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+  });
+}
+
+const bare = await chat("gw-chat");
+const bareBody = await bare.clone().json().catch(() => null);
+check(
+  "a bare model id routes to the provider that serves it",
+  bare.status === 200 && bareBody?.choices?.[0]?.message?.content === "GATEWAY",
+  `status ${bare.status}`
+);
+
+let aliasThrew = false;
+try {
+  resolveDirectAll("openai", "gpt-4o");
+} catch {
+  aliasThrew = true;
+}
+check("a registry id works where the alias is expected", !aliasThrew);
+
+const unknownProvider = await chat("notaprovider/some-model");
+check("an unknown provider is a 404, not a 500", unknownProvider.status === 404, `status ${unknownProvider.status}`);
+
+const unknownModel = await chat("no-such-model-anywhere");
+check("an unknown bare model is a 404, not a 500", unknownModel.status === 404, `status ${unknownModel.status}`);
+const unknownBody = await unknownModel.clone().json().catch(() => null);
+check(
+  "the 404 says how to qualify the name",
+  String(unknownBody?.error?.message).includes("provider/"),
+  String(unknownBody?.error?.message).slice(0, 80)
+);
+
+const emptyModel = await chat("   ");
+check("a blank model name is a 400", emptyModel.status === 400, `status ${emptyModel.status}`);
+
+const emptyCombo = await chat("@");
+check("a bare @ is a 400", emptyCombo.status === 400, `status ${emptyCombo.status}`);
+
+check(
+  "resolution failures are typed, not generic Errors",
+  (() => {
+    try {
+      resolveDirectAll("notaprovider", "m");
+      return false;
+    } catch (e) {
+      return e instanceof ModelResolutionError && (e as any).status === 404;
+    }
+  })()
+);
+
+// A combo is addressable without the @ sigil too, and wins over a provider model
+// of the same name because the user created it here deliberately.
+repos.createCombo({
+  name: "gw-bare-combo", strategy: "fallback", models: ["custom/gw-chat"],
+  judgeModel: null, stickyLimit: 1, tuning: null, weights: null, description: null,
+});
+const comboBare = await chat("gw-bare-combo");
+const comboBody = await comboBare.clone().json().catch(() => null);
+check(
+  "a combo resolves without the @ sigil",
+  comboBare.status === 200 && comboBody?.choices?.[0]?.message?.content === "GATEWAY",
+  `status ${comboBare.status}`
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 6. GET /v1/models and /v1/models/:id
+// ────────────────────────────────────────────────────────────────────────────────
+
+const listRes = await app.request("/v1/models", {
+  headers: { authorization: `Bearer ${apiKey}` },
+});
+const listBody = await listRes.json();
+check("the model list includes a qualified connection model", listBody.data.some((m: any) => m.id === "custom/gw-chat"));
+check("the model list includes combos", listBody.data.some((m: any) => m.id === "@gw-bare-combo"));
+
+// Model ids contain slashes; a plain :id param truncates at the first one.
+const retrieve = await app.request("/v1/models/custom/gw-chat", {
+  headers: { authorization: `Bearer ${apiKey}` },
+});
+const retrieveBody = await retrieve.clone().json().catch(() => null);
+check(
+  "a slashed model id can be retrieved",
+  retrieve.status === 200 && retrieveBody?.id === "custom/gw-chat",
+  `status ${retrieve.status} ${JSON.stringify(retrieveBody).slice(0, 60)}`
+);
+
+// Routable but not in the published catalogue, which lists the alias form only.
+const retrieveBare = await app.request("/v1/models/gw-chat", {
+  headers: { authorization: `Bearer ${apiKey}` },
+});
+check("a routable bare id is retrievable", retrieveBare.status === 200, `status ${retrieveBare.status}`);
+
+const retrieveMissing = await app.request("/v1/models/definitely-not-a-model", {
+  headers: { authorization: `Bearer ${apiKey}` },
+});
+check("an unknown model retrieve is a 404", retrieveMissing.status === 404, `status ${retrieveMissing.status}`);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 7. OAuth redirect URI
 // ────────────────────────────────────────────────────────────────────────────────
 // A wildcard bind address must not end up in a URL handed to a browser.
 
@@ -237,6 +348,7 @@ check(
 repos.deleteConnection(conn.id);
 repos.deleteConnection(other.id);
 repos.deleteConnection(unscanned.id);
+repos.deleteCombo("gw-bare-combo");
 repos.deleteApiKey(keyRow.id);
 
 console.log("");
