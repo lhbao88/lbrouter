@@ -759,6 +759,21 @@ export function clearUsageLogs(): number {
   return db.prepare("DELETE FROM usage").run().changes;
 }
 
+/**
+ * Drop usage rows older than `days`.
+ *
+ * The table is append-only on every request and had no expiry at all, so the
+ * database grew without bound and the only remedy was a manual "delete
+ * everything". A retention window keeps the recent history that the dashboard
+ * actually charts.
+ */
+export function pruneUsageLogs(days: number): number {
+  if (!Number.isFinite(days) || days <= 0) return 0;
+  const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  const db = getDb();
+  return db.prepare("DELETE FROM usage WHERE ts < ?").run(cutoff).changes;
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // Settings
 // ────────────────────────────────────────────────────────────────────────────────

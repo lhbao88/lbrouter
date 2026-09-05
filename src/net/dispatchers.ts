@@ -8,8 +8,14 @@ const dispatchers = new Map<string, ProxyAgent>();
  * Get or create cached ProxyAgent for proxy URL
  */
 export async function getDispatcher(proxyUrl: string): Promise<ProxyAgent> {
-  if (dispatchers.has(proxyUrl)) {
-    return dispatchers.get(proxyUrl)!;
+  const cached = dispatchers.get(proxyUrl);
+  if (cached) {
+    // Re-insert to move it to the back. Map iterates in insertion order, so
+    // without this the eviction below drops the *oldest inserted* agent — which
+    // can be the busiest proxy in the pool, while idle ones survive.
+    dispatchers.delete(proxyUrl);
+    dispatchers.set(proxyUrl, cached);
+    return cached;
   }
 
   // Evict oldest entry if max size reached
@@ -26,6 +32,22 @@ export async function getDispatcher(proxyUrl: string): Promise<ProxyAgent> {
   dispatchers.set(proxyUrl, agent);
 
   return agent;
+}
+
+/**
+ * Release the agent for one proxy URL.
+ *
+ * Called when a proxy is edited or deleted: the cache is keyed by URL, so a
+ * changed URL simply builds a second agent and the old one would sit on its open
+ * sockets until it happened to be evicted.
+ */
+export function closeDispatcher(proxyUrl: string): void {
+  const agent = dispatchers.get(proxyUrl);
+  if (!agent) return;
+  dispatchers.delete(proxyUrl);
+  agent.close().catch(() => {
+    /* already closing, or no connections to drain */
+  });
 }
 
 /**

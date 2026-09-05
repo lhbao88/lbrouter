@@ -3,8 +3,10 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { cors } from "hono/cors";
 import { pathToFileURL } from "node:url";
-import { config } from "./config.js";
+import { config, publicBaseUrl } from "./config.js";
 import { getDb, closeDb } from "./store/db.js";
+import { pruneUsageLogs } from "./store/repos.js";
+import { getSettings } from "./settings.js";
 import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
 
@@ -53,12 +55,39 @@ function shutdown(signal: string) {
   } catch {
     // Already closed — nothing to do.
   }
+  if (pruneTimer) clearInterval(pruneTimer);
   closeDb();
   process.exit(0);
 }
 
 let server: ReturnType<typeof serve> | null = null;
 let server6: ReturnType<typeof serve> | null = null;
+let pruneTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * Trim the usage log to the configured retention window.
+ *
+ * Runs at startup and daily thereafter. The timer is unref'd so it never keeps
+ * the process alive on its own — a pending 24-hour handle would otherwise delay
+ * shutdown and hold every test runner open.
+ */
+function startUsagePruning(): void {
+  const prune = () => {
+    try {
+      const days = getSettings().usageRetentionDays;
+      const removed = pruneUsageLogs(days);
+      if (removed > 0) {
+        console.log(`[usage] Pruned ${removed} log rows older than ${days} days`);
+      }
+    } catch (error: any) {
+      console.warn(`[usage] Prune failed: ${error.message}`);
+    }
+  };
+
+  prune();
+  pruneTimer = setInterval(prune, 24 * 60 * 60 * 1000);
+  pruneTimer.unref?.();
+}
 
 /**
  * Bind the sockets and install process-level handlers.
@@ -84,6 +113,7 @@ export function start(): void {
 
   // Initialize database (runs migrations)
   getDb();
+  startUsagePruning();
 
   server = serve(
     {
@@ -92,10 +122,12 @@ export function start(): void {
       port: config.PORT,
     },
     (info) => {
-      const shown = info.address === "0.0.0.0" || info.address === "::" ? "localhost" : info.address;
-      console.log(`\n✓ brouter running on http://${shown}:${info.port}`);
-      console.log(`  Dashboard:      http://${shown}:${info.port}/`);
-      console.log(`  OpenAI base:    http://${shown}:${info.port}/v1`);
+      // The reachable origin, not the bind address: with HOST=0.0.0.0 the latter
+      // prints a URL nothing can open, and PUBLIC_URL would be ignored entirely.
+      const base = publicBaseUrl();
+      console.log(`\n✓ brouter listening on ${info.address}:${info.port}`);
+      console.log(`  Dashboard:      ${base}/`);
+      console.log(`  OpenAI base:    ${base}/v1`);
       console.log(`  Data directory: ${config.DATA_DIR}`);
       console.log(`  Log level:      ${config.LOG_LEVEL}\n`);
     }

@@ -1,6 +1,7 @@
 import type { Connection } from "../types.js";
 import { getConnectionsByProvider } from "../store/repos.js";
 import { isInCooldown } from "./errors.js";
+import { getSettings } from "../settings.js";
 
 export type BalanceMode = "round-robin" | "weighted" | "least-latency" | "priority";
 
@@ -47,9 +48,20 @@ export function orderConnections(
       break;
 
     case "least-latency":
+      /**
+       * Unmeasured connections go first, not last.
+       *
+       * `avgLatencyMs` is 0 until a request completes, and sorting that as
+       * "unknown = worst" means a newly added connection is permanently last in
+       * a least-latency pool: it is never picked, so it never earns a
+       * measurement, so it is never picked. One probe fixes it for good.
+       */
       ordered = [...primary].sort((a, b) => {
-        const aLatency = a.stats.avgLatencyMs || Number.MAX_SAFE_INTEGER;
-        const bLatency = b.stats.avgLatencyMs || Number.MAX_SAFE_INTEGER;
+        const aLatency = a.stats.avgLatencyMs || 0;
+        const bLatency = b.stats.avgLatencyMs || 0;
+        if (aLatency === 0 && bLatency === 0) return 0;
+        if (aLatency === 0) return -1;
+        if (bLatency === 0) return 1;
         return aLatency - bLatency;
       });
       break;
@@ -78,9 +90,11 @@ export function orderConnections(
  * before its cooldown even triggers.
  */
 function weightedShuffle(connections: Connection[]): Connection[] {
+  // Read once, not once per candidate: the value is identical for the whole shuffle.
+  const maxPenalty = getSettings().maxFailurePenalty;
   const pool = connections.map((conn) => ({
     conn,
-    weight: Math.max(0.01, effectiveWeight(conn)),
+    weight: Math.max(0.01, effectiveWeight(conn, maxPenalty)),
   }));
   const result: Connection[] = [];
 
@@ -104,10 +118,11 @@ function weightedShuffle(connections: Connection[]): Connection[] {
   return result;
 }
 
-function effectiveWeight(conn: Connection): number {
+function effectiveWeight(conn: Connection, maxPenalty: number): number {
   const base = conn.weight > 0 ? conn.weight : 1;
-  // Halve the weight per consecutive failure, floored at 1/8 of the original.
-  const penalty = Math.min(3, conn.stats.consecutiveFailures);
+  // Halve the weight once per consecutive failure, up to `maxFailurePenalty`
+  // halvings (default 3 → a floor of 1/8 of the original).
+  const penalty = Math.min(maxPenalty, conn.stats.consecutiveFailures);
   return base / Math.pow(2, penalty);
 }
 

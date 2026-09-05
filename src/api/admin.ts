@@ -1,5 +1,7 @@
 import { Hono } from "hono";
-import { config } from "../config.js";
+import type { Context } from "hono";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { config, publicBaseUrl } from "../config.js";
 import {
   createConnection,
   getAllConnections,
@@ -22,16 +24,61 @@ import {
   getUsageLogs,
   getUsageSummary,
   clearUsageLogs,
-  getAllSettings,
-  setSetting,
 } from "../store/repos.js";
+import {
+  describeSettings,
+  getEffectiveSettings,
+  updateSetting,
+  validateSetting,
+} from "../settings.js";
 import { REGISTRY, getRegistryEntry, resolveProviderKey } from "../providers/index.js";
 import { resetRotation } from "../net/resolveProxy.js";
+import { closeDispatcher } from "../net/dispatchers.js";
 import type { Connection, ComboStrategy, ModelInfo, Proxy } from "../types.js";
 
 const admin = new Hono();
 
 const STRATEGIES: ComboStrategy[] = ["fallback", "round-robin", "fusion", "weighted"];
+
+/**
+ * Compare two secrets without leaking their contents through timing.
+ *
+ * `a !== b` returns as soon as it finds a differing byte, so how long the answer
+ * takes reveals how much of a guessed prefix was right — enough to walk a token
+ * out one character at a time. Digesting first also sidesteps timingSafeEqual's
+ * requirement that both buffers be the same length (comparing raw values would
+ * throw, or leak the length).
+ */
+function secretsMatch(a: string, b: string): boolean {
+  const digestA = createHash("sha256").update(a).digest();
+  const digestB = createHash("sha256").update(b).digest();
+  return timingSafeEqual(digestA, digestB);
+}
+
+/**
+ * Read a JSON body, or explain what was wrong with it.
+ *
+ * Every handler needs this: an unguarded `await c.req.json()` throws on a
+ * malformed or absent body, which Hono surfaces as a bare 500 — telling the
+ * caller the server is broken when in fact their request was.
+ */
+async function readJson(c: Context): Promise<Record<string, any> | { __error: string }> {
+  let parsed: unknown;
+  try {
+    parsed = await c.req.json();
+  } catch {
+    return { __error: "Request body must be valid JSON" };
+  }
+  // Arrays and primitives parse fine but break every `data.field` read below.
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { __error: "Request body must be a JSON object" };
+  }
+  return parsed as Record<string, any>;
+}
+
+function isBodyError(v: any): v is { __error: string } {
+  return typeof v?.__error === "string";
+}
 
 // Auth: Bearer <ADMIN_PASSWORD>
 admin.use("*", async (c, next) => {
@@ -44,7 +91,7 @@ admin.use("*", async (c, next) => {
   const authHeader = c.req.header("Authorization");
   const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : null;
 
-  if (!token || token !== config.ADMIN_PASSWORD) {
+  if (!token || !secretsMatch(token, config.ADMIN_PASSWORD)) {
     return c.json({ error: "Unauthorized" }, 401);
   }
 
@@ -116,20 +163,35 @@ admin.get("/registry", (c) => {
 });
 
 admin.get("/meta", (c) => {
-  const base = `http://${config.HOST}:${config.PORT}`;
+  // publicBaseUrl, not HOST: these are pasted into client configs, and HOST is a
+  // bind address that is frequently a wildcard.
+  const base = publicBaseUrl();
   return c.json({
     baseUrl: `${base}/v1`,
     chatCompletionsUrl: `${base}/v1/chat/completions`,
     modelsUrl: `${base}/v1/models`,
     strategies: STRATEGIES,
-    settings: getAllSettings(),
+    settings: getEffectiveSettings(),
+    settingsSchema: describeSettings(),
   });
 });
 
 admin.patch("/settings", async (c) => {
-  const data = await c.req.json();
-  for (const [key, value] of Object.entries(data)) setSetting(key, value);
-  return c.json(getAllSettings());
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  // Validated against a declared schema rather than written through blind. An
+  // unchecked store silently accepts a typo'd key, and the setting the user
+  // thought they changed goes on not existing with no sign anything went wrong.
+  const applied: Record<string, number | boolean> = {};
+  for (const [key, value] of Object.entries(data)) {
+    const result = validateSetting(key, value);
+    if ("error" in result) return c.json({ error: result.error }, 400);
+    applied[key] = result.value;
+  }
+
+  for (const [key, value] of Object.entries(applied)) updateSetting(key, value);
+  return c.json(getEffectiveSettings());
 });
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -148,7 +210,8 @@ admin.get("/connections/:id", (c) => {
 
 admin.post("/connections", async (c) => {
   try {
-    const data = await c.req.json();
+    const data = await readJson(c);
+    if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
     const entry = resolveProviderKey(data.provider);
     if (!entry) return c.json({ error: `Unknown provider: ${data.provider}` }, 400);
@@ -225,7 +288,8 @@ admin.patch("/connections/:id", async (c) => {
     const existing = getConnectionById(id);
     if (!existing) return c.json({ error: "Connection not found" }, 404);
 
-    const data = await c.req.json();
+    const data = await readJson(c);
+    if (isBodyError(data)) return c.json({ error: data.__error }, 400);
     const patch: Partial<Connection> = {};
 
     if (typeof data.label === "string") patch.label = data.label.trim();
@@ -314,7 +378,9 @@ admin.put("/connections/:id/models", async (c) => {
   const connection = getConnectionById(c.req.param("id"));
   if (!connection) return c.json({ error: "Connection not found" }, 404);
 
-  const data = await c.req.json();
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
   const models = sanitiseModels(data.models);
   if (!models) return c.json({ error: "'models' must be an array" }, 400);
 
@@ -328,7 +394,9 @@ admin.put("/connections/:id/models", async (c) => {
 
 admin.post("/oauth/start", async (c) => {
   try {
-    const data = await c.req.json();
+    const data = await readJson(c);
+    if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
     const svc = await import("../services/oauthService.js");
     const session = data.connectionId
       ? await svc.startReauth(data.connectionId)
@@ -400,7 +468,8 @@ const PROXY_TYPES = ["http", "https", "socks5"] as const;
 
 admin.post("/proxies", async (c) => {
   try {
-    const data = await c.req.json();
+    const data = await readJson(c);
+    if (isBodyError(data)) return c.json({ error: data.__error }, 400);
     if (!data.url) return c.json({ error: "Proxy URL is required" }, 400);
 
     const url = String(data.url).trim();
@@ -493,7 +562,63 @@ function validateProxyUrl(url: string): string | null {
 
 admin.patch("/proxies/:id", async (c) => {
   try {
-    const proxy = updateProxy(c.req.param("id"), await c.req.json());
+    const id = c.req.param("id");
+    const { getProxyById } = await import("../store/repos.js");
+    const existing = getProxyById(id);
+    if (!existing) return c.json({ error: "Proxy not found" }, 404);
+
+    const data = await readJson(c);
+    if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+    /**
+     * Built field by field rather than forwarded whole. Passing the raw body to
+     * updateProxy skipped every check POST applies, so an unreachable URL or a
+     * type the CHECK constraint rejects could only be introduced by editing —
+     * the first surfacing much later as an unrelated upstream failure, the
+     * second as a raw SQLite error.
+     */
+    const patch: Partial<Proxy> = {};
+
+    if (typeof data.name === "string") patch.name = data.name.trim() || existing.name;
+
+    if (data.url !== undefined) {
+      const url = String(data.url).trim();
+      const urlError = validateProxyUrl(url);
+      if (urlError) return c.json({ error: urlError }, 400);
+      patch.url = url;
+    }
+
+    if (data.type !== undefined) {
+      const type = String(data.type).trim().toLowerCase();
+      if (!PROXY_TYPES.includes(type as any)) {
+        return c.json(
+          { error: `Unsupported proxy type "${type}". Use one of: ${PROXY_TYPES.join(", ")}.` },
+          400
+        );
+      }
+      patch.type = type as Proxy["type"];
+    } else if (patch.url) {
+      // A new URL with no explicit type: infer it, or a socks5 URL keeps sending
+      // traffic through an HTTP agent.
+      patch.type = inferProxyType(patch.url);
+    }
+
+    if (typeof data.noProxy === "string") patch.noProxy = data.noProxy;
+    if (typeof data.isActive === "boolean") patch.isActive = data.isActive;
+    if (typeof data.strictProxy === "boolean") patch.strictProxy = data.strictProxy;
+
+    // A different endpoint means the recorded egress IP and test verdict describe
+    // something else entirely; keeping them would show a green tick for a proxy
+    // that has never been reached.
+    if (patch.url && patch.url !== existing.url) {
+      patch.testStatus = "unknown";
+      patch.lastTestedAt = null;
+      patch.lastEgressIp = null;
+      patch.lastError = null;
+      closeDispatcher(existing.url);
+    }
+
+    const proxy = updateProxy(id, patch);
     if (!proxy) return c.json({ error: "Proxy not found" }, 404);
     return c.json(proxy);
   } catch (error: any) {
@@ -501,11 +626,17 @@ admin.patch("/proxies/:id", async (c) => {
   }
 });
 
-admin.delete("/proxies/:id", (c) => {
+admin.delete("/proxies/:id", async (c) => {
   try {
-    if (!deleteProxy(c.req.param("id"))) {
+    const id = c.req.param("id");
+    const { getProxyById } = await import("../store/repos.js");
+    const existing = getProxyById(id);
+
+    if (!deleteProxy(id)) {
       return c.json({ error: "Proxy not found" }, 404);
     }
+    // Release its sockets now rather than leaving the agent cached until eviction.
+    if (existing) closeDispatcher(existing.url);
     return c.json({ success: true });
   } catch (error: any) {
     if (error.message.includes("used by")) return c.json({ error: error.message }, 409);
@@ -627,7 +758,8 @@ function validateCombo(data: any, existing?: any): string | null {
 
 admin.post("/combos", async (c) => {
   try {
-    const data = await c.req.json();
+    const data = await readJson(c);
+    if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
     const name = String(data.name ?? "").trim();
     if (!/^[a-zA-Z0-9._-]{1,48}$/.test(name)) {
@@ -666,7 +798,9 @@ admin.patch("/combos/:name", async (c) => {
     const existing = getComboByName(name);
     if (!existing) return c.json({ error: "Combo not found" }, 404);
 
-    const data = await c.req.json();
+    const data = await readJson(c);
+    if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
     const invalid = validateCombo(data, existing);
     if (invalid) return c.json({ error: invalid }, 400);
 
@@ -704,8 +838,10 @@ admin.get("/keys", (c) => {
 
 admin.post("/keys", async (c) => {
   try {
-    const data = await c.req.json().catch(() => ({}));
-    const { key, apiKey } = createApiKey(data.label?.trim() || "Default key");
+    // A key can be created with no body at all, so a parse failure just means
+    // "use the default label" rather than an error.
+    const data = await c.req.json().catch(() => ({}) as Record<string, any>);
+    const { key, apiKey } = createApiKey(data?.label?.trim() || "Default key");
     const { keyHash, ...safe } = apiKey;
     // `key` is returned exactly once — it is only stored hashed.
     return c.json({ key, apiKey: safe }, 201);
@@ -715,7 +851,9 @@ admin.post("/keys", async (c) => {
 });
 
 admin.patch("/keys/:id", async (c) => {
-  const data = await c.req.json();
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
   const updated = updateApiKey(c.req.param("id"), {
     ...(typeof data.label === "string" ? { label: data.label.trim() } : {}),
     ...(typeof data.enabled === "boolean" ? { enabled: data.enabled } : {}),
@@ -736,14 +874,25 @@ admin.delete("/keys/:id", (c) => {
 // Usage
 // ────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Read a positive integer query parameter.
+ *
+ * A negative LIMIT means *unlimited* in SQLite, so `?limit=-1` on an endpoint
+ * that clamps only the upper bound dumps the entire log in one response. Both
+ * ends have to be clamped.
+ */
+function positiveQuery(raw: string | undefined, fallback: number, max: number): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 1) return fallback;
+  return Math.min(max, Math.floor(num));
+}
+
 admin.get("/usage", (c) => {
-  const limit = Math.min(1000, Number(c.req.query("limit")) || 100);
-  return c.json(getUsageLogs(limit));
+  return c.json(getUsageLogs(positiveQuery(c.req.query("limit"), 100, 1000)));
 });
 
 admin.get("/usage/summary", (c) => {
-  const hours = Math.min(24 * 90, Number(c.req.query("hours")) || 24 * 7);
-  return c.json(getUsageSummary(hours));
+  return c.json(getUsageSummary(positiveQuery(c.req.query("hours"), 24 * 7, 24 * 90)));
 });
 
 admin.delete("/usage", (c) => c.json({ deleted: clearUsageLogs() }));

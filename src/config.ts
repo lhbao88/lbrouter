@@ -115,3 +115,24 @@ if (!/^[0-9a-f]{64}$/i.test(config.ENCRYPTION_KEY)) {
   console.error("FATAL: ENCRYPTION_KEY must be 64-char hex string (32 bytes)");
   process.exit(1);
 }
+
+/**
+ * The origin a browser or an API client can actually reach this server on.
+ *
+ * HOST is a *bind* address and is routinely a wildcard, so it cannot be pasted
+ * into a URL: "http://0.0.0.0:20180/v1" is not an endpoint anyone can call, and
+ * "http://[::]:20180" even less so. PUBLIC_URL wins when set, which is also what
+ * makes this correct behind a reverse proxy on a different origin.
+ */
+export function publicBaseUrl(): string {
+  const explicit = config.PUBLIC_URL.trim().replace(/\/+$/, "");
+  if (explicit) return explicit;
+
+  const host =
+    config.HOST === "0.0.0.0" || config.HOST === "::" || config.HOST === ""
+      ? "127.0.0.1"
+      : config.HOST;
+  // A bare IPv6 literal needs brackets inside a URL.
+  const hostPart = host.includes(":") ? `[${host}]` : host;
+  return `http://${hostPart}:${config.PORT}`;
+}

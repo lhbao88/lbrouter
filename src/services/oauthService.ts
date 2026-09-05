@@ -4,7 +4,7 @@ import { getRegistryEntry } from "../providers/index.js";
 import { generatePKCE, buildAuthUrl, exchangeCode } from "../oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../oauth/deviceCode.js";
 import { createConnection, getConnectionById, updateConnection } from "../store/repos.js";
-import { config } from "../config.js";
+import { publicBaseUrl } from "../config.js";
 
 /** In-flight logins. Deliberately in memory: they expire in minutes. */
 const sessions = new Map<string, OAuthSession>();
@@ -23,20 +23,9 @@ export function getSession(id: string): OAuthSession | null {
 }
 
 export function redirectUriFor(): string {
-  // HOST is a *bind* address and may be a wildcard. "http://0.0.0.0:20180/…" is
-  // not something a browser can open or a provider will accept as a registered
-  // redirect, so fall back to loopback for the URL we hand out. PUBLIC_URL covers
-  // the reverse-proxy case, where the browser reaches us on another origin.
-  const base = config.PUBLIC_URL.trim().replace(/\/+$/, "");
-  if (base) return `${base}/api/oauth/callback`;
-
-  const host =
-    config.HOST === "0.0.0.0" || config.HOST === "::" || config.HOST === ""
-      ? "127.0.0.1"
-      : config.HOST;
-  // A bare IPv6 literal needs brackets inside a URL.
-  const hostPart = host.includes(":") ? `[${host}]` : host;
-  return `http://${hostPart}:${config.PORT}/api/oauth/callback`;
+  // A provider will only accept a redirect the browser can actually open, which
+  // is why this is the public origin and not the bind address. See publicBaseUrl.
+  return `${publicBaseUrl()}/api/oauth/callback`;
 }
 
 /**

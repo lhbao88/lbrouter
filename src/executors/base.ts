@@ -2,6 +2,7 @@ import type { ConnectionCredentials, ProviderFormat, ProxyConfig } from "../type
 import { PROVIDERS } from "../providers/index.js";
 import type { ResolvedTransport } from "../providers/schema.js";
 import { proxyFetch } from "../net/proxyFetch.js";
+import { getSettings } from "../settings.js";
 
 export class BaseExecutor {
   protected provider: string;
@@ -128,6 +129,7 @@ export class BaseExecutor {
     const url = this.buildUrl(model, stream, baseUrlOverride);
     const headers = this.buildHeaders(credentials, stream);
     const transformedBody = this.transformRequest(model, body, stream, credentials);
+    const { requestTimeoutMs, streamTimeoutMs } = getSettings();
 
     return await proxyFetch(
       url,
@@ -137,7 +139,7 @@ export class BaseExecutor {
         body: JSON.stringify(transformedBody),
         // Without a ceiling a hung upstream holds the client socket forever.
         // Streaming replies only need the first byte inside this window.
-        signal: AbortSignal.timeout(stream ? 120_000 : 300_000),
+        signal: AbortSignal.timeout(stream ? streamTimeoutMs : requestTimeoutMs),
       },
       proxyConfig
     );
