@@ -1133,6 +1133,77 @@ async function showEndpointInfo() {
   );
 }
 
+// ── Settings ───────────────────────────────────────────────────────────────
+
+/**
+ * Built from the schema `/meta` publishes rather than a hand-written form, so a
+ * setting added on the server shows up here with its label, help text and range
+ * without a second edit in this file.
+ */
+async function showSettings() {
+  const schema = state.meta?.settingsSchema || [];
+  const current = state.meta?.settings || {};
+
+  if (schema.length === 0) {
+    await Modal.alert("Settings", "The server did not report any settings.");
+    return;
+  }
+
+  const fields = schema.map((def) => ({
+    name: def.key,
+    label: def.unit ? `${def.label} (${def.unit})` : def.label,
+    type: def.type === "boolean" ? "select" : "number",
+    value: current[def.key] ?? def.default,
+    ...(def.type === "boolean"
+      ? { options: [{ value: "true", label: "On" }, { value: "false", label: "Off" }] }
+      : { min: def.min, max: def.max, step: 1 }),
+    hint:
+      Modal.escape(def.help) +
+      (def.type === "number" && def.min !== undefined
+        ? ` <span class="mono">${def.min}–${def.max}</span>`
+        : ""),
+  }));
+
+  const values = await Modal.form("Settings", fields, {
+    subtitle: "Applied immediately — no restart needed.",
+    submitLabel: "Save",
+    validate(v) {
+      for (const def of schema) {
+        if (def.type !== "number") continue;
+        const value = v[def.key];
+        if (value === undefined || Number.isNaN(value)) return `${def.label} needs a number.`;
+        if (value < def.min || value > def.max) {
+          return `${def.label} must be between ${def.min} and ${def.max}.`;
+        }
+      }
+      return null;
+    },
+  });
+
+  if (!values) return;
+
+  // Only send what changed: a patch is all-or-nothing server side, so a field the
+  // user did not touch should not be able to fail the whole save.
+  const patch = {};
+  for (const def of schema) {
+    const next = def.type === "boolean" ? values[def.key] === "true" : values[def.key];
+    if (next !== (current[def.key] ?? def.default)) patch[def.key] = next;
+  }
+
+  if (Object.keys(patch).length === 0) {
+    Toast.show("Nothing changed.");
+    return;
+  }
+
+  try {
+    const saved = await apiPatch("/settings", patch);
+    state.meta = { ...state.meta, settings: saved };
+    Toast.ok("Settings saved.");
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
 // ── Proxies ────────────────────────────────────────────────────────────────
 
 function renderProxies() {
