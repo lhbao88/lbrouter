@@ -1,0 +1,110 @@
+import type { RegistryEntry } from "../../types.js";
+
+/**
+ * Grok Build — xAI's coding CLI, signed in with a Grok account.
+ *
+ * The sibling `xai` entry is the pay-per-token API. This one uses the quota that
+ * comes with a Grok subscription, which is a different host as well as a
+ * different bill: OAuth traffic goes to cli-chat-proxy.grok.com, and api.x.ai
+ * will not accept these tokens.
+ *
+ * The sign-in is a plain RFC 8628 device grant against xAI's own issuer, with the
+ * endpoints taken from https://auth.x.ai/.well-known/openid-configuration. The
+ * client is public — a device-grant client holds no secret, since the user
+ * approving the code in the browser is what authorises it.
+ */
+export default {
+  id: "grokcli",
+  alias: "grokcli",
+  category: "oauth",
+  display: {
+    name: "Grok Build",
+    icon: "x",
+    color: "#1D9BF0",
+    website: "https://x.ai",
+  },
+  note: "Signs in with your Grok account and uses its subscription quota instead of a pay-per-token API key. Approve the code in a browser — it does not have to be on this machine.",
+  transport: {
+    /**
+     * The Responses API, not chat completions.
+     *
+     * cli-chat-proxy serves `/v1/responses` and that is the only path the
+     * subscription quota is honoured on. `/v1/chat/completions` also exists and
+     * also authenticates, which is what makes this worth spelling out: a request
+     * there comes back as "You have run out of credits or need a Grok
+     * subscription" on an account whose subscription is perfectly current,
+     * because that path bills against console credits the account has none of.
+     */
+    baseUrl: "https://cli-chat-proxy.grok.com/v1/responses",
+    format: "openai-responses",
+    modelsUrl: "https://cli-chat-proxy.grok.com/v1/models",
+    /**
+     * cli-chat-proxy gates on a client-version header and answers a bare request
+     * with "Your Grok CLI version (none) is outdated" — the account token is
+     * fine, the proxy just will not talk to a client it cannot identify. These
+     * are the headers the real `grok` CLI (grok-shell) sends; the version only
+     * has to clear the proxy's floor (0.1.202 at time of writing), so a current
+     * value is used and will need bumping if the floor ever rises past it.
+     */
+    headers: {
+      "X-XAI-Token-Auth": "xai-grok-cli",
+      "x-grok-client-version": "0.2.120",
+      "x-grok-client-identifier": "grok-shell",
+      "x-authenticateresponse": "authenticate-response",
+      "User-Agent": "xai-grok-workspace/0.2.120",
+      Connection: "Keep-Alive",
+    },
+    // Like the ChatGPT backend, this endpoint answers in SSE whatever `stream`
+    // says. The router asks for a stream either way and reassembles it when the
+    // client wanted one object.
+    forceStream: true,
+    executor: "grokcli",
+  },
+  oauth: {
+    flow: "device",
+    deviceCodeUrl: "https://auth.x.ai/oauth2/device/code",
+    tokenUrl: "https://auth.x.ai/oauth2/token",
+    clientId: "b1a00492-073a-47ea-816f-4c329264a828",
+    // `offline_access` is what makes xAI return a refresh token; without it the
+    // connection dies silently when the first access token expires.
+    scopes: [
+      "openid",
+      "profile",
+      "email",
+      "offline_access",
+      "grok-cli:access",
+      "api:access",
+    ],
+  },
+  /**
+   * The catalogue the CLI is served, which is not the console's.
+   *
+   * Deliberately not `grok-4` / `grok-4-fast-*` / `grok-code-fast-1`: those are
+   * console model ids, the CLI proxy answers `404 not-found` for them, and a
+   * connection curated that way fails every request until someone thinks to
+   * rescan.
+   *
+   * Order matters as much as membership, because the connection test speaks for
+   * whatever is first. `grok-4.6` leads because it is the one id the proxy's own
+   * `GET /v1/models` advertises, so it is the safest thing to test any account
+   * with; the two below it are verified to serve on a subscription without being
+   * advertised.
+   *
+   * The rest are listed and left off. They exist and the proxy routes them, but
+   * they are not covered by every subscription tier — an id the plan does not
+   * cover falls through to console billing and comes back `402
+   * personal-team-blocked:spending-limit`, which reads as an empty wallet rather
+   * than as the wrong model. Off means the balancer will not route to one and the
+   * test will not speak for one; a Build-tier account can switch `grok-build-0.1`
+   * on, and a scan preserves whichever way they were set.
+   */
+  models: [
+    { id: "grok-4.6", name: "Grok 4.6" },
+    { id: "grok-4.5", name: "Grok 4.5" },
+    { id: "grok-composer-2.5-fast", name: "Grok Composer 2.5 Fast" },
+    { id: "grok-build-0.1", name: "Grok Build 0.1", enabled: false },
+    { id: "grok-4.3", name: "Grok 4.3", enabled: false },
+    { id: "grok-3-mini", name: "Grok 3 Mini", enabled: false },
+    { id: "grok-3-mini-fast", name: "Grok 3 Mini Fast", enabled: false },
+  ],
+} satisfies RegistryEntry;

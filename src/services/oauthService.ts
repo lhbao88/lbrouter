@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
-import type { OAuthSession } from "../types.js";
+import type { OAuthSession, ProviderOAuthConfig } from "../types.js";
 import { getRegistryEntry } from "../providers/index.js";
 import { generatePKCE, buildAuthUrl, exchangeCode } from "../oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../oauth/deviceCode.js";
+import { requestOpenAIDeviceCode, pollOpenAIDeviceToken } from "../oauth/openaiDevice.js";
+import { captureLoopbackCode, type LoopbackCapture } from "../oauth/loopback.js";
 import { createConnection, getConnectionById, updateConnection } from "../store/repos.js";
 import { publicBaseUrl } from "../config.js";
 
@@ -10,11 +12,27 @@ import { publicBaseUrl } from "../config.js";
 const sessions = new Map<string, OAuthSession>();
 const SESSION_TTL_MS = 15 * 60 * 1000;
 
+/**
+ * Loopback listeners belonging to in-flight logins, so a cancelled or expired
+ * session gives the port back instead of holding it until the process exits.
+ */
+const loopbacks = new Map<string, LoopbackCapture>();
+
 function pruneSessions(): void {
   const now = Date.now();
   for (const [id, session] of sessions) {
-    if (now - session.createdAt > SESSION_TTL_MS) sessions.delete(id);
+    if (now - session.createdAt > SESSION_TTL_MS) {
+      sessions.delete(id);
+      closeLoopback(id);
+    }
   }
+}
+
+function closeLoopback(id: string): void {
+  const capture = loopbacks.get(id);
+  if (!capture) return;
+  loopbacks.delete(id);
+  capture.close();
 }
 
 export function getSession(id: string): OAuthSession | null {
@@ -22,10 +40,29 @@ export function getSession(id: string): OAuthSession | null {
   return sessions.get(id) ?? null;
 }
 
+/** Give up an in-flight login and release anything it is holding. */
+export function cancelLogin(id: string): void {
+  closeLoopback(id);
+  sessions.delete(id);
+}
+
 export function redirectUriFor(): string {
   // A provider will only accept a redirect the browser can actually open, which
   // is why this is the public origin and not the bind address. See publicBaseUrl.
   return `${publicBaseUrl()}/api/oauth/callback`;
+}
+
+/**
+ * The OAuth config a session is actually running on.
+ *
+ * A provider may declare a `fallback` grant for the case where its primary one
+ * cannot be started in this environment, and everything after `startLogin` — the
+ * poll, the code exchange — has to speak to the same one that was begun.
+ */
+function configFor(session: OAuthSession): ProviderOAuthConfig | null {
+  const oauth = getRegistryEntry(session.provider)?.oauth;
+  if (!oauth) return null;
+  return session.usedFallback ? oauth.fallback ?? null : oauth;
 }
 
 /**
@@ -44,51 +81,139 @@ export async function startLogin(
     throw new Error(`${entry.display.name} does not support OAuth login — use an API key`);
   }
 
-  const oauth = entry.oauth;
   const id = randomBytes(16).toString("hex");
   const session: OAuthSession = {
     id,
     provider: entry.id,
-    flow: oauth.flow,
+    flow: entry.oauth.flow,
     label: label || `${entry.display.name} (OAuth)`,
     createdAt: Date.now(),
     status: "pending",
   };
 
-  if (oauth.flow === "device") {
-    if (!oauth.deviceCodeUrl) throw new Error("Provider is missing deviceCodeUrl");
+  try {
+    await beginGrant(session, entry.oauth);
+  } catch (error: any) {
+    /**
+     * The primary grant could not even be started — a loopback port already in
+     * use, a device endpoint that is unavailable. That is exactly what a fallback
+     * grant is for, and it is worth trying before telling the user a provider they
+     * have an account with cannot be signed in to at all.
+     */
+    if (!entry.oauth.fallback) throw error;
 
-    const device = await requestDeviceCode(oauth.deviceCodeUrl, oauth.clientId, oauth.scopes);
-    session.deviceCode = device.deviceCode;
-    session.userCode = device.userCode;
-    session.verificationUri = device.verificationUriComplete || device.verificationUri;
-    session.interval = device.interval;
-    session.expiresAt = Date.now() + device.expiresIn * 1000;
-  } else {
-    if (!oauth.authorizeUrl) throw new Error("Provider is missing authorizeUrl");
-
-    const pkce = generatePKCE(oauth.codeChallengeMethod ?? "S256");
-    const redirectUri = redirectUriFor();
-    // The state carries the session id so the callback can find its session.
-    session.codeVerifier = pkce.codeVerifier;
-    session.state = id;
-    session.redirectUri = redirectUri;
-    session.authUrl = buildAuthUrl(
-      oauth.authorizeUrl,
-      oauth.clientId,
-      redirectUri,
-      oauth.scopes,
-      pkce.codeChallenge,
-      id,
-      oauth.extraAuthParams,
-      // Must match how the challenge was derived, or the provider rejects the
-      // exchange. Defaulting both ends separately only works while they agree.
-      oauth.codeChallengeMethod ?? "S256"
+    console.warn(
+      `[startLogin] ${entry.display.name}: primary grant unavailable (${error.message}); using the fallback`
     );
+    closeLoopback(id);
+    session.usedFallback = true;
+    session.flow = entry.oauth.fallback.flow;
+    session.notice = error.message;
+    await beginGrant(session, entry.oauth.fallback);
   }
 
   sessions.set(id, session);
   return session;
+}
+
+/** Start one specific grant, filling in whatever the dashboard has to show. */
+async function beginGrant(
+  session: OAuthSession,
+  oauth: ProviderOAuthConfig
+): Promise<void> {
+  if (oauth.flow === "device") {
+    if (!oauth.deviceCodeUrl) throw new Error("Provider is missing deviceCodeUrl");
+
+    if (oauth.deviceProtocol === "openai") {
+      // ChatGPT's account device flow: JSON endpoints, and the id it returns is
+      // what the poll speaks to — stored in deviceCode, the same slot the
+      // standard flow uses for its polling handle.
+      const device = await requestOpenAIDeviceCode(oauth.deviceCodeUrl, oauth.clientId);
+      session.deviceCode = device.deviceAuthId;
+      session.userCode = device.userCode;
+      session.verificationUri = device.verificationUri;
+      session.interval = device.interval;
+      session.expiresAt = Date.now() + device.expiresIn * 1000;
+    } else {
+      const device = await requestDeviceCode(oauth.deviceCodeUrl, oauth.clientId, oauth.scopes);
+      session.deviceCode = device.deviceCode;
+      session.userCode = device.userCode;
+      session.verificationUri = device.verificationUriComplete || device.verificationUri;
+      session.interval = device.interval;
+      session.expiresAt = Date.now() + device.expiresIn * 1000;
+    }
+    return;
+  }
+
+  if (!oauth.authorizeUrl) throw new Error("Provider is missing authorizeUrl");
+
+  const pkce = generatePKCE(oauth.codeChallengeMethod ?? "S256");
+  session.codeVerifier = pkce.codeVerifier;
+  session.state = session.id;
+
+  /**
+   * A provider that pins its redirect gets its own listener; everyone else is
+   * redirected back to brouter's own callback route. Either way the session ends
+   * up holding the redirect URI the exchange has to quote back, since a mismatch
+   * there is rejected even after a successful approval.
+   */
+  if (oauth.loopbackRedirect) {
+    const capture = await captureLoopbackCode({
+      ...oauth.loopbackRedirect,
+      timeoutMs: SESSION_TTL_MS,
+    });
+    loopbacks.set(session.id, capture);
+    session.redirectUri = capture.redirectUri;
+    // Nothing awaits this: the browser hits the listener while the dashboard is
+    // polling, and finishSession moves the session to success or error.
+    void capture.result.then(
+      ({ code, state }) => finishLoopback(session.id, code, state),
+      (error: Error) => failSession(session.id, error.message)
+    );
+  } else {
+    session.redirectUri = redirectUriFor();
+  }
+
+  session.authUrl = buildAuthUrl(
+    oauth.authorizeUrl,
+    oauth.clientId,
+    session.redirectUri,
+    oauth.scopes,
+    pkce.codeChallenge,
+    // The state carries the session id so the callback can find its session.
+    session.id,
+    oauth.extraAuthParams,
+    // Must match how the challenge was derived, or the provider rejects the
+    // exchange. Defaulting both ends separately only works while they agree.
+    oauth.codeChallengeMethod ?? "S256"
+  );
+}
+
+/** A loopback redirect arrived. Same exchange as the hosted callback route. */
+async function finishLoopback(id: string, code: string, state: string): Promise<void> {
+  const session = sessions.get(id);
+  if (!session || session.status !== "pending") return;
+
+  if (state && state !== session.state) {
+    failSession(id, "The provider redirected back with a state that does not match this login");
+    return;
+  }
+
+  try {
+    await completeCallback(session.state!, code);
+  } catch (error: any) {
+    failSession(id, error.message);
+  } finally {
+    closeLoopback(id);
+  }
+}
+
+function failSession(id: string, error: string): void {
+  const session = sessions.get(id);
+  if (!session || session.status !== "pending") return;
+  session.status = "error";
+  session.error = error;
+  closeLoopback(id);
 }
 
 /**
@@ -107,8 +232,7 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
     return session;
   }
 
-  const entry = getRegistryEntry(session.provider);
-  const oauth = entry?.oauth;
+  const oauth = configFor(session);
   if (!oauth) {
     session.status = "error";
     session.error = "Provider no longer supports OAuth";
@@ -117,7 +241,19 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
 
   let result: Awaited<ReturnType<typeof pollDeviceToken>>;
   try {
-    result = await pollDeviceToken(oauth.tokenUrl, oauth.clientId, session.deviceCode!);
+    if (oauth.deviceProtocol === "openai") {
+      // The OpenAI poll needs the user code as well as the device id, and it
+      // never reports slow_down — a non-200 is just "not approved yet".
+      result = await pollOpenAIDeviceToken(
+        oauth.deviceCodeUrl!,
+        oauth.tokenUrl,
+        oauth.clientId,
+        session.deviceCode!,
+        session.userCode!
+      );
+    } else {
+      result = await pollDeviceToken(oauth.tokenUrl, oauth.clientId, session.deviceCode!);
+    }
   } catch (error: any) {
     /**
      * A dropped poll is not a failed login. The dashboard polls every few
@@ -147,6 +283,7 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
     accessToken: result.accessToken,
     refreshToken: result.refreshToken,
     expiresAt: result.expiresAt,
+    idToken: result.idToken,
   });
   session.status = "success";
   return session;
@@ -163,8 +300,7 @@ export async function completeCallback(
   if (!session) throw new Error("Login session expired — start again");
   if (session.status === "success") return session;
 
-  const entry = getRegistryEntry(session.provider);
-  const oauth = entry?.oauth;
+  const oauth = configFor(session);
   if (!oauth) throw new Error("Provider no longer supports OAuth");
 
   try {
@@ -269,5 +405,11 @@ export function publicSession(session: OAuthSession) {
     verificationUri: session.verificationUri,
     interval: session.interval,
     expiresAt: session.expiresAt,
+    /**
+     * Why this login looks different from the one the provider documents. The
+     * dashboard shows it above the code, because a user who asked for a browser
+     * sign-in and got a device code deserves to know what happened.
+     */
+    notice: session.notice,
   };
 }

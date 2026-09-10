@@ -25,6 +25,7 @@ import {
   getUsageSummary,
   clearUsageLogs,
 } from "../store/repos.js";
+import type { ApiKeyPolicy } from "../store/repos.js";
 import {
   describeSettings,
   getEffectiveSettings,
@@ -34,7 +35,10 @@ import {
 import { REGISTRY, getRegistryEntry, resolveProviderKey } from "../providers/index.js";
 import { resetRotation } from "../net/resolveProxy.js";
 import { closeDispatcher } from "../net/dispatchers.js";
-import type { Connection, ComboStrategy, ModelInfo, Proxy } from "../types.js";
+import { callbackPage } from "../oauth/callbackPage.js";
+import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy } from "../types.js";
+import { enabledModels, isModelEnabled, mergeScannedModels } from "../services/models.js";
+import { decodeJwtPayload } from "../executors/codex.js";
 
 const admin = new Hono();
 
@@ -115,6 +119,12 @@ function publicConnection(conn: Connection) {
     providerColor: entry?.display.color,
     label: conn.label,
     authType: conn.authType,
+    /**
+     * Which account this login belongs to, for telling several accounts of one
+     * provider apart. Read from the id_token's own claims — nothing secret, and
+     * only present on OAuth connections that returned one.
+     */
+    account: conn.authType === "oauth" ? accountIdentity(conn) : null,
     baseUrl: conn.baseUrl,
     hasCredentials: secret.length > 0,
     credentialPreview: secret ? `…${secret.slice(-4)}` : null,
@@ -127,10 +137,36 @@ function publicConnection(conn: Connection) {
     weight: conn.weight,
     priority: conn.priority,
     models: conn.models,
+    /** How many of them will actually be routed to — what the card should count. */
+    enabledModelCount: conn.models.filter(isModelEnabled).length,
     stats: conn.stats,
     createdAt: conn.createdAt,
     updatedAt: conn.updatedAt,
   };
+}
+
+/**
+ * The signed-in account behind an OAuth connection, for distinguishing several
+ * of the same provider. Prefers an email; falls back to a name or subject.
+ *
+ * Read from the id_token (then the access token) as unverified claims — these
+ * are our own tokens and the value is only ever shown, never trusted. Returns
+ * null when nothing identifying is present, e.g. a device-flow token with no
+ * profile scope.
+ */
+function accountIdentity(conn: Connection): string | null {
+  const stored = conn.credentials?.providerSpecificData?.accountEmail;
+  if (typeof stored === "string" && stored) return stored;
+
+  for (const token of [conn.credentials?.idToken, conn.credentials?.accessToken]) {
+    const claims = decodeJwtPayload(token);
+    if (!claims) continue;
+    const email = claims.email ?? claims.preferred_username;
+    if (typeof email === "string" && email) return email;
+    const name = claims.name;
+    if (typeof name === "string" && name) return name;
+  }
+  return null;
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -367,11 +403,83 @@ admin.post("/connections/:id/models/refresh", async (c) => {
   try {
     const { discoverModels } = await import("../services/connectionTest.js");
     const result = await discoverModels(connection);
-    updateConnection(connection.id, { models: result.models });
-    return c.json(result);
+    // A rescan is an update, not a reset: whatever was switched off stays off.
+    const models = mergeScannedModels(result.models, connection.models);
+    updateConnection(connection.id, { models });
+    return c.json({ ...result, models });
   } catch (error: any) {
     return c.json({ error: error.message }, 500);
   }
+});
+
+/**
+ * Test one specific model and remember the verdict.
+ *
+ * The connection-level test only ever speaks for whichever model it happened to
+ * pick, so "the connection works" and "this model works" are different claims —
+ * an account can hold a valid key and still be denied a single model it is not
+ * entitled to. The verdict is stored on the model so the answer survives a
+ * reload and the combo picker can show which ids are known good.
+ */
+admin.post("/connections/:id/models/test", async (c) => {
+  const connection = getConnectionById(c.req.param("id"));
+  if (!connection) return c.json({ error: "Connection not found" }, 404);
+
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const model = typeof data.model === "string" ? data.model.trim() : "";
+  if (!model) return c.json({ error: "'model' is required" }, 400);
+
+  const { testConnection } = await import("../services/connectionTest.js");
+  const result = await testConnection(connection, model);
+
+  const lastTest: ModelTestResult = { ok: result.success, at: new Date().toISOString() };
+  if (Number.isFinite(result.latencyMs)) lastTest.latencyMs = result.latencyMs;
+  if (result.status) lastTest.status = result.status;
+  if (result.error) lastTest.error = result.error.slice(0, 400);
+
+  /**
+   * Re-read rather than patching the list captured above: the test itself can
+   * write to the connection (a first scan, a refreshed token), and saving a
+   * stale copy would undo that.
+   */
+  const current = getConnectionById(connection.id);
+  if (current) {
+    const known = current.models.some((m) => m.id === model);
+    const models = known
+      ? current.models.map((m) => (m.id === model ? { ...m, lastTest } : m))
+      : // Testing a model nobody had listed yet is how a curated-only provider
+        // gets its first entry, so keep it instead of discarding the result.
+        [...current.models, { id: model, name: model, lastTest }];
+    updateConnection(connection.id, { models });
+  }
+
+  return c.json({ ...result, lastTest });
+});
+
+/** Switch one model on or off without losing it from the list. */
+admin.patch("/connections/:id/models", async (c) => {
+  const connection = getConnectionById(c.req.param("id"));
+  if (!connection) return c.json({ error: "Connection not found" }, 404);
+
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const model = typeof data.model === "string" ? data.model.trim() : "";
+  if (!model) return c.json({ error: "'model' is required" }, 400);
+  if (typeof data.enabled !== "boolean") {
+    return c.json({ error: "'enabled' must be true or false" }, 400);
+  }
+  if (!connection.models.some((m) => m.id === model)) {
+    return c.json({ error: `This connection does not list "${model}"` }, 404);
+  }
+
+  const models = connection.models.map((m) =>
+    m.id === model ? { ...m, enabled: data.enabled } : m
+  );
+  updateConnection(connection.id, { models });
+  return c.json({ models });
 });
 
 /** Replace a connection's model list with a manually entered one. */
@@ -385,8 +493,14 @@ admin.put("/connections/:id/models", async (c) => {
   const models = sanitiseModels(data.models);
   if (!models) return c.json({ error: "'models' must be an array" }, 400);
 
-  updateConnection(connection.id, { models });
-  return c.json({ models });
+  /**
+   * Manual entry is a list of bare ids, which would drop the on/off state and
+   * the test verdicts of every model that is staying. Merge the other way round
+   * from a scan: the submitted list decides membership, the stored one decides
+   * what is already known about each survivor.
+   */
+  updateConnection(connection.id, { models: mergeScannedModels(models, connection.models) });
+  return c.json({ models: getConnectionById(connection.id)?.models ?? models });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -419,6 +533,20 @@ admin.get("/oauth/session/:id", async (c) => {
   }
 });
 
+/**
+ * Abandon a login the user backed out of.
+ *
+ * Not merely tidiness: a provider that pins its redirect to a fixed port is
+ * served by a listener brouter holds for the length of the login, and that port
+ * belongs to the provider's own CLI the rest of the time. Waiting for the
+ * session's own expiry would keep it occupied for a quarter of an hour.
+ */
+admin.delete("/oauth/session/:id", async (c) => {
+  const svc = await import("../services/oauthService.js");
+  svc.cancelLogin(c.req.param("id"));
+  return c.json({ success: true });
+});
+
 /** Browser redirect target for PKCE logins. Returns a small HTML page. */
 admin.get("/oauth/callback", async (c) => {
   const svc = await import("../services/oauthService.js");
@@ -440,24 +568,6 @@ admin.get("/oauth/callback", async (c) => {
     return c.html(callbackPage(false, err.message));
   }
 });
-
-function callbackPage(ok: boolean, message: string): string {
-  const color = ok ? "#22c55e" : "#ef4444";
-  const title = ok ? "Signed in" : "Sign-in failed";
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>
-<style>body{background:#0f1117;color:#e5e7eb;font:15px/1.6 system-ui,sans-serif;display:flex;
-align-items:center;justify-content:center;height:100vh;margin:0}
-.card{background:#171a23;border:1px solid #262b38;border-radius:12px;padding:32px 40px;text-align:center;max-width:420px}
-h1{color:${color};font-size:20px;margin:0 0 8px}p{margin:0;color:#9ca3af}</style></head>
-<body><div class="card"><h1>${title}</h1><p>${escapeHtml(message)}</p></div>
-<script>setTimeout(function(){window.close()},${ok ? 2500 : 8000})</script></body></html>`;
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!
-  );
-}
 
 // ────────────────────────────────────────────────────────────────────────────────
 // Proxies
@@ -681,7 +791,9 @@ admin.get("/combos/available-models", (c) => {
     .map((conn) => {
       const entry = getRegistryEntry(conn.provider);
       if (!entry) return null;
-      const models = conn.models.length > 0 ? conn.models : entry.models;
+      // A model switched off will not be routed to, so offering it here would
+      // only build a combo with a dead member in it.
+      const models = conn.models.length > 0 ? enabledModels(conn.models) : entry.models;
       return {
         connectionId: conn.id,
         connectionLabel: conn.label,
@@ -692,6 +804,7 @@ admin.get("/combos/available-models", (c) => {
           value: `${entry.alias}/${m.id}`,
           id: m.id,
           name: m.name,
+          ok: m.lastTest?.ok,
         })),
       };
     })
@@ -851,6 +964,22 @@ admin.delete("/combos/:name", (c) => {
 // API Keys
 // ────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Pull the optional policy fields out of a request body, forwarding only the
+ * ones actually present so a PATCH that omits a field leaves it unchanged. The
+ * store re-normalises each value, so this only has to decide presence, not
+ * validity — an empty-string expiry or a zero limit both mean "clear it".
+ */
+function readKeyPolicy(data: Record<string, any>): ApiKeyPolicy {
+  const policy: ApiKeyPolicy = {};
+  if ("expiresAt" in data) policy.expiresAt = data.expiresAt ?? null;
+  if ("allowedModels" in data) policy.allowedModels = data.allowedModels;
+  if ("allowedCombos" in data) policy.allowedCombos = data.allowedCombos;
+  if ("requestLimit" in data) policy.requestLimit = data.requestLimit ?? null;
+  if ("tokenLimit" in data) policy.tokenLimit = data.tokenLimit ?? null;
+  return policy;
+}
+
 admin.get("/keys", (c) => {
   // keyHash is a secret-equivalent lookup value; keep it server side.
   return c.json(getAllApiKeys().map(({ keyHash, ...rest }) => rest));
@@ -861,7 +990,7 @@ admin.post("/keys", async (c) => {
     // A key can be created with no body at all, so a parse failure just means
     // "use the default label" rather than an error.
     const data = await c.req.json().catch(() => ({}) as Record<string, any>);
-    const { key, apiKey } = createApiKey(data?.label?.trim() || "Default key");
+    const { key, apiKey } = createApiKey(data?.label?.trim() || "Default key", readKeyPolicy(data));
     const { keyHash, ...safe } = apiKey;
     // `key` is returned exactly once — it is only stored hashed.
     return c.json({ key, apiKey: safe }, 201);
@@ -877,6 +1006,7 @@ admin.patch("/keys/:id", async (c) => {
   const updated = updateApiKey(c.req.param("id"), {
     ...(typeof data.label === "string" ? { label: data.label.trim() } : {}),
     ...(typeof data.enabled === "boolean" ? { enabled: data.enabled } : {}),
+    ...readKeyPolicy(data),
   });
   if (!updated) return c.json({ error: "API key not found" }, 404);
   const { keyHash, ...safe } = updated;
@@ -995,10 +1125,36 @@ function sanitiseModels(input: any): ModelInfo[] | null {
     const id = typeof item === "string" ? item.trim() : String(item?.id ?? "").trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);
-    models.push({ id, name: (typeof item === "object" && item?.name) || id });
+
+    const model: ModelInfo = { id, name: (typeof item === "object" && item?.name) || id };
+
+    // Carried through rather than rebuilt, so saving the list from the model
+    // manager does not switch every disabled model back on and throw away the
+    // test verdicts shown next to them.
+    if (typeof item === "object" && item) {
+      if (typeof item.enabled === "boolean") model.enabled = item.enabled;
+      const test = sanitiseModelTest(item.lastTest);
+      if (test) model.lastTest = test;
+    }
+
+    models.push(model);
   }
 
   return models;
+}
+
+/** Only the fields brouter writes itself, so a client cannot store arbitrary JSON. */
+function sanitiseModelTest(input: any): ModelTestResult | undefined {
+  if (!input || typeof input !== "object" || typeof input.ok !== "boolean") return undefined;
+
+  const at = typeof input.at === "string" && input.at ? input.at : new Date().toISOString();
+  const test: ModelTestResult = { ok: input.ok, at };
+
+  if (Number.isFinite(input.latencyMs)) test.latencyMs = Number(input.latencyMs);
+  if (Number.isFinite(input.status)) test.status = Number(input.status);
+  if (typeof input.error === "string" && input.error) test.error = input.error.slice(0, 400);
+
+  return test;
 }
 
 export default admin;

@@ -18,6 +18,14 @@ const { config } = await import("../src/config.js");
 const { app } = await import("../src/index.js");
 const repos = await import("../src/store/repos.js");
 const settings = await import("../src/settings.js");
+// The server needs the *raw* registry entry here: /api/registry is a deliberate
+// projection (the add-a-connection flow's surface), so oauth.deviceCodeUrl, the
+// transport and other server-side fields are stripped from it by design. Checks
+// about where traffic actually goes can only read the entry the router uses.
+const { getRegistryEntry } = await import("../src/providers/index.js");
+// The same rule the router and the connection test apply to a model list, so
+// assertions about "what a fresh connection would test" cannot drift from it.
+const { enabledModels } = await import("../src/services/models.js");
 
 let pass = 0;
 let fail = 0;
@@ -178,24 +186,281 @@ check(
   // no way to refresh it, so the key field is deliberately not offered.
   check("and only as a login", JSON.stringify(gcli?.authTypes) === '["oauth"]', JSON.stringify(gcli?.authTypes));
   check("with the loopback caveat spelled out", /127\.0\.0\.1|localhost/.test(gcli?.note ?? ""), gcli?.note);
-  check("and no model scan it cannot perform", gcli?.canScanModels === false);
+  /**
+   * Code Assist has no `GET /models`, so this was false for a long time and the
+   * UI hid the scan button. It has a catalogue — `:fetchAvailableModels`, a POST
+   * — and it is the one list that matters, because the account's real ids move
+   * faster than any curated list (`gemini-3.8-*` did not exist when the curated
+   * one was written). The executor performs the call; this asserts the UI offers it.
+   */
+  check("and can scan its account catalogue", gcli?.canScanModels === true);
 
   /**
-   * These two are API-key only, and the note is where that is justified: xAI
-   * publishes no client for Grok CLI's sign-in, and Qwen withdrew its device
-   * flow. Without it "why is there no login button" has no answer in the UI.
+   * Both are API-key providers with a note that says which login is NOT here.
+   * `xai` does offer the account login, but as a separate connection: there is
+   * no OAuth button on an API-key entry, so the note has to say where the
+   * sign-in actually lives. Qwen's device flow, by contrast, is gone entirely
+   * and the note says so. Without the note, "why is the login over there / where
+   * is it" has no answer in the UI.
    */
   for (const id of ["xai", "qwen"]) {
     const entry = registry.find((p: any) => p.id === id);
     check(`${id} is offered with an api key`, JSON.stringify(entry?.authTypes) === '["apikey"]', JSON.stringify(entry?.authTypes));
     check(`${id} says where to get one`, /^https:\/\//.test(entry?.apiKeyUrl ?? ""), entry?.apiKeyUrl);
-    check(`${id} explains why there is no login`, /sign-in|retired|does not publish/i.test(entry?.note ?? ""), entry?.note);
+    check(`${id} explains the login route`, /sign in|sign-in|retired|does not publish/i.test(entry?.note ?? ""), entry?.note);
     check(`${id} can scan its own catalogue`, entry?.canScanModels === true);
   }
+
+  // Grok Build is the account login that `xai`'s note points at: a device grant
+  // against xAI's own issuer, hitting a different host than the API-key entry.
+  const grokcli = registry.find((p: any) => p.id === "grokcli");
+  check(
+    "grok build is offered as a login",
+    grokcli?.category === "oauth" && grokcli?.oauth?.flow === "device",
+    `${grokcli?.category} ${grokcli?.oauth?.flow}`
+  );
+  check("and only as a login", JSON.stringify(grokcli?.authTypes) === '["oauth"]', JSON.stringify(grokcli?.authTypes));
+  // Without offline_access xAI returns no refresh token and the connection dies
+  // silently on the first expiry.
+  check(
+    "the scope asks for a refresh token",
+    grokcli?.oauth?.scopes.includes("offline_access"),
+    JSON.stringify(grokcli?.oauth?.scopes)
+  );
+  check("grok build can scan its own catalogue", grokcli?.canScanModels === true);
+
+  // The device endpoints and the transport are server-side fields that the
+  // /registry projection drops on purpose, so read them from the router's entry.
+  const rawGrok = getRegistryEntry("grokcli");
+  check(
+    "the device grant lives on xai's issuer",
+    /auth\.x\.ai/.test(rawGrok?.oauth?.deviceCodeUrl ?? "") &&
+      /auth\.x\.ai/.test(rawGrok?.oauth?.tokenUrl ?? ""),
+    `${rawGrok?.oauth?.deviceCodeUrl} ${rawGrok?.oauth?.tokenUrl}`
+  );
+  // The chat proxy that accepts account tokens is not api.x.ai — and it serves
+  // the Responses API. `/v1/chat/completions` also authenticates there, which is
+  // the trap: it bills against console credits an account-token user has none of,
+  // so a current subscription comes back as "run out of credits".
+  check(
+    "oauth traffic goes to the chat proxy, not api.x.ai",
+    /cli-chat-proxy\.grok\.com/.test(rawGrok?.transport?.baseUrl ?? "") &&
+      !/api\.x\.ai/.test(rawGrok?.transport?.baseUrl ?? ""),
+    String(rawGrok?.transport?.baseUrl)
+  );
+  check(
+    "and on the responses path the subscription is honoured on",
+    /\/v1\/responses$/.test(rawGrok?.transport?.baseUrl ?? "") &&
+      rawGrok?.transport?.format === "openai-responses",
+    `${rawGrok?.transport?.baseUrl} ${rawGrok?.transport?.format}`
+  );
+  // The proxy answers in SSE whatever `stream` says, so a non-streaming caller
+  // needs the reassembly path the strategy layer runs on forceStream providers.
+  check(
+    "the proxy's SSE-only replies are reassembled",
+    rawGrok?.transport?.forceStream === true && rawGrok?.transport?.executor === "grokcli",
+    `${rawGrok?.transport?.forceStream} ${rawGrok?.transport?.executor}`
+  );
+  /**
+   * Console model ids are not served here, and the order matters as much as the
+   * membership: the connection test speaks for whatever is enabled first, so a
+   * curated list leading with an id the plan may not cover reports a broken
+   * connection when only the model was wrong.
+   */
+  check(
+    "the curated models are the ones the CLI proxy serves",
+    (rawGrok?.models ?? []).some((m) => m.id === "grok-4.6") &&
+      !(rawGrok?.models ?? []).some((m) => /^grok-4-fast|^grok-code-fast|^grok-4$/.test(m.id)),
+    (rawGrok?.models ?? []).map((m) => m.id).join(",")
+  );
+  check(
+    "leading with the one the proxy advertises",
+    enabledModels(rawGrok?.models ?? [])[0]?.id === "grok-4.6",
+    enabledModels(rawGrok?.models ?? [])[0]?.id
+  );
+  // Tier-dependent ids ship listed but off: a plan that does not cover one answers
+  // 402 "run out of credits" on an account whose subscription is current.
+  check(
+    "and the tier-dependent ones switched off",
+    (rawGrok?.models ?? []).find((m) => m.id === "grok-build-0.1")?.enabled === false,
+    (rawGrok?.models ?? []).filter((m) => m.enabled === false).map((m) => m.id).join(",")
+  );
+  // cli-chat-proxy rejects a client it cannot identify ("version (none) is
+  // outdated"), so the entry has to carry the grok-shell headers or every test
+  // and request fails with the token itself being fine.
+  check(
+    "grok build presents a client version the proxy accepts",
+    /^\d+\.\d+\.\d+$/.test(rawGrok?.transport?.headers?.["x-grok-client-version"] ?? ""),
+    rawGrok?.transport?.headers?.["x-grok-client-version"]
+  );
+  check(
+    "and identifies itself as grok-shell",
+    rawGrok?.transport?.headers?.["x-grok-client-identifier"] === "grok-shell",
+    rawGrok?.transport?.headers?.["x-grok-client-identifier"]
+  );
+
+  /**
+   * Codex's redirect allow-list holds exactly one URI — localhost:1455/auth/callback,
+   * the port its own CLI listens on — so the authorize call comes back
+   * invalid_authorize_request for any redirect brouter would host itself. It
+   * borrows that port for the length of the login instead, and keeps OpenAI's
+   * account device flow as the fallback for when the port is taken or the browser
+   * is on another machine.
+   */
+  const rawCodex = getRegistryEntry("codex");
+  check(
+    "codex signs in on the redirect its client actually allows",
+    rawCodex?.oauth?.flow === "pkce" &&
+      rawCodex?.oauth?.loopbackRedirect?.port === 1455 &&
+      rawCodex?.oauth?.loopbackRedirect?.path === "/auth/callback",
+    `${rawCodex?.oauth?.flow} ${JSON.stringify(rawCodex?.oauth?.loopbackRedirect)}`
+  );
+  check(
+    "and asks for the claims the backend needs",
+    rawCodex?.oauth?.extraAuthParams?.id_token_add_organizations === "true" &&
+      rawCodex?.oauth?.extraAuthParams?.codex_cli_simplified_flow === "true",
+    JSON.stringify(rawCodex?.oauth?.extraAuthParams)
+  );
+  check(
+    "with the device flow held in reserve",
+    rawCodex?.oauth?.fallback?.flow === "device" &&
+      rawCodex?.oauth?.fallback?.deviceProtocol === "openai",
+    `${rawCodex?.oauth?.fallback?.flow} ${rawCodex?.oauth?.fallback?.deviceProtocol}`
+  );
+  check(
+    "codex device auth is OpenAI's own issuer",
+    /auth\.openai\.com/.test(rawCodex?.oauth?.fallback?.deviceCodeUrl ?? "") &&
+      /deviceauth\/usercode$/.test(rawCodex?.oauth?.fallback?.deviceCodeUrl ?? ""),
+    rawCodex?.oauth?.fallback?.deviceCodeUrl
+  );
+  /**
+   * A ChatGPT account is served Codex's own model ids and answers `400 The '<id>'
+   * model is not supported when using Codex with a ChatGPT account` for every
+   * public OpenAI one — so a list curated from the API docs failed the connection's
+   * own test and every request after it.
+   */
+  check(
+    "the curated codex models are the ones a ChatGPT account can use",
+    (rawCodex?.models ?? []).length > 0 &&
+      !(rawCodex?.models ?? []).some((m) => ["gpt-5", "gpt-5-codex", "codex-mini-latest"].includes(m.id)),
+    (rawCodex?.models ?? []).map((m) => m.id).join(",")
+  );
+  // The backend publishes a `visibility` per model; the hidden ones (a reserve
+  // model, the automatic review model) are listed but must not be what a test or
+  // the balancer reaches for first.
+  check(
+    "with the hidden ones listed but off",
+    (rawCodex?.models ?? []).find((m) => m.id === "gpt-reserve")?.enabled === false &&
+      !["gpt-reserve", "codex-auto-review"].includes(enabledModels(rawCodex?.models ?? [])[0]?.id ?? ""),
+    enabledModels(rawCodex?.models ?? [])[0]?.id
+  );
+  // Its catalogue is a sibling of the responses path, not a `/models` collection
+  // under it, and the executor reads it — so the dashboard has to offer the scan.
+  check(
+    "and a catalogue the dashboard can scan",
+    registry.find((p: any) => p.id === "codex")?.canScanModels === true &&
+      /backend-api\/codex\/models$/.test(rawCodex?.transport?.modelsUrl ?? ""),
+    rawCodex?.transport?.modelsUrl
+  );
+
+  // Gemini CLI now presents Antigravity's client — Google refuses the old
+  // gemini-cli client for individuals. The client id is the tell (Antigravity's
+  // is a different number than gemini-cli's 681255809395 one).
+  const rawGemini = getRegistryEntry("geminicli");
+  check(
+    "gemini cli signs in as the Antigravity client",
+    rawGemini?.oauth?.clientId?.startsWith("1071006060591-") === true &&
+      rawGemini?.oauth?.clientId !== "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com",
+    rawGemini?.oauth?.clientId
+  );
+  check(
+    "and asks for the Antigravity-only scopes",
+    (rawGemini?.oauth?.scopes ?? []).some((s) => /cclog|experimentsandconfigs/.test(s)),
+    JSON.stringify(rawGemini?.oauth?.scopes)
+  );
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
-// 3. Settings are validated, not written through blind
+// 3. A connection's model list can be pruned and probed, not just replaced
+// ────────────────────────────────────────────────────────────────────────────────
+
+const mconn = repos.createConnection({
+  provider: "custom",
+  label: "admin-model-test",
+  authType: "apikey",
+  credentials: { apiKey: "no-auth" },
+  baseUrl: "http://127.0.0.1:1/v1/chat/completions",
+  proxyIds: [],
+  proxyStrategy: "none",
+  enabled: true,
+  cooldownUntil: null,
+  lastError: null,
+  weight: 1,
+  priority: 0,
+  models: [
+    { id: "m-a", name: "Model A" },
+    { id: "m-b", name: "Model B" },
+  ],
+});
+
+// Switching one model off must not disturb the others, and the combo picker
+// must stop offering it — a disabled model is not going to be routed to.
+{
+  const res = await req(`/api/connections/${mconn.id}/models`, {
+    method: "PATCH",
+    body: JSON.stringify({ model: "m-a", enabled: false }),
+  });
+  const patch = await res.json();
+  check("one model can be disabled without touching the rest", res.status === 200 && patch.models?.find((m: any) => m.id === "m-a")?.enabled === false, `got ${res.status}`);
+  check("the other model keeps its state", patch.models?.find((m: any) => m.id === "m-b")?.enabled === undefined);
+
+  const groups = await (await req("/api/combos/available-models")).json();
+  const group = groups.find((g: any) => g.connectionId === mconn.id);
+  check("a disabled model leaves the combo picker", group?.models?.some((m: any) => m.id === "m-a") === false, JSON.stringify(group?.models?.map((m: any) => m.id)));
+  check("an enabled model stays in the combo picker", group?.models?.some((m: any) => m.id === "m-b") === true);
+}
+
+// Testing a single model stores the verdict on it, so the dashboard can show
+// which ids actually work instead of just whether the key is accepted.
+{
+  const res = await req(`/api/connections/${mconn.id}/models/test`, {
+    method: "POST",
+    body: JSON.stringify({ model: "m-b" }),
+  });
+  const result = await res.json();
+  // 127.0.0.1:1 refuses the connection, so this has to fall through to the
+  // failure path — what matters is that the verdict is recorded, not that it is
+  // green. The endpoint must never throw on an unreachable test target.
+  check("a per-model test answers ok=false instead of erroring", res.status === 200 && result.success === false && result.lastTest?.ok === false, `got ${res.status}`);
+  check("the test notes why it failed", typeof result.lastTest?.error === "string" && result.lastTest.error.length > 0, String(result.lastTest?.error));
+
+  const after = repos.getConnectionById(mconn.id);
+  const mB = after?.models?.find((m: any) => m.id === "m-b");
+  const mA = after?.models?.find((m: any) => m.id === "m-a");
+  check("the verdict is persisted on the model", mB?.lastTest?.ok === false && typeof mB?.lastTest?.error === "string", JSON.stringify(mB?.lastTest));
+  check("the disabled model keeps its off state through a test of another model", mA?.enabled === false);
+}
+
+// A manual list replacement is a merge, not a wipe: the survivors keep their
+// on/off state and test verdicts, only the membership is what the user typed.
+{
+  const res = await req(`/api/connections/${mconn.id}/models`, {
+    method: "PUT",
+    body: JSON.stringify({ models: ["m-a", "m-b"] }),
+  });
+  const bodies = await res.json();
+  const merged = res.status === 200 ? bodies.models : null;
+  check("manual list replacement is a 200", res.status === 200, `got ${res.status}`);
+  check("the survivors keep their flags and verdicts",
+    merged?.find((m: any) => m.id === "m-a")?.enabled === false &&
+      merged?.find((m: any) => m.id === "m-b")?.lastTest?.ok === false,
+    JSON.stringify(merged));
+}
+
+repos.deleteConnection(mconn.id);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 4. Settings are validated, not written through blind
 // ────────────────────────────────────────────────────────────────────────────────
 
 const unknownKey = await req("/api/settings", {
@@ -327,6 +592,78 @@ for (const [method, path] of bodyRoutes) {
 const bodylessKey = await req("/api/keys", { method: "POST" });
 check("POST /api/keys works with no body", bodylessKey.status === 201, `got ${bodylessKey.status}`);
 const bodylessId = (await bodylessKey.json()).apiKey.id;
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 4b. API key policy round-trips through the admin surface
+// ────────────────────────────────────────────────────────────────────────────────
+// The dashboard sends expiry/scope/limits on create and edit; the row it gets
+// back must carry them (and never the hash), and a later edit must be able to
+// clear each one.
+
+const future = new Date(Date.now() + 7 * 86_400_000).toISOString();
+const policyCreate = await req("/api/keys", {
+  method: "POST",
+  body: JSON.stringify({
+    label: "admin-policy",
+    expiresAt: future,
+    allowedModels: ["custom/admin-test-model"],
+    allowedCombos: ["daily"],
+    requestLimit: 5,
+    tokenLimit: 1000,
+  }),
+});
+check("POST /api/keys accepts a policy", policyCreate.status === 201, `got ${policyCreate.status}`);
+const policyKey = await policyCreate.json();
+check("the created key echoes its expiry", policyKey.apiKey.expiresAt === future);
+check("the created key echoes its model scope", JSON.stringify(policyKey.apiKey.allowedModels) === '["custom/admin-test-model"]');
+check("the created key echoes its combo scope", JSON.stringify(policyKey.apiKey.allowedCombos) === '["daily"]');
+check("the created key echoes its limits", policyKey.apiKey.requestLimit === 5 && policyKey.apiKey.tokenLimit === 1000);
+check("the created key never leaks its hash", !("keyHash" in policyKey.apiKey));
+
+// A PATCH clears every policy field the dashboard's edit form can clear.
+const policyPatch = await req(`/api/keys/${policyKey.apiKey.id}`, {
+  method: "PATCH",
+  body: JSON.stringify({
+    expiresAt: null,
+    allowedModels: [],
+    allowedCombos: [],
+    requestLimit: null,
+    tokenLimit: null,
+  }),
+});
+check("PATCH /api/keys clears a policy", policyPatch.status === 200, `got ${policyPatch.status}`);
+const patched = await policyPatch.json();
+check("the cleared key has no expiry", patched.expiresAt === null);
+check("the cleared key has no scope", patched.allowedModels.length === 0 && patched.allowedCombos.length === 0);
+check("the cleared key has no limits", patched.requestLimit === null && patched.tokenLimit === null);
+repos.deleteApiKey(policyKey.apiKey.id);
+
+// ── an OAuth connection reports the account it is signed in as ──────────────
+// The dashboard groups by provider and shows this line to tell several logins
+// of one provider apart. It is read from the id_token's unverified claims.
+const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+const payload = Buffer.from(JSON.stringify({ email: "person@example.com" })).toString("base64url");
+const fakeIdToken = `${header}.${payload}.`;
+const oauthConn = repos.createConnection({
+  provider: "geminicli",
+  label: "admin-oauth-conn",
+  authType: "oauth",
+  credentials: { accessToken: "tok", idToken: fakeIdToken },
+  baseUrl: "",
+  proxyIds: [],
+  proxyStrategy: "none",
+  enabled: true,
+  cooldownUntil: null,
+  lastError: null,
+  weight: 1,
+  priority: 0,
+  models: [],
+});
+const withOauth = await (await req("/api/connections")).json();
+const oauthShown = withOauth.find((x: any) => x.id === oauthConn.id);
+check("an oauth connection reports its account", oauthShown?.account === "person@example.com", String(oauthShown?.account));
+check("an oauth connection still hides its credentials", oauthShown && !("credentials" in oauthShown));
+repos.deleteConnection(oauthConn.id);
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 5. /usage clamps both ends of its limit

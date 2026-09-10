@@ -1,11 +1,11 @@
 import type { RegistryEntry } from "../../types.js";
 
 /**
- * xAI (Grok).
+ * xAI (Grok) — pay-per-token API keys from the console.
  *
- * API key only, deliberately. The Grok CLI does have a browser sign-in, but xAI
- * publishes no client id for it, and an OAuth client cannot be guessed — so the
- * key from the console is the only way in that actually works.
+ * The sibling entry `grokcli` signs in to a Grok account instead and bills
+ * against its subscription. Both reach the same models; they differ in who pays
+ * and which host serves them.
  */
 export default {
   id: "xai",
@@ -18,7 +18,7 @@ export default {
     website: "https://x.ai",
   },
   apiKeyUrl: "https://console.x.ai",
-  note: "Uses an xAI API key. Grok CLI's account sign-in cannot be offered here — xAI does not publish the OAuth client it uses.",
+  note: "Uses an xAI API key, billed per token. To use a Grok subscription instead, add a “Grok Build” connection and sign in with the account.",
   transport: {
     baseUrl: "https://api.x.ai/v1/chat/completions",
     format: "openai",

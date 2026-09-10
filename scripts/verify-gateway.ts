@@ -347,6 +347,65 @@ check(
 );
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 7b. API key policy enforcement through the real route
+// ────────────────────────────────────────────────────────────────────────────────
+// The store decides enabled/expiry/limit; the gateway adds model+combo scope and
+// maps each rejection to the right status. Drive them all through app.request so
+// the middleware ordering (401 vs 429 vs 403) is what a real client would see.
+
+async function chatWith(key: string, model: string): Promise<Response> {
+  return app.request("/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({ model, messages: [{ role: "user", content: "hi" }] }),
+  });
+}
+
+// A key scoped to a different model must be refused before the request is routed.
+const { key: scopedKey, apiKey: scopedRow } = repos.createApiKey("gw-scoped", {
+  allowedModels: ["custom/totally-different-model"],
+});
+const outOfScope = await chatWith(scopedKey, "custom/gw-chat");
+check("a request outside a key's model scope is a 403", outOfScope.status === 403, `status ${outOfScope.status}`);
+const scopeBody = await outOfScope.clone().json().catch(() => null);
+check("the 403 is a permission_error", scopeBody?.error?.type === "permission_error", String(scopeBody?.error?.type));
+
+// The same key reaching a model it is scoped to still works.
+const inScope = await chatWith(scopedKey, "custom/totally-different-model");
+// gw-other-box serves that model but points at an unreachable box, so any
+// non-403 status proves the scope gate let it through to routing.
+check("a request inside the model scope passes the scope gate", inScope.status !== 403, `status ${inScope.status}`);
+
+// A key scoped to a combo may use that combo, but not a bare model.
+const { key: comboKey, apiKey: comboRow } = repos.createApiKey("gw-combo-scoped", {
+  allowedCombos: ["gw-bare-combo"],
+});
+const comboAllowed = await chatWith(comboKey, "@gw-bare-combo");
+check("a combo-scoped key may use its combo", comboAllowed.status === 200, `status ${comboAllowed.status}`);
+const comboDenied = await chatWith(comboKey, "custom/gw-chat");
+check("a combo-scoped key may not use a bare model", comboDenied.status === 403, `status ${comboDenied.status}`);
+
+// A disabled key is a 401 before any routing.
+const { key: offKey, apiKey: offRow } = repos.createApiKey("gw-disabled");
+repos.updateApiKey(offRow.id, { enabled: false });
+const offRes = await chatWith(offKey, "custom/gw-chat");
+check("a disabled key is a 401", offRes.status === 401, `status ${offRes.status}`);
+
+// A request-limited key returns 429 once its allowance is spent.
+const { key: limitKey, apiKey: limitRow } = repos.createApiKey("gw-req-limit", { requestLimit: 1 });
+const firstReq = await chatWith(limitKey, "custom/gw-chat");
+check("the first request under the cap succeeds", firstReq.status === 200, `status ${firstReq.status}`);
+const secondReq = await chatWith(limitKey, "custom/gw-chat");
+check("the request past the cap is a 429", secondReq.status === 429, `status ${secondReq.status}`);
+const limitBody = await secondReq.clone().json().catch(() => null);
+check("the 429 is a rate_limit_error", limitBody?.error?.type === "rate_limit_error", String(limitBody?.error?.type));
+
+repos.deleteApiKey(scopedRow.id);
+repos.deleteApiKey(comboRow.id);
+repos.deleteApiKey(offRow.id);
+repos.deleteApiKey(limitRow.id);
+
+// ────────────────────────────────────────────────────────────────────────────────
 // 8. OAuth redirect URI
 // ────────────────────────────────────────────────────────────────────────────────
 // A wildcard bind address must not end up in a URL handed to a browser.

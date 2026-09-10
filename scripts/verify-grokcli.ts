@@ -1,0 +1,309 @@
+/**
+ * Regressions for Grok Build, whose failures all name the wrong cause.
+ *
+ * `cli-chat-proxy.grok.com` is the `grok` CLI's own backend, and three separate
+ * things about it produce an error that reads as an account or billing problem
+ * when it is really the model id:
+ *
+ *  - a model the subscription does not cover falls through to console billing the
+ *    account has no credit on, so it answers `402 personal-team-blocked:spending-
+ *    limit` / "You have run out of credits or need a Grok subscription" — on an
+ *    account whose subscription is perfectly current.
+ *  - a console model id (`grok-4`, `grok-code-fast-1`) does not exist here at all
+ *    and answers `404 not-found`, which reads like a broken endpoint.
+ *  - `GET /v1/models` under-reports: it advertises one model on an account that
+ *    serves several, so a scan that took it literally would shrink a working
+ *    connection to a single id.
+ *
+ * That combination is what made the same account work in another router and fail
+ * here: the stored list held console ids nothing ever rescanned, and every message
+ * pointed at the wallet instead of at the list.
+ */
+import { MockAgent, setGlobalDispatcher } from "undici";
+import { getExecutor, GrokCliExecutor } from "../src/executors/index.js";
+import { testConnection, discoverModels } from "../src/services/connectionTest.js";
+import { getRegistryEntry } from "../src/providers/index.js";
+import { enabledModels } from "../src/services/models.js";
+import * as repos from "../src/store/repos.js";
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+/** Headers arrive lowercased through fetch, but do not depend on it. */
+function header(headers: any, name: string): string | undefined {
+  if (!headers) return undefined;
+  const wanted = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === wanted) return String(value);
+  }
+  return undefined;
+}
+
+const agent = new MockAgent();
+setGlobalDispatcher(agent);
+const proxy = agent.get("https://cli-chat-proxy.grok.com");
+
+const seen: Array<{ path: string; method: string; body: any; headers: any }> = [];
+
+/**
+ * What each id does on a real subscription account, verified against the live
+ * proxy. The point of the split is that `SERVED` is *larger* than what the
+ * catalogue advertises and `BLOCKED` looks identical to an empty wallet.
+ */
+const SERVED = new Set(["grok-4.6", "grok-4.5", "grok-composer-2.5-fast"]);
+const BLOCKED = new Set(["grok-build-0.1", "grok-4.3", "grok-3-mini", "grok-3-mini-fast"]);
+
+/** And what `GET /v1/models` admits to: one entry, out of the three that work. */
+let catalogueStatus = 200;
+let catalogueBody: any = {
+  object: "list",
+  data: [
+    {
+      id: "grok-4.6",
+      object: "model",
+      model: "grok-4.6",
+      name: "Grok 4.6",
+      description: "SpaceXAI's latest frontier model",
+      context_window: 500000,
+      api_backend: "responses",
+    },
+  ],
+};
+
+proxy
+  .intercept({ path: "/v1/models", method: "GET" })
+  .reply((opts: any) => {
+    seen.push({ path: opts.path, method: opts.method, body: null, headers: opts.headers });
+    if (catalogueStatus !== 200) {
+      return { statusCode: catalogueStatus, data: { code: "internal", error: "catalogue unavailable" } };
+    }
+    return { statusCode: 200, data: catalogueBody };
+  })
+  .persist();
+
+proxy
+  .intercept({ path: "/v1/responses", method: "POST" })
+  .reply((opts: any) => {
+    let body: any = null;
+    try {
+      body = opts.body ? JSON.parse(String(opts.body)) : null;
+    } catch {
+      body = String(opts.body);
+    }
+    seen.push({ path: opts.path, method: opts.method, body, headers: opts.headers });
+
+    // The proxy's own validation, in its own wording.
+    if (typeof body?.instructions !== "string") {
+      return { statusCode: 400, data: { code: "invalid-request", error: "instructions is required" } };
+    }
+    for (const field of ["previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"]) {
+      if (body?.[field] !== undefined) {
+        return { statusCode: 400, data: { code: "invalid-request", error: `unknown field ${field}` } };
+      }
+    }
+    if (BLOCKED.has(body?.model)) {
+      return {
+        statusCode: 402,
+        data: {
+          code: "personal-team-blocked:spending-limit",
+          error:
+            "You have run out of credits or need a Grok subscription. Add credits at https://grok.com/?_s=usage or upgrade at https://grok.com/supergrok.",
+        },
+      };
+    }
+    if (!SERVED.has(body?.model)) {
+      return {
+        statusCode: 404,
+        data: {
+          code: "not-found",
+          error: `The model ${body?.model} does not exist or your team does not have access to it.`,
+        },
+      };
+    }
+
+    const frame = (o: unknown) => `event: ${(o as any).type}\ndata: ${JSON.stringify(o)}\n\n`;
+    const sse =
+      frame({ type: "response.created", response: { id: "r1", model: body.model } }) +
+      frame({ type: "response.output_text.delta", output_index: 0, delta: "OK" }) +
+      frame({ type: "response.completed", response: { id: "r1", model: body.model, usage: { input_tokens: 4, output_tokens: 1 } } });
+    return { statusCode: 200, data: sse, responseOptions: { headers: { "content-type": "text/event-stream" } } };
+  })
+  .persist();
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 1. The executor
+// ────────────────────────────────────────────────────────────────────────────────
+
+const grok = getExecutor("grokcli");
+check("grokcli resolves to the specialised executor", grok instanceof GrokCliExecutor, grok.constructor.name);
+check("it forces streaming", grok.forcesStream() === true);
+check("and speaks the responses dialect", grok.getFormat() === "openai-responses");
+
+/**
+ * The advice on a 402, which is the whole reported bug in one string. It used to
+ * name `grok-build-0.1` as the id to switch to — an id that 402s on this very
+ * account, so following the advice produced the same error again.
+ */
+const blocked = await grok.parseError(
+  new Response(
+    JSON.stringify({
+      code: "personal-team-blocked:spending-limit",
+      error: "You have run out of credits or need a Grok subscription. Add credits at https://grok.com/?_s=usage.",
+    }),
+    { status: 402 }
+  )
+);
+check("a 402 is explained as a model the plan does not cover", /does not cover this particular model/i.test(blocked), blocked);
+check("and points at the scan rather than naming an id", /rescan/i.test(blocked) && !/grok-build-0\.1/.test(blocked), blocked);
+
+const missing = await grok.parseError(
+  new Response(JSON.stringify({ code: "not-found", error: "The model grok-4 does not exist or your team does not have access to it." }), { status: 404 })
+);
+check("a 404 says the console ids are not served here", /not the console's/i.test(missing), missing);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 2. The catalogue, which under-reports
+// ────────────────────────────────────────────────────────────────────────────────
+
+const conn = repos.createConnection({
+  provider: "grokcli",
+  label: "grok-verify",
+  authType: "oauth",
+  // No expiry and no refresh token, so the OAuth pre-flight leaves it alone.
+  credentials: { accessToken: "xai-tok" },
+  // Exactly the stale list the reported connection held: console ids, from before
+  // the curated list was corrected, that nothing ever rescanned.
+  models: [
+    { id: "grok-4", name: "Grok 4" },
+    { id: "grok-4-fast-reasoning", name: "Grok 4 Fast Reasoning" },
+    { id: "grok-code-fast-1", name: "Grok Code Fast 1" },
+  ],
+});
+
+try {
+  seen.length = 0;
+  const scanned = await discoverModels(repos.getConnectionById(conn.id)!);
+  const ids = scanned.models.map((m) => m.id);
+
+  check("a scan reads the proxy's catalogue", scanned.source === "provider", `${scanned.source} ${scanned.models.length}`);
+  check("as JSON, not as a stream", header(seen[0]?.headers, "accept") === "application/json", header(seen[0]?.headers, "accept"));
+  check("with the client-version header the proxy gates on", header(seen[0]?.headers, "x-grok-client-version") !== undefined, header(seen[0]?.headers, "x-grok-client-version"));
+  check("and no conversation id on a catalogue listing", header(seen[0]?.headers, "x-grok-conv-id") === undefined);
+
+  check("what the proxy advertises leads the list", ids[0] === "grok-4.6", ids.join(","));
+  check("with its own display name", scanned.models[0]?.name === "Grok 4.6", scanned.models[0]?.name);
+
+  /**
+   * The curated list is folded in behind it. A scan decides membership, so taking
+   * `GET /v1/models` literally would drop `grok-4.5` and `grok-composer-2.5-fast`
+   * — both of which this account serves — leaving a working connection with one
+   * model.
+   */
+  check("models the catalogue omits are kept", ids.includes("grok-4.5") && ids.includes("grok-composer-2.5-fast"), ids.join(","));
+  check("with their curated on/off state", scanned.models.find((m) => m.id === "grok-build-0.1")?.enabled === false);
+  check("and the stale console ids are gone", !ids.includes("grok-4") && !ids.includes("grok-code-fast-1"), ids.join(","));
+  check("nothing is listed twice", new Set(ids).size === ids.length, ids.join(","));
+
+  /**
+   * An empty catalogue is a broken listing rather than an account with no models,
+   * so it must not become the connection's list.
+   */
+  const before = catalogueBody;
+  catalogueBody = { object: "list", data: [] };
+  const empty = await discoverModels(repos.getConnectionById(conn.id)!);
+  check("an empty catalogue falls back to the curated list", empty.source === "registry" && empty.models.length > 0, `${empty.source} ${empty.models.length}`);
+  catalogueBody = before;
+
+  catalogueStatus = 500;
+  const failed = await discoverModels(repos.getConnectionById(conn.id)!);
+  check("a failed scan falls back too", failed.source === "registry" && failed.models.length > 0, `${failed.source} ${failed.models.length}`);
+  check("and says what went wrong", /500/.test(failed.error ?? ""), failed.error);
+  catalogueStatus = 200;
+
+  // ──────────────────────────────────────────────────────────────────────────────
+  // 3. The connection test, from the stale list
+  // ──────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * The reported bug end to end. `grok-4` answers 404, which says nothing about the
+   * account, so the test refreshes the catalogue and tries again rather than
+   * reporting a connection that is in fact fine.
+   */
+  seen.length = 0;
+  const recovered = await testConnection(repos.getConnectionById(conn.id)!);
+  check("the test recovers from a stale model list", recovered.success === true, recovered.error ?? String(recovered.status));
+  check("and says it had to refresh the list", recovered.rescanned === true);
+  check("landing on a model the account is served", SERVED.has(recovered.model ?? ""), String(recovered.model));
+  check("the stale id was tried first", seen.find((s) => s.method === "POST")?.body?.model === "grok-4", String(seen.find((s) => s.method === "POST")?.body?.model));
+  check("exactly one recovery pass", seen.filter((s) => s.method === "POST").length === 2, `${seen.filter((s) => s.method === "POST").length} posts`);
+
+  /** And the body that was accepted, since the mock rejects what the proxy rejects. */
+  const sent = seen.filter((s) => s.method === "POST").at(-1)?.body;
+  check("instructions are always present", typeof sent?.instructions === "string", JSON.stringify(sent?.instructions));
+  check("a conversation id is assigned", typeof sent?.prompt_cache_key === "string" && sent.prompt_cache_key.length > 0);
+  check(
+    "and matches the header the proxy groups a session by",
+    header(seen.filter((s) => s.method === "POST").at(-1)?.headers, "x-grok-conv-id") === sent?.prompt_cache_key
+  );
+  check("the stream was asked for regardless of the client", sent?.stream === true);
+  check("the rejected continuation fields are gone", ["previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"].every((f) => sent?.[f] === undefined));
+
+  /**
+   * A 402 recovers the same way, and this is the case the old advice made
+   * unsolvable: it told the user to pick the id that produced it.
+   */
+  repos.updateConnection(conn.id, { models: [{ id: "grok-build-0.1", name: "Grok Build 0.1" }] });
+  seen.length = 0;
+  const fromBlocked = await testConnection(repos.getConnectionById(conn.id)!);
+  check("a 402 on an uncovered model also recovers", fromBlocked.success === true && fromBlocked.rescanned === true, fromBlocked.error ?? String(fromBlocked.status));
+  check("and does not land back on the blocked id", fromBlocked.model !== "grok-build-0.1", String(fromBlocked.model));
+
+  /** A named model is the question being asked; its verdict is the whole answer. */
+  seen.length = 0;
+  const named = await testConnection(repos.getConnectionById(conn.id)!, "grok-3-mini");
+  check("a named model is not silently swapped", named.success === false && named.model === "grok-3-mini", `${named.status} ${named.model}`);
+  check("and no rescan happens behind it", named.rescanned === undefined && !seen.some((s) => s.method === "GET"), seen.map((s) => s.method).join(","));
+  check("the hint sends the user to the model list, not to a billing page", /rescan|model/i.test(named.hint ?? ""), named.hint);
+
+  // ──────────────────────────────────────────────────────────────────────────────
+  // 4. The curated list, which a brand-new connection tests against
+  // ──────────────────────────────────────────────────────────────────────────────
+
+  const curated = getRegistryEntry("grokcli")!.models;
+  check(
+    "the curated list holds no console ids",
+    curated.every((m) => !["grok-4", "grok-4-fast-reasoning", "grok-4-fast-non-reasoning", "grok-code-fast-1"].includes(m.id)),
+    curated.map((m) => m.id).join(",")
+  );
+  check("it leads with the one id the proxy advertises", curated[0]?.id === "grok-4.6", curated[0]?.id);
+  check(
+    "every enabled id is one the account is served",
+    enabledModels(curated).every((m) => SERVED.has(m.id)),
+    enabledModels(curated).map((m) => m.id).join(",")
+  );
+  check(
+    "and the ones a plan may not cover ship switched off",
+    curated.filter((m) => m.enabled === false).every((m) => BLOCKED.has(m.id)) && curated.some((m) => m.enabled === false),
+    curated.filter((m) => m.enabled === false).map((m) => m.id).join(",")
+  );
+  check(
+    "so a fresh connection's test picks a model that works",
+    SERVED.has(enabledModels(curated)[0]?.id ?? ""),
+    enabledModels(curated)[0]?.id
+  );
+} finally {
+  repos.deleteConnection(conn.id);
+}
+
+console.log("");
+console.log(`${pass} passing, ${fail} failing`);
+process.exitCode = fail > 0 ? 1 : 0;

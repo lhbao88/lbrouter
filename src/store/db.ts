@@ -50,6 +50,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 4");
   }
 
+  if (version < 5) {
+    console.log("Running migration 005...");
+    migration005(db);
+    db.pragma("user_version = 5");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -59,6 +65,19 @@ function addColumn(db: Database.Database, table: string, column: string, definit
   if (!cols.some((c) => c.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+}
+
+function migration005(db: Database.Database) {
+  // Per-key policy: optional expiry, model/combo scoping, and usage caps. All
+  // nullable/empty by default so every existing key keeps working unchanged —
+  // no expiry, no scope, no limit. `allowedModels`/`allowedCombos` are JSON
+  // arrays; `tokensUsed` accumulates alongside the existing `requestCount`.
+  addColumn(db, "api_keys", "expiresAt", "TEXT");
+  addColumn(db, "api_keys", "allowedModels", "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, "api_keys", "allowedCombos", "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, "api_keys", "requestLimit", "INTEGER");
+  addColumn(db, "api_keys", "tokenLimit", "INTEGER");
+  addColumn(db, "api_keys", "tokensUsed", "INTEGER NOT NULL DEFAULT 0");
 }
 
 function migration004(db: Database.Database) {

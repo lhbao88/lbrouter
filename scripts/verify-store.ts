@@ -328,6 +328,118 @@ check("corrupt proxyIds JSON reads as an empty list", Array.isArray(salvaged?.pr
 check("listing connections still works with a corrupt row", repos.getAllConnections().length >= 1);
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 7. API key policy: expiry, scope, and usage caps
+// ────────────────────────────────────────────────────────────────────────────────
+// The gate decides only enabled/expiry/limits; model+combo scope is enforced by
+// the gateway, so here we check the row is stored and normalised correctly and
+// that validateApiKey reports the right rejection.
+
+const future = new Date(Date.now() + 86_400_000).toISOString();
+const past = new Date(Date.now() - 1000).toISOString();
+
+const { key: plainScoped, apiKey: scoped } = repos.createApiKey("policy-scoped", {
+  expiresAt: future,
+  allowedModels: ["oai/gpt-4o", "oai/gpt-4o", "  "], // dup + blank dropped
+  allowedCombos: ["daily"],
+  requestLimit: 2,
+  tokenLimit: 50,
+});
+check("createApiKey stores a future expiry", scoped.expiresAt === future);
+check("createApiKey dedups and trims the model scope", scoped.allowedModels.length === 1 && scoped.allowedModels[0] === "oai/gpt-4o");
+check("createApiKey keeps the combo scope", scoped.allowedCombos.length === 1 && scoped.allowedCombos[0] === "daily");
+check("createApiKey keeps positive limits", scoped.requestLimit === 2 && scoped.tokenLimit === 50);
+check("a new key starts at zero tokens used", scoped.tokensUsed === 0);
+
+// A past expiry / non-positive limit is normalised away at create time.
+const { apiKey: loose } = repos.createApiKey("policy-loose", {
+  expiresAt: past,
+  requestLimit: 0,
+  tokenLimit: -5,
+});
+check("a past expiry is dropped at create time", loose.expiresAt === null);
+check("a zero request limit means unlimited", loose.requestLimit === null);
+check("a negative token limit means unlimited", loose.tokenLimit === null);
+
+// Expiry rejection.
+const { key: plainExpired } = repos.createApiKey("policy-expired");
+repos.updateApiKey(
+  repos.getAllApiKeys().find((k) => k.label === "policy-expired")!.id,
+  { expiresAt: future } as any
+);
+// Force it into the past via a direct write (updateApiKey would normalise it away).
+const expiredId = repos.getAllApiKeys().find((k) => k.label === "policy-expired")!.id;
+db.prepare("UPDATE api_keys SET expiresAt = ? WHERE id = ?").run(past, expiredId);
+check("an expired key is rejected as expired", repos.validateApiKey(plainExpired)?.rejection === "expired");
+
+// Disabled rejection.
+const { key: plainDisabled } = repos.createApiKey("policy-disabled");
+repos.updateApiKey(
+  repos.getAllApiKeys().find((k) => k.label === "policy-disabled")!.id,
+  { enabled: false }
+);
+check("a disabled key is rejected as disabled", repos.validateApiKey(plainDisabled)?.rejection === "disabled");
+
+// Request-limit rejection: two accepted, the third refused, and the counter
+// does not climb once blocked.
+const { key: plainReq } = repos.createApiKey("policy-req", { requestLimit: 2 });
+check("first request under the limit is accepted", repos.validateApiKey(plainReq)?.rejection === null);
+check("second request reaching the limit is accepted", repos.validateApiKey(plainReq)?.rejection === null);
+check("the request past the limit is refused", repos.validateApiKey(plainReq)?.rejection === "request_limit");
+const reqId = repos.getAllApiKeys().find((k) => k.label === "policy-req")!.id;
+const reqCountAfterBlock = repos.getAllApiKeys().find((k) => k.id === reqId)!.requestCount;
+repos.validateApiKey(plainReq);
+check(
+  "a blocked key's request counter does not climb",
+  repos.getAllApiKeys().find((k) => k.id === reqId)!.requestCount === reqCountAfterBlock,
+  String(reqCountAfterBlock)
+);
+
+// Token-limit rejection, with tokens accrued through logUsage.
+const { key: plainTok, apiKey: tokKey } = repos.createApiKey("policy-tok", { tokenLimit: 30 });
+check("a key under its token cap is accepted", repos.validateApiKey(plainTok)?.rejection === null);
+repos.logUsage({
+  ts: new Date().toISOString(),
+  combo: null,
+  model: "custom/m1",
+  provider: "custom",
+  connectionId: c1.id,
+  proxyId: null,
+  apiKeyId: tokKey.id,
+  status: 200,
+  latencyMs: 10,
+  promptTokens: 20,
+  completionTokens: 15, // 35 total, over the 30 cap
+  error: null,
+});
+check(
+  "logUsage accrues tokens against the key",
+  repos.getAllApiKeys().find((k) => k.id === tokKey.id)!.tokensUsed === 35
+);
+check("a key over its token cap is refused", repos.validateApiKey(plainTok)?.rejection === "token_limit");
+check("addApiKeyTokens ignores a null key", (repos.addApiKeyTokens(null, 10), true));
+
+// updateApiKey can both set and clear policy.
+const cleared = repos.updateApiKey(scoped.id, {
+  expiresAt: null,
+  allowedModels: [],
+  allowedCombos: [],
+  requestLimit: null,
+  tokenLimit: null,
+} as any);
+check("updateApiKey clears the expiry", cleared?.expiresAt === null);
+check("updateApiKey clears the model scope", cleared?.allowedModels.length === 0);
+check("updateApiKey clears the limits", cleared?.requestLimit === null && cleared?.tokenLimit === null);
+check(
+  "clearing the policy persists",
+  repos.getAllApiKeys().find((k) => k.id === scoped.id)!.requestLimit === null
+);
+
+for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-disabled", "policy-req", "policy-tok"]) {
+  const k = repos.getAllApiKeys().find((x) => x.label === label);
+  if (k) repos.deleteApiKey(k.id);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 
 repos.deleteConnection(c1.id);
 repos.deleteProxy(p1.id);

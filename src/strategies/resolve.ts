@@ -4,6 +4,7 @@ import { REGISTRY, resolveProviderKey, PROVIDER_MODELS } from "../providers/inde
 import { orderConnections, type BalanceMode } from "./connectionPool.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { getProxyById } from "../store/repos.js";
+import { servesModel } from "../services/models.js";
 
 /**
  * A model string the caller got wrong, as distinct from something broken here.
@@ -171,7 +172,7 @@ function providersServing(modelId: string): string[] {
 
   for (const conn of getAllConnections()) {
     if (!conn.enabled) continue;
-    if (conn.models.some((m) => m.id === modelId)) scanned.add(conn.provider);
+    if (servesModel(conn.models, modelId)) scanned.add(conn.provider);
     else if (conn.models.length === 0) unscanned.add(conn.provider);
   }
 
@@ -197,6 +198,11 @@ function providersServing(modelId: string): string[] {
  * a catalogue without this model are dropped, but only when some other candidate
  * exists: if nothing advertises it, keep everything so the caller still gets a
  * real upstream error instead of a bare "no healthy connection".
+ *
+ * A model switched off by hand is the one case that is never revived by that
+ * fallback. "I do not want this connection serving this model" is a decision, not
+ * missing information, and quietly routing to it anyway because nothing else
+ * matched would undo the only thing the switch is for.
  */
 function selectByModel(connections: Connection[], modelId: string): Connection[] {
   const serves: Connection[] = [];
@@ -205,7 +211,8 @@ function selectByModel(connections: Connection[], modelId: string): Connection[]
 
   for (const conn of connections) {
     if (conn.models.length === 0) unscanned.push(conn);
-    else if (conn.models.some((m) => m.id === modelId)) serves.push(conn);
+    else if (servesModel(conn.models, modelId)) serves.push(conn);
+    else if (conn.models.some((m) => m.id === modelId)) continue; // disabled on purpose
     else lacks.push(conn);
   }
 

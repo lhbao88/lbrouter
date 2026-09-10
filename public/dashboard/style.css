@@ -210,6 +210,37 @@ select { cursor: pointer; appearance: none;
   background: var(--text-faint);
 }
 
+/* ── Connection groups ───────────────────────────────────────────────────── */
+.conn-group { margin-bottom: 22px; }
+.conn-group:last-child { margin-bottom: 0; }
+.conn-group-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 2px 9px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+}
+.conn-group-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.2px;
+}
+.conn-group-count {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+/* Space the cards inside a group and let the heading sit tight above them. */
+.conn-group .card { margin-top: 10px; }
+
+/* The account an OAuth connection is signed in as — the line that tells two
+   logins of the same provider apart. */
+.conn-account {
+  color: var(--text);
+  font-weight: 500;
+}
+
 .badge {
   display: inline-block;
   padding: 2px 8px;
@@ -234,6 +265,77 @@ select { cursor: pointer; appearance: none;
   font-family: var(--mono);
   font-size: 11.5px;
   color: var(--text-dim);
+}
+
+/* ── Model manager ───────────────────────────────────────────────────────── */
+
+.model-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.model-tools input {
+  flex: 1;
+  min-width: 0;
+}
+.model-count {
+  font-size: 12px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+/* Capped so a 300-model catalogue scrolls inside the dialog instead of pushing
+   the footer buttons off screen. */
+.model-list {
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.model-row:last-child { border-bottom: none; }
+.model-row:hover { background: var(--bg-hover); }
+.model-row.is-off { opacity: 0.55; }
+
+.model-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-faint);
+}
+.model-dot.ok { background: var(--ok); }
+.model-dot.bad { background: var(--err); }
+
+.model-id {
+  font-family: var(--mono);
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-note {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+.model-row .btn { flex: none; }
+
+.model-empty {
+  padding: 18px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-faint);
 }
 
 .empty {
@@ -513,6 +615,18 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
   border-radius: 10px;
   color: #fff;
   user-select: all;
+}
+
+/* Why a login looks different from the one the provider documents. */
+.notice {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #fcd34d;
+  background: rgba(252, 211, 77, 0.09);
+  border: 1px solid rgba(252, 211, 77, 0.28);
+  border-radius: 8px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
 }
 
 .spinner {

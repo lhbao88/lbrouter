@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName } from "../store/repos.js";
+import type { ApiKeyRejection } from "../store/repos.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
 import type { ApiKey } from "../types.js";
@@ -29,17 +30,78 @@ v1.use("*", async (c, next) => {
     );
   }
 
-  const apiKey = validateApiKey(key);
-  if (!apiKey) {
+  const result = validateApiKey(key);
+  if (!result) {
     return c.json(
-      { error: { message: "Invalid or disabled API key", type: "authentication_error" } },
+      { error: { message: "Invalid API key", type: "authentication_error" } },
       401
     );
   }
 
-  c.set("apiKey", apiKey);
+  // A disabled or expired key is an auth failure (401); a key that has run out
+  // of its request/token budget is a rate-limit failure (429) — the credential
+  // is valid, it has just spent its allowance.
+  if (result.rejection) {
+    const { message, type, status } = REJECTION_RESPONSES[result.rejection];
+    return c.json({ error: { message, type } }, status);
+  }
+
+  c.set("apiKey", result.apiKey);
   await next();
 });
+
+/** How each key-level rejection reads to the client. */
+const REJECTION_RESPONSES: Record<
+  ApiKeyRejection,
+  { message: string; type: string; status: 401 | 429 }
+> = {
+  disabled: { message: "This API key is disabled.", type: "authentication_error", status: 401 },
+  expired: { message: "This API key has expired.", type: "authentication_error", status: 401 },
+  request_limit: {
+    message: "This API key has reached its request limit.",
+    type: "rate_limit_error",
+    status: 429,
+  },
+  token_limit: {
+    message: "This API key has reached its token limit.",
+    type: "rate_limit_error",
+    status: 429,
+  },
+};
+
+/**
+ * Enforce a key's model/combo scope against a resolved request.
+ *
+ * A key with no scope (both lists empty) allows everything. Once either list is
+ * set the key is restricted: a combo request must name an allowed combo, and a
+ * direct/bare request must resolve to a model in `allowedModels` — matched on
+ * the `alias/model-id` form the picker stores, so `openai/gpt-4o` and the bare
+ * `gpt-4o` a client sent both check against the same value.
+ *
+ * Returns an error message if the request is out of scope, or null if allowed.
+ */
+function scopeViolation(
+  apiKey: ApiKey,
+  resolved: { type: "direct" | "combo"; comboName?: string; targets: Array<{ provider: string; model: string }> }
+): string | null {
+  const hasScope = apiKey.allowedModels.length > 0 || apiKey.allowedCombos.length > 0;
+  if (!hasScope) return null;
+
+  if (resolved.type === "combo") {
+    if (apiKey.allowedCombos.includes(resolved.comboName ?? "")) return null;
+    return `This API key is not allowed to use combo '@${resolved.comboName}'.`;
+  }
+
+  // Direct/bare: allow if any resolved target matches an allowed model, by
+  // either its canonical alias form or the bare id the client may have sent.
+  const allowed = new Set(apiKey.allowedModels);
+  for (const target of resolved.targets) {
+    const entry = getRegistryEntry(target.provider);
+    const aliasForm = `${entry?.alias ?? target.provider}/${target.model}`;
+    if (allowed.has(aliasForm) || allowed.has(target.model)) return null;
+  }
+  return "This API key is not allowed to use this model.";
+}
 
 // POST /v1/chat/completions
 v1.post("/chat/completions", async (c) => {
@@ -110,10 +172,21 @@ v1.post("/chat/completions", async (c) => {
     }
 
     /**
+     * A scoped key may only reach the models or combos it was granted. Checked
+     * after resolution so a bare id the client sent is matched against what it
+     * actually resolves to, not just its literal spelling.
+     */
+    const apiKey = c.get("apiKey");
+    const violation = apiKey ? scopeViolation(apiKey, resolved) : null;
+    if (violation) {
+      return c.json({ error: { message: violation, type: "permission_error" } }, 403);
+    }
+
+    /**
      * Every usage row is attributed to the key that made the request, so spend
      * can be traced back to the app that caused it.
      */
-    const apiKeyId = c.get("apiKey")?.id ?? null;
+    const apiKeyId = apiKey?.id ?? null;
 
     // Direct model — plain fallback across every key of that provider
     if (resolved.type === "direct") {

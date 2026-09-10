@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import { parseSSE } from "../translate/stream.js";
-import type { ConnectionCredentials, ProxyConfig } from "../types.js";
+import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
 
 /**
  * Gemini CLI, via the Gemini Code Assist API.
@@ -31,17 +31,21 @@ export class GeminiCliExecutor extends BaseExecutor {
     return `${base}:${method}${stream ? "?alt=sse" : ""}`;
   }
 
+  buildHeaders(credentials: ConnectionCredentials, stream: boolean, body?: any): Record<string, string> {
+    const headers = super.buildHeaders(credentials, stream, body);
+    // The generate/stream call is gated on the Antigravity identity too, not just
+    // the project-resolution pre-flight — the same UA the CLI presents.
+    headers["User-Agent"] = ANTIGRAVITY_USER_AGENT;
+    return headers;
+  }
+
   async prepareCredentials(
     credentials: ConnectionCredentials,
     proxyConfig: ProxyConfig | null
   ): Promise<ConnectionCredentials> {
     if (!credentials.accessToken) return credentials;
 
-    const projectId = await resolveProject(
-      trimBase(this.config.baseUrl),
-      credentials,
-      proxyConfig
-    );
+    const projectId = await resolveProject(ACCOUNT_BASE_URL, credentials, proxyConfig);
 
     // Carried on the credentials because transformRequest is the next thing to
     // run and has no other channel to reach. Never written back to the store.
@@ -49,6 +53,39 @@ export class GeminiCliExecutor extends BaseExecutor {
       ...credentials,
       providerSpecificData: { ...credentials.providerSpecificData, projectId },
     };
+  }
+
+  /**
+   * The account's real model catalogue, which a GET cannot reach.
+   *
+   * Code Assist has no `GET /models`: the list comes from a POST that names the
+   * Cloud project, and comes back keyed by model id rather than as an array — so
+   * the generic scan in `discoverModels` would only ever fall back to the
+   * registry's list. Doing it properly matters here more than elsewhere, because
+   * this catalogue is account-specific and moves quickly (Google ships new
+   * `gemini-3.x` ids the curated list has never heard of).
+   */
+  async fetchModels(
+    credentials: ConnectionCredentials,
+    proxyConfig: ProxyConfig | null,
+    modelsUrl: string
+  ): Promise<ModelInfo[] | null> {
+    const project = credentials.providerSpecificData?.projectId;
+
+    const payload = await request<AvailableModels>(
+      modelsUrl,
+      {
+        method: "POST",
+        body: JSON.stringify(
+          typeof project === "string" && project ? { project } : {}
+        ),
+      },
+      "fetchAvailableModels",
+      credentials.accessToken ?? "",
+      proxyConfig
+    );
+
+    return catalogue(payload);
   }
 
   transformRequest(
@@ -207,19 +244,143 @@ function unwrapStream(response: Response): Response {
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// Model catalogue
+// ────────────────────────────────────────────────────────────────────────────────
+
+interface AvailableModel {
+  displayName?: string;
+  maxTokens?: number;
+  maxOutputTokens?: number;
+  recommended?: boolean;
+}
+
+interface AvailableModels {
+  /** Keyed by model id — an object, not the array every other provider returns. */
+  models?: Record<string, AvailableModel | null>;
+  /** What the client would select by default; a good id to test a connection with. */
+  defaultAgentModelId?: string;
+  /** Ids the editor uses for inline completion, not addressable as chat. */
+  tabModelIds?: string[];
+  /** Ids that answer with an image rather than a reply. */
+  imageGenerationModelIds?: string[];
+  /** Ids that transcribe audio. Named as full resource paths, unlike the rest. */
+  audioTranscriptionModelIds?: string[];
+  /** Superseded ids, each pointing at what replaced it. */
+  deprecatedModelIds?: Record<string, { newModelId?: string }>;
+}
+
+/**
+ * Ids that are in the catalogue but cannot serve a request from this account.
+ *
+ * `gemini-2.5-pro` is advertised, and recommended, and answers `503 No capacity
+ * available for model gemini-2.5-pro on the server` every single time — there is
+ * nothing in the catalogue payload that says so. The Pro models that do work are
+ * `gemini-pro-agent` and `gemini-3.1-pro-low`. Listed rather than dropped, so an
+ * account that does have capacity can switch it back on.
+ */
+const NO_CAPACITY = new Set(["gemini-2.5-pro"]);
+
+/**
+ * Turn the catalogue into a model list, with the entries that cannot carry chat
+ * traffic switched off rather than hidden.
+ *
+ * Google classifies its own catalogue — which ids drive inline completion, which
+ * generate images, which are deprecated — so those classifications are used
+ * instead of pattern-matching on names. Two different treatments, because they
+ * are two different situations: an editor-internal id is noise in a model picker
+ * and is dropped, while an image or superseded model is a real model the account
+ * really has, so it is listed and left disabled. Disabled means routing and the
+ * combo builder skip it, a rescan will not silently re-enable it, and a user who
+ * knows better can turn it on.
+ */
+function catalogue(payload: AvailableModels): ModelInfo[] {
+  const entries = Object.entries(payload.models ?? {});
+
+  const internal = new Set(payload.tabModelIds ?? []);
+  for (const name of payload.audioTranscriptionModelIds ?? []) {
+    // Named as a full resource path in this one list, so both spellings go in —
+    // the map's key is what will be compared against, and which form it uses is
+    // Google's choice, not ours.
+    internal.add(name);
+    if (name.startsWith("models/")) internal.add(name.slice(7));
+  }
+
+  const unusable = new Set([
+    ...Object.keys(payload.deprecatedModelIds ?? {}),
+    ...(payload.imageGenerationModelIds ?? []),
+    ...NO_CAPACITY,
+  ]);
+
+  const models: ModelInfo[] = [];
+
+  for (const [id, entry] of entries) {
+    if (!id) continue;
+    // `chat_*` and `tab_*` are the editor's own completion models. They carry no
+    // display name and are in no published list, so the prefix is the only signal.
+    if (internal.has(id) || /^(chat|tab)_/.test(id)) continue;
+
+    const model: ModelInfo = { id, name: entry?.displayName?.trim() || id };
+    if (unusable.has(id)) model.enabled = false;
+    models.push(model);
+  }
+
+  /**
+   * Ordered so the top of the list is worth testing against and worth picking:
+   * the catalogue's own default first, then the models it marks recommended,
+   * then everything else, alphabetical within each group. A plain alphabetical
+   * sort would put a two-generation-old id above the current default.
+   */
+  const rank = (model: ModelInfo): number => {
+    if (model.enabled === false) return 3;
+    if (model.id === payload.defaultAgentModelId) return 0;
+    return payload.models?.[model.id]?.recommended ? 1 : 2;
+  };
+
+  return models.sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 // Project resolution
 // ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The host that answers questions about the account, as opposed to the one that
+ * serves traffic.
+ *
+ * These genuinely differ: generate/stream go to `daily-cloudcode-pa` because the
+ * plain host refuses a personal account with a spurious 429 (see the registry
+ * entry), while `loadCodeAssist`/`onboardUser` are asked of the plain host, which
+ * is what Antigravity does and what onboarding writes against. Both hosts return
+ * the same tier and project for the same token, so this is about following the
+ * reference client rather than about a difference we depend on.
+ */
+const ACCOUNT_BASE_URL = "https://cloudcode-pa.googleapis.com/v1internal";
 
 /** Tier ids the Code Assist API uses. Only the free tier changes what we send. */
 const FREE_TIER = "free-tier";
 const LEGACY_TIER = "legacy-tier";
 
-/** Client identity the API expects. Unspecified is the honest answer here. */
+/**
+ * Client identity the API expects.
+ *
+ * `ANTIGRAVITY` is not cosmetic: Google now refuses Code Assist for individuals
+ * to the old gemini-cli client, and the account is only served when it presents
+ * as Antigravity — the OAuth client in the registry entry and this ideType are
+ * the two halves of that identity, and they have to agree.
+ */
 const CLIENT_METADATA = {
-  ideType: "IDE_UNSPECIFIED",
+  ideType: "ANTIGRAVITY",
   platform: "PLATFORM_UNSPECIFIED",
   pluginType: "GEMINI",
 } as const;
+
+/**
+ * The Antigravity client version string, sent as the User-Agent on every Code
+ * Assist call. Google gates newer models on a floor (2.9.0 at time of writing),
+ * so this must stay at or above it; the real client refreshes the number from an
+ * updater manifest, but a pinned current value is enough for the API to accept.
+ */
+const ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.9.1 darwin/arm64";
 
 const PROJECT_TTL_MS = 30 * 60 * 1000;
 const ONBOARD_POLL_MS = 2_000;
@@ -454,6 +615,9 @@ async function request<T>(
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
         Accept: "application/json",
+        // The account is only served Code Assist when it looks like Antigravity;
+        // the ideType in the body and this UA are the two halves of that.
+        "User-Agent": ANTIGRAVITY_USER_AGENT,
       },
       // The same egress as the request this is setting up, so a pinned proxy is
       // not bypassed by the pre-flight.

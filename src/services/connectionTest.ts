@@ -4,7 +4,9 @@ import { getExecutor } from "../executors/index.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import { ensureFreshConnection } from "../oauth/refresh.js";
-import { updateConnection } from "../store/repos.js";
+import { updateConnection, recordConnectionProbe, getConnectionById } from "../store/repos.js";
+import { enabledModels, mergeScannedModels } from "./models.js";
+import { translateRequest } from "../translate/index.js";
 
 export interface TestResult {
   success: boolean;
@@ -14,6 +16,12 @@ export interface TestResult {
   error?: string;
   /** Short hint on how to fix the failure, when it is a recognisable one. */
   hint?: string;
+  /**
+   * Set when the first model failed in a way that suggested a stale list, so the
+   * catalogue was refreshed and a second model tried. The dashboard says so rather
+   * than silently reporting a different model than the one the user was looking at.
+   */
+  rescanned?: boolean;
 }
 
 function hintFor(status: number, error: string, note?: string): string | undefined {
@@ -31,7 +39,32 @@ function hintFor(status: number, error: string, note?: string): string | undefin
     return "Rate limited or out of quota. The key works but the account has no capacity right now.";
   }
   if (status === 402) {
-    return "The provider reports no credit/billing on this account.";
+    return "The provider reports no credit/billing on this account. If it is a subscription rather than pay-per-token, this is usually a model the plan does not cover — rescan the models and test one from the scanned list.";
+  }
+  /**
+   * A 400 here is a rejected *request*, and on the CLI-impersonating providers it
+   * is nearly always the model id: a stored list can outlive the catalogue it came
+   * from, and the ChatGPT Codex backend serves ids that look nothing like OpenAI's
+   * public ones. Worth separating from a rejected parameter, which is a bug in
+   * brouter's translation rather than anything the user can fix.
+   */
+  if (status === 400) {
+    if (/model/i.test(error) && /not supported|not found|does not exist|invalid/i.test(error)) {
+      return "The provider rejected this model id. Rescan the models and pick one from the scanned list.";
+    }
+    return undefined;
+  }
+  /**
+   * A 503 is the provider's own capacity, not the account's, and it is routinely
+   * per model rather than global: Code Assist answers `No capacity available for
+   * model gemini-2.5-pro` indefinitely while every other model on the same
+   * connection replies in under a second. Without this, the connection looks
+   * broken and the fix — pick another model — is nowhere in sight.
+   */
+  if (status === 503) {
+    return /no capacity|capacity available|overloaded|unavailable/i.test(error)
+      ? "The provider has no capacity for this model. The connection is fine — try another model, or test again later."
+      : "The provider is temporarily unavailable. Test again in a minute.";
   }
   /**
    * A failed auth pre-flight (Copilot's token exchange) never reaches the
@@ -61,6 +94,31 @@ function hintFor(status: number, error: string, note?: string): string | undefin
     return "Could not reach the provider. Check your network, or the proxy assigned to this connection.";
   }
   return undefined;
+}
+
+/**
+ * Whether a failure is plausibly the model id rather than the account.
+ *
+ * This is worth telling apart because a stored model list outlives the catalogue
+ * it was scanned from, and the CLI-impersonating providers move theirs: a Grok
+ * connection curated before the ids were corrected still holds console ids the CLI
+ * proxy has never served, and the failure it produces —  `402 personal-team-
+ * blocked:spending-limit`, or a 404 — describes an empty wallet or a broken
+ * endpoint. Neither is true, and neither points at the fix.
+ */
+function looksLikeWrongModel(status: number, error: string): boolean {
+  if (status === 404) return true;
+  if (status === 400) {
+    return /model/i.test(error) && /not supported|not found|does not exist|invalid|unknown/i.test(error);
+  }
+  /**
+   * A 402 on a pay-per-token key really is billing, but on a subscription it is an
+   * id the plan does not cover falling through to console credit the account has
+   * none of. Both look identical from here, so it is worth one extra request to
+   * find out — and only when a scan turned up a model that was not tried.
+   */
+  if (status === 402) return /credit|subscription|spending.?limit|free.?usage/i.test(error);
+  return false;
 }
 
 /**
@@ -97,10 +155,11 @@ export async function testConnection(
     const discovered = await discoverModels(connection).catch(() => null);
     model = pickTestModel(discovered?.models ?? []);
     if (model && discovered) {
-      updateConnection(connection.id, { models: discovered.models });
+      updateConnection(connection.id, {
+        models: mergeScannedModels(discovered.models, connection.models),
+      });
     }
   }
-
   if (!model) {
     return {
       success: false,
@@ -111,6 +170,62 @@ export async function testConnection(
     };
   }
 
+  let result = await attempt(connection, model, entry.note);
+
+  /**
+   * One recovery pass, when the verdict was about the model rather than the
+   * account: refresh the catalogue and test again with something the provider says
+   * it serves today. Skipped when the caller named a model, because then the
+   * verdict on *that* model is the whole answer being asked for.
+   *
+   * This is the difference between a connection that reports itself broken until
+   * someone happens to press "scan", and one that fixes itself the first time it
+   * is tested — the failure it recovers from is a list that went stale, which is
+   * not something the user did wrong or can be expected to diagnose.
+   */
+  if (!result.success && !modelOverride && looksLikeWrongModel(result.status, result.error ?? "")) {
+    const rescanned = await rescan(connection, model);
+    if (rescanned) result = { ...(await attempt(connection, rescanned, entry.note)), rescanned: true };
+  }
+
+  updateConnection(connection.id,
+    result.success
+      ? { lastError: null, cooldownUntil: null }
+      : { lastError: result.error ?? null }
+  );
+  recordConnectionProbe(connection.id, result.success);
+
+  return result;
+}
+
+/**
+ * Refresh the stored catalogue and name a model worth trying that is not `tried`.
+ *
+ * Returns undefined when the scan changed nothing useful — an unreachable
+ * catalogue, or one that only confirms the model that just failed. Only a scan the
+ * provider genuinely answered is written back (`source === "provider"`), so a
+ * failed scan cannot overwrite a list with the registry's curated one.
+ */
+async function rescan(connection: Connection, tried: string): Promise<string | undefined> {
+  const discovered = await discoverModels(connection).catch(() => null);
+  if (!discovered || discovered.source !== "provider") return undefined;
+
+  // Re-read rather than merging onto the snapshot this call started with: the
+  // first-scan branch above may already have written models, and a token refresh
+  // during the probe writes credentials.
+  const current = getConnectionById(connection.id) ?? connection;
+  const models = mergeScannedModels(discovered.models, current.models);
+  updateConnection(connection.id, { models });
+
+  return pickTestModel(models.filter((m) => m.id !== tried));
+}
+
+/** One probe, with no verdict written to the store. */
+async function attempt(
+  connection: Connection,
+  model: string,
+  note: string | undefined
+): Promise<TestResult> {
   const startTime = Date.now();
 
   try {
@@ -118,13 +233,28 @@ export async function testConnection(
     const executor = getExecutor(connection.provider);
     const proxyConfig = resolveProxyConfig(fresh);
 
+    /**
+     * The probe goes through the same translation as real traffic.
+     *
+     * Handing the executor an OpenAI-shaped `{messages}` body directly only works
+     * for providers that happen to speak OpenAI. A `gemini` provider validates
+     * against a protobuf schema and answers `Unknown name "messages"`, and
+     * `openai-responses` wants `input` — so a test could fail on a connection that
+     * serves real requests perfectly, which is worse than not testing at all.
+     *
+     * No token cap on purpose: `max_tokens` is model-specific, and one model's
+     * "unsupported parameter" is the exact case a test exists to surface. The body
+     * is one short prompt ("Say OK"), so nothing here risks a runaway reply.
+     */
+    const probe = translateRequest(
+      { model, messages: [{ role: "user", content: "Say OK" }], stream: false },
+      "openai",
+      executor.getFormat()
+    );
+
     const response = await executor.execute(
       model,
-      {
-        messages: [{ role: "user", content: "Say OK" }],
-        max_tokens: 8,
-        stream: false,
-      },
+      probe,
       fresh.credentials,
       proxyConfig,
       fresh.baseUrl
@@ -135,32 +265,29 @@ export async function testConnection(
     if (response.ok) {
       // Consume the body so the socket is released.
       await response.text().catch(() => "");
-      updateConnection(connection.id, { lastError: null, cooldownUntil: null });
       return { success: true, latencyMs, status: response.status, model };
     }
 
     const error = (await executor.parseError(response)).slice(0, 400);
-    updateConnection(connection.id, { lastError: error });
     return {
       success: false,
       latencyMs,
       status: response.status,
       model,
       error,
-      hint: hintFor(response.status, error, entry.note),
+      hint: hintFor(response.status, error, note),
     };
   } catch (error: any) {
     const latencyMs = Date.now() - startTime;
     const message =
       error?.name === "TimeoutError" ? "Request timed out" : error.message || String(error);
-    updateConnection(connection.id, { lastError: message });
     return {
       success: false,
       latencyMs,
       status: 0,
       model,
       error: message,
-      hint: hintFor(0, message, entry.note),
+      hint: hintFor(0, message, note),
     };
   }
 }
@@ -176,17 +303,20 @@ export async function testConnection(
 const NON_CHAT = /(^|[-_/])(embed|embedding|bge|gte|e5|rerank|reranker|moderation|whisper|tts|dall-e|stable-diffusion|clip|vision-encoder)([-_/]|$)/i;
 
 function pickTestModel(models: ModelInfo[]): string | undefined {
-  if (!models || models.length === 0) return undefined;
-  const chat = models.find((m) => !NON_CHAT.test(m.id));
-  return (chat ?? models[0]).id;
+  // A model the user switched off must not be the one the test speaks for: it is
+  // not going to carry traffic, so its verdict says nothing about the connection.
+  const usable = enabledModels(models ?? []);
+  if (usable.length === 0) return undefined;
+  const chat = usable.find((m) => !NON_CHAT.test(m.id));
+  return (chat ?? usable[0]).id;
 }
 
 /**
  * Work out where to ask for the model list.
  *
  * A connection with a custom endpoint must be scanned at *its* host, not the
- * registry's, so derive the models URL from the override by swapping the chat
- * path for /models. Falls back to the registry URL when there is no override.
+ * registry's, so derive the models URL from the override. Falls back to the
+ * registry URL when there is no override.
  */
 function resolveModelsUrl(connection: Connection, registryUrl?: string): string | undefined {
   const override = connection.baseUrl?.trim();
@@ -194,6 +324,21 @@ function resolveModelsUrl(connection: Connection, registryUrl?: string): string 
 
   try {
     const url = new URL(override);
+
+    /**
+     * A registry URL ending in `:someMethod` is an RPC on the base, not a
+     * `/models` collection — Code Assist's catalogue is `…/v1internal:
+     * fetchAvailableModels`. Appending `/models` to an override of that shape
+     * would produce a 404 and a scan that silently fell back to the curated list,
+     * so the registry URL's own shape decides how the override is rewritten.
+     */
+    const method = registryUrl?.match(/:([A-Za-z]\w*)$/)?.[1];
+    if (method) {
+      url.pathname = url.pathname.replace(/:[A-Za-z]\w*$/, "").replace(/\/$/, "") + `:${method}`;
+      url.search = "";
+      return url.toString();
+    }
+
     // ".../v1/chat/completions" → ".../v1/models"; anything else just gets
     // "/models" appended to the path it already has.
     url.pathname = url.pathname.replace(/\/chat\/completions\/?$/, "").replace(/\/$/, "") + "/models";
@@ -226,8 +371,24 @@ export async function discoverModels(
     const fresh = await ensureFreshConnection(connection);
     const executor = getExecutor(connection.provider);
     const proxyConfig = resolveProxyConfig(fresh);
-    // Copilot's catalogue needs the exchanged token too, not the GitHub one.
+    // Copilot's catalogue needs the exchanged token too, not the GitHub one, and
+    // Code Assist's needs the resolved project id.
     const credentials = await executor.prepareCredentials(fresh.credentials, proxyConfig);
+
+    /**
+     * A provider whose catalogue a GET cannot reach answers for itself.
+     *
+     * Only Code Assist does: its list is a POST that names a Cloud project and
+     * comes back keyed by id. `null` means the generic GET below is right, which
+     * is every other provider.
+     */
+    const own = await executor.fetchModels(credentials, proxyConfig, modelsUrl);
+    if (own) {
+      return own.length > 0
+        ? { models: own, source: "provider" }
+        : { models: entry.models, source: "registry", error: "Provider returned no models" };
+    }
+
     const headers = executor.buildHeaders(credentials, false);
     delete headers["Content-Type"];
 

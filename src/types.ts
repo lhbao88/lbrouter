@@ -64,9 +64,31 @@ export type ProviderFormat = "openai" | "claude" | "gemini" | "openai-responses"
 export type AuthScheme = "bearer" | "raw"; // raw = no scheme prefix
 export type OAuthFlow = "pkce" | "device";
 
+/** What a per-model test found, kept so the picker can show which ids work. */
+export interface ModelTestResult {
+  ok: boolean;
+  /** ISO timestamp of the test. */
+  at: string;
+  latencyMs?: number;
+  status?: number;
+  error?: string;
+}
+
 export interface ModelInfo {
   id: string;
   name: string;
+  /**
+   * Absent means enabled.
+   *
+   * A scan returns a provider's whole catalogue, most of which a given account
+   * has no use for, so models can be switched off individually instead of being
+   * deleted and re-appearing on the next scan. Only `false` excludes a model:
+   * every list stored before this existed has no flag at all and must keep
+   * working.
+   */
+  enabled?: boolean;
+  /** Verdict from the last time this single model was tested. */
+  lastTest?: ModelTestResult;
 }
 
 export interface ProviderTransport {
@@ -100,8 +122,38 @@ export interface ProviderOAuthConfig {
   /** Required for the pkce flow. */
   authorizeUrl?: string;
   tokenUrl: string;
+  /**
+   * A redirect URI the provider accepts only verbatim, hosted on a temporary
+   * loopback listener for the length of the login.
+   *
+   * Normally a redirect is `publicBaseUrl()/api/oauth/callback` and the provider
+   * accepts it because installed-app clients may name any loopback port
+   * (RFC 8252 §7.3). A client registered for one specific CLI does not: OpenAI's
+   * Codex client allow-lists `http://localhost:1455/auth/callback` and nothing
+   * else, so brouter has to answer on that exact port instead. See
+   * `src/oauth/loopback.ts`; it requires the browser to be on this machine, which
+   * is what `fallback` exists for.
+   */
+  loopbackRedirect?: { port: number; path: string; host?: string };
   /** Required for the device flow. */
   deviceCodeUrl?: string;
+  /**
+   * How the device flow talks to the provider. "standard" is RFC 8628 — a
+   * form-encoded device_code grant, which is what GitHub and xAI use. "openai"
+   * is ChatGPT's own account-device flow: JSON endpoints that hand back an
+   * authorization code to finish with PKCE, used to avoid the fixed
+   * localhost:1455 redirect its browser login demands. Absent means "standard".
+   */
+  deviceProtocol?: "standard" | "openai";
+  /**
+   * A second grant to try when this one cannot even be started.
+   *
+   * Not a retry: it is for the case where the environment rules the primary grant
+   * out entirely — a loopback redirect whose port is taken, or a browser that is
+   * not on this machine. Both of Codex's grants have a precondition the other
+   * does not, so between them a sign-in almost always works.
+   */
+  fallback?: ProviderOAuthConfig;
   scopes: string[];
   codeChallengeMethod?: "S256" | "plain";
   refreshLeadMs?: number; // refresh this many ms before expiry
@@ -250,6 +302,25 @@ export interface ApiKey {
   lastUsedAt: string | null;
   requestCount: number;
   enabled: boolean;
+  /**
+   * When the key stops working, ISO 8601. null = never expires. A key past its
+   * expiry authenticates as cleanly rejected rather than silently ignored.
+   */
+  expiresAt: string | null;
+  /**
+   * Scoping. Both empty means "any model, any combo". If *either* is non-empty
+   * the key is restricted: a direct/bare request must match `allowedModels`
+   * (stored as `alias/model-id`, the picker's own value form) and a combo
+   * request must name one of `allowedCombos`. Setting only combos therefore
+   * also blocks bare models, which is the point of scoping a key to a combo.
+   */
+  allowedModels: string[];
+  allowedCombos: string[];
+  /** Hard caps on lifetime use. null = unlimited. */
+  requestLimit: number | null;
+  tokenLimit: number | null;
+  /** Running total of prompt+completion tokens, for the tokenLimit check. */
+  tokensUsed: number;
   createdAt: string;
 }
 
@@ -285,6 +356,14 @@ export interface OAuthSession {
   flow: OAuthFlow;
   label: string;
   createdAt: number;
+  /**
+   * True when the provider's primary grant could not be started and its
+   * `oauth.fallback` is running instead. Every later step — polling, the code
+   * exchange — has to read the config that was actually used, not the entry's.
+   */
+  usedFallback?: boolean;
+  /** Something the user needs to know to finish this particular login. */
+  notice?: string;
   // pkce
   codeVerifier?: string;
   state?: string;

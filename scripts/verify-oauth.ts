@@ -23,6 +23,7 @@ import {
   startReauth,
   pollLogin,
   completeCallback,
+  cancelLogin,
   publicSession,
 } from "../src/services/oauthService.js";
 
@@ -52,6 +53,9 @@ const server: Server = createServer((req, res) => {
     hits++;
     lastForm = new URLSearchParams(Buffer.concat(chunks).toString());
     const mode = (req.url ?? "").split("/")[2] ?? "ok";
+    // Only the OpenAI device flow needs two endpoints under one mode, since it
+    // derives the poll URL from the usercode URL rather than being told both.
+    const tail = (req.url ?? "").split("/")[3] ?? "";
     const json = (status: number, obj: unknown) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(obj));
@@ -117,6 +121,27 @@ const server: Server = createServer((req, res) => {
         });
       case "poll-sparse":
         return json(200, { access_token: "device-reauth-access", expires_in: 3600 });
+      /**
+       * ChatGPT's account device flow, which is not RFC 8628: JSON endpoints, and
+       * approval yields an authorization code plus the verifier the issuer bound
+       * to it rather than tokens. The tokens come from a normal code exchange.
+       */
+      case "openai":
+        if (tail === "usercode") {
+          return json(200, {
+            device_auth_id: "dev-auth-1",
+            user_code: "ABCD-1234",
+            interval: 5,
+            expires_in: 900,
+          });
+        }
+        if (tail === "token") {
+          return json(200, {
+            authorization_code: "openai-device-code",
+            code_verifier: "openai-verifier",
+          });
+        }
+        return json(404, {});
       case "denied":
         return json(200, { error: "access_denied" });
       case "expired":
@@ -157,6 +182,46 @@ function oauthConnection(
 
 /** An expiry inside the default 5-minute refresh lead. */
 const expiringSoon = () => new Date(Date.now() + 60_000).toISOString();
+
+/** A port nothing is listening on, so a loopback test never fights the machine. */
+async function freePort(): Promise<number> {
+  const probe = createServer(() => {});
+  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
+  const port = (probe.address() as any).port;
+  await new Promise<void>((r) => probe.close(() => r()));
+  return port;
+}
+
+/** Whether the port can still be bound — a held one means a listener is alive. */
+async function isFree(port: number): Promise<boolean> {
+  const probe = createServer(() => {});
+  try {
+    await new Promise<void>((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(port, "127.0.0.1", () => resolve());
+    });
+  } catch {
+    return false;
+  }
+  await new Promise<void>((r) => probe.close(() => r()));
+  return true;
+}
+
+/**
+ * Wait for a login that finishes out of band.
+ *
+ * A loopback grant completes when the browser hits the listener, not when the
+ * dashboard polls, so the verdict lands on the session a tick or two after the
+ * redirect is answered.
+ */
+async function settle(id: string, tries = 40) {
+  for (let i = 0; i < tries; i++) {
+    const session = await pollLogin(id);
+    if (session.status !== "pending") return session;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return pollLogin(id);
+}
 
 try {
   // ── the token exchange itself ─────────────────────────────────────────────
@@ -597,6 +662,147 @@ try {
     check("the extra params land on the authorize URL", authUrl.searchParams.get("access_type") === "offline");
     check("the challenge method matches the verifier", authUrl.searchParams.get("code_challenge_method") === "S256");
     check("the redirect is the callback the browser can open", (authUrl.searchParams.get("redirect_uri") ?? "").endsWith("/api/oauth/callback"), authUrl.searchParams.get("redirect_uri") ?? "");
+  }
+
+  // ── a redirect the provider pins to one port ──────────────────────────────
+  /**
+   * Codex's client allow-lists exactly http://localhost:1455/auth/callback, so
+   * brouter borrows that port for the length of the login rather than using its
+   * own callback route. The port is overridden here: the real 1455 is quite
+   * possibly held by the user's own codex CLI, and what is under test is the
+   * mechanism, not the number — verify-admin pins the number.
+   */
+  {
+    const codex = getRegistryEntry("codex")!;
+    const original = { ...codex.oauth! };
+    const originalFallback = { ...codex.oauth!.fallback! };
+
+    /** Start a codex login on a port nothing else wants. */
+    const beginCodex = async (label: string) => {
+      const port = await freePort();
+      codex.oauth!.loopbackRedirect = { port, path: "/auth/callback", host: "localhost" };
+      const session = await startLogin("codex", label);
+      return { port, session };
+    };
+
+    // Over 127.0.0.1 on purpose: "localhost" is what the provider registered, but
+    // which family it resolves to varies by host and is not what is being tested.
+    const hit = (port: number, query: string) =>
+      fetch(`http://127.0.0.1:${port}/auth/callback${query}`);
+
+    try {
+      codex.oauth!.tokenUrl = tokenUrl("exchange-ok");
+
+      {
+        const { port, session } = await beginCodex("codex-loopback-test");
+        check("a pinned-redirect login stays on the browser grant", session.flow === "pkce", session.flow);
+        check(
+          "and quotes the exact redirect the provider allow-listed",
+          session.redirectUri === `http://localhost:${port}/auth/callback`,
+          session.redirectUri
+        );
+
+        const url = new URL(session.authUrl!);
+        check("the authorize url carries that redirect", url.searchParams.get("redirect_uri") === session.redirectUri, url.searchParams.get("redirect_uri") ?? "");
+        check("with a code challenge", !!url.searchParams.get("code_challenge"));
+        // Without these the backend issues a token the Codex endpoint refuses,
+        // which surfaces much later as an unexplained 401.
+        check("and the claims the codex backend requires", url.searchParams.get("id_token_add_organizations") === "true" && url.searchParams.get("codex_cli_simplified_flow") === "true", url.search);
+
+        check("the port is actually held while the login is open", !(await isFree(port)), `port ${port}`);
+        const stray = await fetch(`http://127.0.0.1:${port}/somewhere-else`);
+        check("a request off the callback path is not treated as a redirect", stray.status === 404, String(stray.status));
+
+        const landed = await hit(port, `?code=loopback-code&state=${session.id}`);
+        check("the redirect is answered in the browser", landed.status === 200, String(landed.status));
+        check("with a page, not JSON", /html/i.test(landed.headers.get("content-type") ?? ""), landed.headers.get("content-type") ?? "");
+
+        const done = await settle(session.id);
+        check("the captured code completes the login", done.status === "success", done.error ?? done.status);
+        const created = getConnectionById(done.connectionId!)!;
+        made.push(created.id);
+        check("and stores the exchanged tokens", created.credentials.accessToken === "code-access", created.credentials.accessToken);
+        check("the exchange quotes the same pinned redirect", lastForm.get("redirect_uri") === `http://localhost:${port}/auth/callback`, lastForm.get("redirect_uri") ?? "");
+        // Held any longer it would collide with the provider's own CLI.
+        check("and the port is given back once the code is in", await isFree(port), `port ${port}`);
+      }
+
+      {
+        // Declining consent redirects back with an error and no code. The session
+        // has to say so: a listener that just kept waiting would look like a hang.
+        const { port, session } = await beginCodex("codex-denied-test");
+        const answered = await hit(port, "?error=access_denied&error_description=User%20declined");
+        check("a redirect without a code is answered, not dropped", answered.status === 400, String(answered.status));
+
+        const failed = await settle(session.id);
+        check("a declined consent fails the session", failed.status === "error", failed.status);
+        check("with the provider's own reason", /declined/i.test(failed.error ?? ""), (failed.error ?? "").slice(0, 60));
+        check("and releases the port", await isFree(port), `port ${port}`);
+      }
+
+      {
+        // The state guard. Anything on the machine can reach a loopback listener,
+        // so a code arriving under a foreign state is refused rather than spent.
+        const { port, session } = await beginCodex("codex-state-test");
+        await hit(port, "?code=someone-elses-code&state=not-this-login");
+        const failed = await settle(session.id);
+        check("a code under a mismatched state is refused", failed.status === "error", failed.status);
+        check("and says the state did not match", /state/i.test(failed.error ?? ""), (failed.error ?? "").slice(0, 70));
+      }
+
+      {
+        // Cancelling from the dashboard must hand the port straight back, or the
+        // next attempt hits "already in use" from brouter's own abandoned listener.
+        const { port, session } = await beginCodex("codex-cancel-test");
+        check("an open login holds its port", !(await isFree(port)), `port ${port}`);
+        cancelLogin(session.id);
+        check("cancelling gives the port back", await isFree(port), `port ${port}`);
+      }
+
+      // ── and the fallback when the port cannot be had ────────────────────────
+      /**
+       * The whole reason a fallback exists: the primary grant needs one specific
+       * local port, which the provider's own CLI may already be holding. Telling a
+       * user with a valid ChatGPT account that they cannot sign in at all, when a
+       * device code would have worked, is the failure this avoids.
+       */
+      {
+        const port = await freePort();
+        const squatter = createServer(() => {});
+        await new Promise<void>((r) => squatter.listen(port, "127.0.0.1", () => r()));
+
+        try {
+          codex.oauth!.loopbackRedirect = { port, path: "/auth/callback", host: "localhost" };
+          codex.oauth!.fallback!.deviceCodeUrl = `${tokenUrl("openai")}/usercode`;
+          codex.oauth!.fallback!.tokenUrl = tokenUrl("exchange-ok");
+
+          const session = await startLogin("codex", "codex-fallback-test");
+          check("a taken port falls back instead of failing", session.flow === "device", session.flow);
+          check("and the session records which grant it is on", session.usedFallback === true, String(session.usedFallback));
+          check("with a code for the user to type", session.userCode === "ABCD-1234", session.userCode);
+          check("and where to type it", /codex\/device$/.test(session.verificationUri ?? ""), session.verificationUri);
+          // Otherwise the user asked for a browser sign-in, got a code, and has
+          // nothing to explain it.
+          check("the reason is surfaced, not swallowed", /already in use/i.test(session.notice ?? ""), (session.notice ?? "").slice(0, 70));
+          check("and it reaches the browser", publicSession(session).notice === session.notice);
+
+          const done = await pollLogin(session.id);
+          check("the fallback grant completes", done.status === "success", done.error ?? done.status);
+          const created = getConnectionById(done.connectionId!)!;
+          made.push(created.id);
+          check("storing the tokens from the fallback's own exchange", created.credentials.accessToken === "code-access", created.credentials.accessToken);
+          // Codex sends the account's plan in the id token; dropping it here left
+          // the connection unable to tell a Plus account from a Free one.
+          check("including the id token the codex backend needs", created.credentials.idToken === "code-id", created.credentials.idToken ?? "(gone)");
+        } finally {
+          (squatter as any).closeAllConnections?.();
+          await new Promise<void>((r) => squatter.close(() => r()));
+        }
+      }
+    } finally {
+      Object.assign(codex.oauth!, original);
+      Object.assign(codex.oauth!.fallback!, originalFallback);
+    }
   }
 } finally {
   for (const id of made) {

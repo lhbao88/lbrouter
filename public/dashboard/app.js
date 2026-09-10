@@ -155,8 +155,37 @@ function renderConnections() {
     return;
   }
 
-  host.innerHTML = state.connections
-    .map((conn) => {
+  // Grouped by provider so several accounts or keys of the same provider read
+  // as one block. Order groups by provider name, and within a group put account
+  // logins first (they are the ones told apart by the account line).
+  const groups = new Map();
+  for (const conn of state.connections) {
+    const key = conn.provider;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(conn);
+  }
+
+  const sortedGroups = [...groups.entries()].sort((a, b) =>
+    (a[1][0].providerName || a[0]).localeCompare(b[1][0].providerName || b[0])
+  );
+
+  host.innerHTML = sortedGroups
+    .map(([provider, conns]) => {
+      // Account logins first — those are the ones the account line distinguishes.
+      conns.sort((a, b) => (a.authType === b.authType ? 0 : a.authType === "oauth" ? -1 : 1));
+      const head = conns[0];
+      const heading = `
+        <div class="conn-group-head">
+          <span class="provider-dot" style="background:${Modal.escape(head.providerColor || "#6b7280")}"></span>
+          <span class="conn-group-name">${Modal.escape(head.providerName || provider)}</span>
+          <span class="conn-group-count">${conns.length} connection${conns.length === 1 ? "" : "s"}</span>
+        </div>`;
+      return `<div class="conn-group">${heading}${conns.map(connectionCard).join("")}</div>`;
+    })
+    .join("");
+}
+
+function connectionCard(conn) {
       const cooling = conn.cooldownUntil && new Date(conn.cooldownUntil) > new Date();
       // Mirror what routing actually skips, so the badge cannot claim a
       // connection is usable when it has no credential to authenticate with.
@@ -178,19 +207,26 @@ function renderConnections() {
         .map((id) => state.proxies.find((p) => p.id === id)?.name)
         .filter(Boolean);
 
+      // The count that matters is what will be routed to, so a list with models
+      // switched off says so rather than overstating what the connection serves.
+      const live = conn.enabledModelCount ?? conn.models.length;
+      const modelCount =
+        live === conn.models.length
+          ? `${live} model${live === 1 ? "" : "s"}`
+          : `${live} of ${conn.models.length} models`;
+
       return `
       <div class="card">
         <div class="card-top">
           <div>
             <div class="card-title">
-              <span class="provider-dot" style="background:${Modal.escape(conn.providerColor || "#6b7280")}"></span>
               ${Modal.escape(conn.label)}
               ${badge}
               <span class="badge badge-info">${conn.authType === "oauth" ? "Account" : "API key"}</span>
             </div>
             <div class="card-meta">
-              <span>${Modal.escape(conn.providerName)}</span>
-              <span>${conn.models.length} model${conn.models.length === 1 ? "" : "s"}</span>
+              ${conn.account ? `<span class="conn-account">${Modal.escape(conn.account)}</span>` : ""}
+              <span>${modelCount}</span>
               <span>weight ${conn.weight} · priority ${conn.priority}</span>
               ${successRate !== null ? `<span>${successRate}% ok over ${conn.stats.totalRequests} req</span>` : "<span>never used</span>"}
               ${conn.stats.avgLatencyMs ? `<span>~${conn.stats.avgLatencyMs}ms</span>` : ""}
@@ -211,10 +247,31 @@ function renderConnections() {
         ${providerOf(conn.provider)?.note ? `<div class="card-note">${Modal.escape(providerOf(conn.provider).note)}</div>` : ""}
         ${cooling ? `<div class="card-note">In cooldown until ${new Date(conn.cooldownUntil).toLocaleTimeString()} — it will be skipped until then. <a href="#" onclick="clearCooldown('${conn.id}');return false">Clear now</a></div>` : ""}
         ${conn.lastError ? `<div class="card-error">${Modal.escape(conn.lastError)}</div>` : ""}
-        ${conn.models.length ? `<div class="chips">${conn.models.slice(0, 8).map((m) => `<span class="chip">${Modal.escape(m.id)}</span>`).join("")}${conn.models.length > 8 ? `<span class="chip">+${conn.models.length - 8} more</span>` : ""}</div>` : ""}
+        ${chipRow(conn)}
       </div>`;
-    })
-    .join("");
+}
+
+/**
+ * The models this connection will serve, as chips.
+ *
+ * Disabled ones are left out entirely: the card is a summary of what the router
+ * will do, and listing a model it has been told to skip only misleads. The tick
+ * marks the ones a per-model test has actually confirmed.
+ */
+function chipRow(conn) {
+  const live = conn.models.filter((m) => m.enabled !== false);
+  if (live.length === 0) return "";
+
+  const shown = live.slice(0, 8).map((m) => {
+    const mark = m.lastTest ? (m.lastTest.ok ? " ✓" : " ✕") : "";
+    const title = m.lastTest
+      ? `${m.lastTest.ok ? "tested ok" : "test failed"} — ${new Date(m.lastTest.at).toLocaleString()}`
+      : "not tested individually";
+    return `<span class="chip" title="${Modal.escape(title)}">${Modal.escape(m.id)}${mark}</span>`;
+  });
+
+  const rest = live.length - shown.length;
+  return `<div class="chips">${shown.join("")}${rest > 0 ? `<span class="chip">+${rest} more</span>` : ""}</div>`;
 }
 
 async function showAddApiKeyConnection() {
@@ -458,12 +515,23 @@ async function testConnection(id, button) {
     const result = await apiPost(`/connections/${id}/test`);
 
     if (result.success) {
-      Toast.ok(`Works — ${result.model} replied in ${result.latencyMs}ms.`);
+      /**
+       * Say when the model that answered is not the one the test started on: the
+       * server refreshes a stale catalogue and retries once, so a pass can be on a
+       * model the user never chose. Reporting only the latency would be true and
+       * still leave them wondering why the list changed under them.
+       */
+      Toast.ok(
+        result.rescanned
+          ? `Works — the stored model list was out of date, so it was refreshed; ${result.model} replied in ${result.latencyMs}ms.`
+          : `Works — ${result.model} replied in ${result.latencyMs}ms.`
+      );
     } else {
       await Modal.info(
         "Test failed",
         `<p>${Modal.escape(result.error || "Unknown error")}</p>` +
           (result.status ? `<p class="field-hint">HTTP ${result.status} · model ${Modal.escape(result.model || "n/a")}</p>` : "") +
+          (result.rescanned ? `<p class="field-hint">The model list was refreshed from the provider and a second model tried; both failed.</p>` : "") +
           (result.hint ? `<div class="card-note">${Modal.escape(result.hint)}</div>` : "")
       );
     }
@@ -480,29 +548,176 @@ async function testConnection(id, button) {
   }
 }
 
+/**
+ * The model manager.
+ *
+ * A scan hands back the provider's whole catalogue — OpenRouter answers with
+ * hundreds — and the old dialog could only show them as a wall of chips, then
+ * replace the entire list through a textarea. So there was no way to ask "does
+ * this one model actually work on my account", and no way to drop the ones that
+ * do not without retyping the rest.
+ *
+ * Each row therefore acts on one model: test it, switch it off, or remove it.
+ * Rows are re-rendered from a local copy of the list that every action updates,
+ * so a 300-row dialog does not refetch the world on each click.
+ */
 async function manageModels(id) {
   const conn = state.connections.find((c) => c.id === id);
   if (!conn) return;
   const provider = providerOf(conn.provider);
 
-  const action = await Modal.custom({
+  let models = conn.models.map((m) => ({ ...m }));
+  let filter = "";
+  let dirty = false;
+
+  const enabledCount = () => models.filter((m) => m.enabled !== false).length;
+
+  function testLabel(model) {
+    if (!model.lastTest) return "";
+    const when = new Date(model.lastTest.at).toLocaleString();
+    return model.lastTest.ok
+      ? `worked in ${model.lastTest.latencyMs}ms · ${when}`
+      : `failed · ${when}`;
+  }
+
+  await Modal.custom({
     title: "Models",
-    subtitle: `${conn.label} — ${conn.models.length} model${conn.models.length === 1 ? "" : "s"} available for combos.`,
-    body:
-      `<p>brouter needs to know which models this account can serve. Scanning asks the provider directly; manual entry is for providers that do not publish a list.</p>` +
-      (conn.models.length
-        ? `<div class="chips">${conn.models.map((m) => `<span class="chip">${Modal.escape(m.id)}</span>`).join("")}</div>`
-        : '<div class="card-note">No models yet — scan or enter them to use this connection in a combo.</div>'),
+    subtitle: `${conn.label} — ${provider?.name || conn.provider}`,
     wide: true,
     buttons: [
       { label: "Close", variant: "ghost", value: null },
-      { label: "Enter manually", variant: "secondary", value: "manual" },
+      { label: "Add manually", variant: "secondary", value: "manual" },
       ...(provider?.canScanModels ? [{ label: "Scan from provider", variant: "primary", value: "scan" }] : []),
     ],
-  });
+    onMount: (body, { close }) => {
+      body.innerHTML = `
+        <p>Only enabled models are routed to and offered when building a combo. Testing one sends it a real one-word request on this connection.</p>
+        <div class="model-tools">
+          <input type="text" placeholder="Filter by id…" data-role="filter">
+          <span class="model-count" data-role="count"></span>
+        </div>
+        <div class="model-list" data-role="list"></div>`;
 
-  if (action === "scan") await refreshModels(id);
-  if (action === "manual") await editModelsManually(id);
+      const list = body.querySelector('[data-role="list"]');
+      const count = body.querySelector('[data-role="count"]');
+      const filterInput = body.querySelector('[data-role="filter"]');
+
+      function render() {
+        count.textContent = `${enabledCount()} of ${models.length} enabled`;
+
+        const visible = models.filter((m) => m.id.toLowerCase().includes(filter));
+
+        if (models.length === 0) {
+          list.innerHTML = `<div class="model-empty">No models yet. ${
+            provider?.canScanModels ? "Scan the provider" : "Add them manually"
+          } to use this connection in a combo.</div>`;
+          return;
+        }
+        if (visible.length === 0) {
+          list.innerHTML = `<div class="model-empty">Nothing matches “${Modal.escape(filter)}”.</div>`;
+          return;
+        }
+
+        list.innerHTML = visible
+          .map((m) => {
+            const off = m.enabled === false;
+            const dot = m.lastTest ? (m.lastTest.ok ? "ok" : "bad") : "";
+            return `
+            <div class="model-row${off ? " is-off" : ""}" data-id="${Modal.escape(m.id)}">
+              <span class="model-dot ${dot}" title="${Modal.escape(m.lastTest ? testLabel(m) : "never tested")}"></span>
+              <span class="model-id" title="${Modal.escape(m.id)}">${Modal.escape(m.id)}</span>
+              <span class="model-note">${Modal.escape(off ? "disabled" : testLabel(m))}</span>
+              <button class="btn btn-secondary btn-sm" data-act="test">Test</button>
+              <button class="btn btn-ghost btn-sm" data-act="toggle">${off ? "Enable" : "Disable"}</button>
+              <button class="btn btn-ghost btn-sm" data-act="remove" title="Remove from this list">✕</button>
+            </div>`;
+          })
+          .join("");
+      }
+
+      filterInput.addEventListener("input", () => {
+        filter = filterInput.value.trim().toLowerCase();
+        render();
+      });
+
+      list.addEventListener("click", async (event) => {
+        const button = event.target.closest("button[data-act]");
+        if (!button) return;
+        const modelId = button.closest(".model-row").dataset.id;
+        const model = models.find((m) => m.id === modelId);
+        if (!model) return;
+
+        const act = button.dataset.act;
+
+        if (act === "test") {
+          const original = button.textContent;
+          button.disabled = true;
+          button.textContent = "…";
+          try {
+            const result = await apiPost(`/connections/${id}/models/test`, { model: modelId });
+            model.lastTest = result.lastTest;
+            dirty = true;
+            render();
+            if (result.success) {
+              Toast.ok(`${modelId} replied in ${result.latencyMs}ms.`);
+            } else {
+              await Modal.info(
+                `${modelId} failed`,
+                `<p>${Modal.escape(result.error || "Unknown error")}</p>` +
+                  (result.status ? `<p class="field-hint">HTTP ${result.status}</p>` : "") +
+                  (result.hint ? `<div class="card-note">${Modal.escape(result.hint)}</div>` : "")
+              );
+            }
+          } catch (error) {
+            Toast.err(error.message);
+            button.disabled = false;
+            button.textContent = original;
+          }
+          return;
+        }
+
+        if (act === "toggle") {
+          const enabled = model.enabled === false;
+          try {
+            await apiPatch(`/connections/${id}/models`, { model: modelId, enabled });
+            model.enabled = enabled;
+            dirty = true;
+            render();
+          } catch (error) {
+            Toast.err(error.message);
+          }
+          return;
+        }
+
+        if (act === "remove") {
+          // Removing is the destructive one — a scan brings a disabled model
+          // back with its state, but a removed one loses its test history.
+          const ok = await Modal.confirm(
+            "Remove this model?",
+            `${modelId} will be dropped from ${conn.label}. Scanning the provider again will bring it back, without its test result. Use Disable to keep it in the list.`
+          );
+          if (!ok) return;
+          const next = models.filter((m) => m.id !== modelId);
+          try {
+            const saved = await apiPut(`/connections/${id}/models`, { models: next });
+            models = saved.models.map((m) => ({ ...m }));
+            dirty = true;
+            render();
+          } catch (error) {
+            Toast.err(error.message);
+          }
+        }
+      });
+
+      render();
+    },
+  }).then(async (action) => {
+    // The card behind the dialog counts models and the combo picker reads them,
+    // so both are stale the moment anything in here changed.
+    if (dirty) await refreshAll();
+    if (action === "scan") await refreshModels(id);
+    if (action === "manual") await editModelsManually(id);
+  });
 }
 
 async function refreshModels(id, quiet) {
@@ -519,6 +734,9 @@ async function refreshModels(id, quiet) {
           (result.error ? `<div class="card-error">${Modal.escape(result.error)}</div>` : "")
       );
     }
+    // Straight back to the manager: a scan is almost always the first half of
+    // "now let me turn off the ones I do not want".
+    if (!quiet) await manageModels(id);
   } catch (error) {
     Toast.err(error.message);
   }
@@ -537,7 +755,7 @@ async function editModelsManually(id) {
         type: "textarea",
         rows: 8,
         value: conn.models.map((m) => m.id).join("\n"),
-        hint: "Use the exact id the provider expects, e.g. <code>gpt-4o-mini</code> or <code>claude-sonnet-4-20250514</code>.",
+        hint: "Use the exact id the provider expects, e.g. <code>gpt-4o-mini</code> or <code>claude-sonnet-4-20250514</code>. Removing a line drops that model; the ones you keep hold on to their on/off state and test result.",
       },
     ],
     { submitLabel: "Save models" }
@@ -551,6 +769,7 @@ async function editModelsManually(id) {
     await apiPut(`/connections/${id}/models`, { models });
     Toast.ok(`Saved ${models.length} models.`);
     await refreshAll();
+    await manageModels(id);
   } catch (error) {
     Modal.alert("Could not save models", error.message);
   }
@@ -668,12 +887,23 @@ async function runOAuthSession(session) {
   const provider = providerOf(session.provider);
   let stopped = false;
 
+  /**
+   * The server may have started a different grant than the provider's usual one —
+   * a device code because the port its browser login demands was taken. A user who
+   * clicked "sign in" and got a code to type is owed the reason.
+   */
+  const notice = session.notice
+    ? `<p class="notice">${Modal.escape(session.notice)}</p>`
+    : "";
+
   const body =
     session.flow === "device"
-      ? `<p>Open <a href="${session.verificationUri}" target="_blank" rel="noopener">${new URL(session.verificationUri).host}</a> and enter this code:</p>
+      ? `${notice}
+         <p>Open <a href="${session.verificationUri}" target="_blank" rel="noopener">${new URL(session.verificationUri).host}</a> and enter this code:</p>
          <div class="big-code">${Modal.escape(session.userCode)}</div>
          <p class="field-hint" id="oauthStatus"><span class="spinner"></span> Waiting for you to approve…</p>`
-      : `<p>${article(provider?.name || "provider")} ${Modal.escape(provider?.name || "provider")} sign-in page has opened in a new tab. Approve access there and come back.</p>
+      : `${notice}
+         <p>${article(provider?.name || "provider")} ${Modal.escape(provider?.name || "provider")} sign-in page has opened in a new tab. Approve access there and come back.</p>
          <p class="field-hint">If nothing opened, <a href="${session.authUrl}" target="_blank" rel="noopener">open it manually</a>.</p>
          <p class="field-hint" id="oauthStatus"><span class="spinner"></span> Waiting for approval…</p>`;
 
@@ -722,8 +952,18 @@ async function runOAuthSession(session) {
   const result = await dialog;
   stopped = true;
 
-  // The user cancelled while a PKCE tab may still complete server-side.
-  if (result === null) await refreshAll();
+  /**
+   * Cancelling has to tell the server, not just close the dialog. A login that
+   * borrows a fixed local port (Codex's 1455) keeps holding it until the session
+   * expires minutes later, and the next attempt then fails on brouter's own
+   * abandoned listener. Best effort: if the session is already gone, so is the port.
+   */
+  if (result === null) {
+    try {
+      await apiDelete(`/oauth/session/${session.id}`);
+    } catch {}
+    await refreshAll();
+  }
 }
 
 // ── Combos ─────────────────────────────────────────────────────────────────
@@ -1031,49 +1271,186 @@ function renderKeys() {
     return;
   }
 
-  host.innerHTML = state.keys
-    .map(
-      (key) => `
+  host.innerHTML = state.keys.map(keyCard).join("");
+}
+
+/** One API-key card, including any policy the key carries. */
+function keyCard(key) {
+  const expired = key.expiresAt && new Date(key.expiresAt) <= new Date();
+  const badge = !key.enabled
+    ? '<span class="badge badge-off">Disabled</span>'
+    : expired
+    ? '<span class="badge badge-err">Expired</span>'
+    : '<span class="badge badge-ok">Active</span>';
+
+  // Only the caps that are actually set are worth showing, each as "used/limit".
+  const limits = [];
+  if (key.requestLimit != null) {
+    limits.push(`${key.requestCount}/${key.requestLimit} req`);
+  }
+  if (key.tokenLimit != null) {
+    limits.push(`${formatCount(key.tokensUsed)}/${formatCount(key.tokenLimit)} tokens`);
+  }
+
+  const scope = [];
+  if (key.allowedModels?.length) scope.push(`${key.allowedModels.length} model${key.allowedModels.length === 1 ? "" : "s"}`);
+  if (key.allowedCombos?.length) scope.push(`${key.allowedCombos.length} combo${key.allowedCombos.length === 1 ? "" : "s"}`);
+
+  return `
     <div class="card">
       <div class="card-top">
         <div>
           <div class="card-title">
             ${Modal.escape(key.label)}
-            ${key.enabled ? '<span class="badge badge-ok">Active</span>' : '<span class="badge badge-off">Disabled</span>'}
+            ${badge}
           </div>
           <div class="card-meta">
             <span><code>${Modal.escape(key.keyPreview || "br_…")}</code></span>
             <span>${key.requestCount} request${key.requestCount === 1 ? "" : "s"}</span>
             <span>${key.lastUsedAt ? `last used ${new Date(key.lastUsedAt).toLocaleString()}` : "never used"}</span>
+            ${key.expiresAt ? `<span>${expired ? "expired" : "expires"} ${new Date(key.expiresAt).toLocaleString()}</span>` : ""}
+            ${limits.map((l) => `<span>${l}</span>`).join("")}
+            ${scope.length ? `<span>limited to ${scope.join(" + ")}</span>` : ""}
           </div>
         </div>
         <div class="card-actions">
+          <button class="btn btn-ghost btn-sm" onclick="showEditKey('${key.id}')">Edit</button>
           <button class="btn btn-ghost btn-sm" onclick="toggleKey('${key.id}', ${!key.enabled})">${key.enabled ? "Disable" : "Enable"}</button>
           <button class="btn btn-danger btn-sm" onclick="removeKey('${key.id}')">Delete</button>
         </div>
       </div>
-    </div>`
-    )
-    .join("");
+    </div>`;
+}
+
+/** Compact large counts (12000 → 12k) so a token cap fits on the meta line. */
+function formatCount(n) {
+  if (n == null) return "—";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n % 1_000 ? 1 : 0)}k`;
+  return String(n);
+}
+
+/**
+ * Build the scope checklist groups (models grouped by connection, then combos)
+ * shared by the create and edit key forms. Values are stored exactly as the
+ * gateway matches them: models as `alias/model-id`, combos as their bare name.
+ */
+async function keyScopeGroups() {
+  const modelGroups = await loadAvailableModels();
+  const groups = modelGroups.map((g) => ({ label: g.label, items: g.items }));
+  if (state.combos.length) {
+    groups.push({
+      label: "Combos",
+      items: state.combos.map((c) => ({ value: `@${c.name}`, label: `@${c.name}` })),
+    });
+  }
+  return groups;
+}
+
+/** Whole days from now until an ISO instant, floored at 0 — for prefilling. */
+function daysUntil(iso) {
+  const ms = new Date(iso).getTime() - Date.now();
+  return ms > 0 ? Math.ceil(ms / 86_400_000) : 0;
+}
+
+/**
+ * Collect the optional policy fields common to creating and editing a key:
+ * expiry (as days from now), model/combo scope, and request/token caps.
+ * Returns the policy patch, or null if the dialog was cancelled.
+ */
+async function keyPolicyForm({ title, submitLabel, key }) {
+  let scopeGroups = [];
+  try {
+    scopeGroups = await keyScopeGroups();
+  } catch {
+    // A scope picker is a nicety; if models can't load, offer the rest anyway.
+    scopeGroups = [];
+  }
+
+  // Pre-select the scope this key already has, keeping any entry whose source
+  // connection/combo has since disappeared so editing never silently drops it.
+  const selectedScope = [
+    ...(key?.allowedModels || []),
+    ...(key?.allowedCombos || []).map((name) => `@${name}`),
+  ];
+  const known = new Set(scopeGroups.flatMap((g) => g.items.map((i) => i.value)));
+  const missing = selectedScope.filter((v) => !known.has(v));
+  if (missing.length) {
+    scopeGroups.push({ label: "No longer available", items: missing.map((v) => ({ value: v, label: v })) });
+  }
+
+  const fields = [
+    { name: "label", label: "Label", placeholder: "e.g. Cursor, my-script", value: key?.label || "" },
+    {
+      name: "expiresInDays",
+      label: "Expires in (days)",
+      type: "number",
+      min: 1,
+      value: key?.expiresAt ? daysUntil(key.expiresAt) : undefined,
+      placeholder: "Leave blank to never expire",
+      hint: "Optional. After this many days the key stops working.",
+    },
+    {
+      name: "scope",
+      label: "Limit to models / combos",
+      type: "checklist",
+      searchable: true,
+      groups: scopeGroups,
+      value: selectedScope,
+      emptyText: "Add a connection or combo first to scope a key.",
+      hint: "Optional. Leave everything unchecked to allow all models and combos.",
+    },
+    {
+      name: "requestLimit",
+      label: "Request limit",
+      type: "number",
+      min: 1,
+      value: key?.requestLimit ?? undefined,
+      placeholder: "Leave blank for unlimited",
+      hint: "Optional. Total requests this key may ever make.",
+    },
+    {
+      name: "tokenLimit",
+      label: "Token limit",
+      type: "number",
+      min: 1,
+      value: key?.tokenLimit ?? undefined,
+      placeholder: "Leave blank for unlimited",
+      hint: "Optional. Total prompt+completion tokens this key may ever use.",
+    },
+  ];
+
+  const values = await Modal.form(title, fields, { submitLabel });
+  if (!values) return null;
+
+  const scope = values.scope || [];
+  const allowedCombos = scope.filter((v) => v.startsWith("@")).map((v) => v.slice(1));
+  const allowedModels = scope.filter((v) => !v.startsWith("@"));
+
+  return {
+    label: values.label,
+    // null clears the field; the backend keeps a field it never receives, so we
+    // always send these so an edit can also remove a previously-set policy.
+    expiresAt:
+      values.expiresInDays == null
+        ? null
+        : new Date(Date.now() + values.expiresInDays * 86_400_000).toISOString(),
+    allowedModels,
+    allowedCombos,
+    requestLimit: values.requestLimit == null ? null : values.requestLimit,
+    tokenLimit: values.tokenLimit == null ? null : values.tokenLimit,
+  };
 }
 
 async function showAddApiKey() {
-  const values = await Modal.form(
-    "Create an API key",
-    [
-      { name: "label", label: "Label", placeholder: "e.g. Cursor, my-script", value: "" },
-      {
-        type: "info",
-        html: '<p class="field-hint">The key is shown once and stored only as a hash. Copy it before closing.</p>',
-      },
-    ],
-    { submitLabel: "Create key" }
-  );
-
-  if (!values) return;
+  const policy = await keyPolicyForm({
+    title: "Create an API key",
+    submitLabel: "Create key",
+  });
+  if (!policy) return;
 
   try {
-    const result = await apiPost("/keys", { label: values.label });
+    const result = await apiPost("/keys", policy);
     await refreshAll();
 
     // Copy from inside the reveal, so a clipboard failure does not stack a
@@ -1110,6 +1487,26 @@ async function showAddApiKey() {
     });
   } catch (error) {
     Modal.alert("Could not create key", error.message);
+  }
+}
+
+async function showEditKey(id) {
+  const key = state.keys.find((k) => k.id === id);
+  if (!key) return;
+
+  const policy = await keyPolicyForm({
+    title: `Edit ${key.label}`,
+    submitLabel: "Save changes",
+    key,
+  });
+  if (!policy) return;
+
+  try {
+    await apiPatch(`/keys/${id}`, policy);
+    Toast.ok("Saved.");
+    await refreshAll();
+  } catch (error) {
+    Modal.alert("Could not save key", error.message);
   }
 }
 

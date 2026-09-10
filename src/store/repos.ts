@@ -485,6 +485,31 @@ export function recordConnectionResult(
   );
 }
 
+/**
+ * Fold a manual test's verdict into the failure streak, and nothing else.
+ *
+ * The "Failing" badge and the balancer's penalty both read consecutiveFailures,
+ * which only real traffic used to touch — so a connection that had failed once
+ * kept its red badge through every successful test, with no way to clear it but
+ * to send it live traffic. A test is not traffic, though: it must not move
+ * totalRequests, the success rate or the latency average, or a few clicks would
+ * rewrite the numbers the dashboard reports.
+ */
+export function recordConnectionProbe(id: string, ok: boolean): void {
+  const existing = getConnectionById(id);
+  if (!existing) return;
+
+  const prev = existing.stats;
+  const consecutiveFailures = ok ? 0 : prev.consecutiveFailures + 1;
+  if (consecutiveFailures === prev.consecutiveFailures) return;
+
+  const db = getDb();
+  db.prepare("UPDATE connections SET stats = ? WHERE id = ?").run(
+    JSON.stringify({ ...prev, consecutiveFailures }),
+    id
+  );
+}
+
 export function deleteConnection(id: string): boolean {
   const db = getDb();
   const result = db.prepare("DELETE FROM connections WHERE id = ?").run(id);
@@ -603,6 +628,17 @@ export function deleteCombo(name: string): boolean {
 // API Keys
 // ────────────────────────────────────────────────────────────────────────────────
 
+/** Parse a JSON array column that may be null (a pre-migration row) or malformed. */
+function jsonArray(raw: unknown): string[] {
+  if (typeof raw !== "string" || !raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v) => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 function rowToApiKey(row: any): ApiKey {
   return {
     id: row.id,
@@ -612,11 +648,54 @@ function rowToApiKey(row: any): ApiKey {
     lastUsedAt: row.lastUsedAt ?? null,
     requestCount: row.requestCount ?? 0,
     enabled: row.enabled === undefined ? true : row.enabled === 1,
+    expiresAt: row.expiresAt ?? null,
+    allowedModels: jsonArray(row.allowedModels),
+    allowedCombos: jsonArray(row.allowedCombos),
+    requestLimit: row.requestLimit ?? null,
+    tokenLimit: row.tokenLimit ?? null,
+    tokensUsed: row.tokensUsed ?? 0,
     createdAt: row.createdAt,
   };
 }
 
-export function createApiKey(label: string): { key: string; apiKey: ApiKey } {
+/** The optional policy a key can be created or updated with. */
+export interface ApiKeyPolicy {
+  expiresAt?: string | null;
+  allowedModels?: string[];
+  allowedCombos?: string[];
+  requestLimit?: number | null;
+  tokenLimit?: number | null;
+}
+
+/** Keep only sane, positive integer limits; anything else means "no limit". */
+function normaliseLimit(value: unknown): number | null {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : null;
+}
+
+/**
+ * A future ISO timestamp, or null. A past or garbage value is treated as no
+ * expiry: you can only ever *set* an expiry in the future, and a key set that
+ * way lapses on its own once the clock passes it. Storing a past instant would
+ * mint a key that is dead on arrival — almost always a client mistake, not an
+ * intent — so it is dropped rather than honoured.
+ */
+function normaliseExpiry(value: unknown): string | null {
+  if (typeof value !== "string" || !value) return null;
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) return null;
+  return at.toISOString();
+}
+
+function normaliseStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((v) => typeof v === "string" && v.trim()).map((v) => v.trim()))];
+}
+
+export function createApiKey(
+  label: string,
+  policy: ApiKeyPolicy = {}
+): { key: string; apiKey: ApiKey } {
   const db = getDb();
   const key = `br_${randomBytes(24).toString("hex")}`;
   const keyHash = sha256(key);
@@ -624,10 +703,30 @@ export function createApiKey(label: string): { key: string; apiKey: ApiKey } {
   const id = randomBytes(8).toString("hex");
   const now = new Date().toISOString();
 
+  const expiresAt = normaliseExpiry(policy.expiresAt);
+  const allowedModels = normaliseStringList(policy.allowedModels);
+  const allowedCombos = normaliseStringList(policy.allowedCombos);
+  const requestLimit = normaliseLimit(policy.requestLimit);
+  const tokenLimit = normaliseLimit(policy.tokenLimit);
+
   db.prepare(`
-    INSERT INTO api_keys (id, keyHash, label, keyPreview, lastUsedAt, requestCount, enabled, createdAt)
-    VALUES (?, ?, ?, ?, NULL, 0, 1, ?)
-  `).run(id, keyHash, label, keyPreview, now);
+    INSERT INTO api_keys (
+      id, keyHash, label, keyPreview, lastUsedAt, requestCount, enabled,
+      expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, tokensUsed, createdAt
+    )
+    VALUES (?, ?, ?, ?, NULL, 0, 1, ?, ?, ?, ?, ?, 0, ?)
+  `).run(
+    id,
+    keyHash,
+    label,
+    keyPreview,
+    expiresAt,
+    JSON.stringify(allowedModels),
+    JSON.stringify(allowedCombos),
+    requestLimit,
+    tokenLimit,
+    now
+  );
 
   return {
     key,
@@ -639,30 +738,65 @@ export function createApiKey(label: string): { key: string; apiKey: ApiKey } {
       lastUsedAt: null,
       requestCount: 0,
       enabled: true,
+      expiresAt,
+      allowedModels,
+      allowedCombos,
+      requestLimit,
+      tokenLimit,
+      tokensUsed: 0,
       createdAt: now,
     },
   };
 }
 
-export function validateApiKey(key: string): ApiKey | null {
+/**
+ * Why a key was refused, or null if it may proceed. Model/combo scoping is not
+ * decided here — that needs the request's model string and is checked by the
+ * gateway after resolution.
+ */
+export type ApiKeyRejection = "disabled" | "expired" | "request_limit" | "token_limit";
+
+/**
+ * Look a key up and count the request against it.
+ *
+ * Returns the key row plus any rejection reason. The row is returned even when
+ * rejected so the caller can word the 401/429 precisely; only a hash miss
+ * returns null. The request counter is advanced on every accepted request (the
+ * one thing that must happen before the limit can ever be reached again), but
+ * never once a limit has already been hit — otherwise a blocked key's counter
+ * would climb forever.
+ */
+export function validateApiKey(key: string): { apiKey: ApiKey; rejection: ApiKeyRejection | null } | null {
   const db = getDb();
   const keyHash = sha256(key);
   const row = db.prepare("SELECT * FROM api_keys WHERE keyHash = ?").get(keyHash) as any;
   if (!row) return null;
 
   const apiKey = rowToApiKey(row);
-  if (!apiKey.enabled) return null;
 
-  // Track usage (best effort — never block the request on this)
+  const rejection = apiKeyRejection(apiKey);
+  if (rejection) return { apiKey, rejection };
+
+  // Accepted: count the request. Best effort — never block on the write.
   try {
     db.prepare(
       "UPDATE api_keys SET lastUsedAt = ?, requestCount = requestCount + 1 WHERE id = ?"
     ).run(new Date().toISOString(), apiKey.id);
+    apiKey.requestCount += 1;
   } catch {
     /* ignore */
   }
 
-  return apiKey;
+  return { apiKey, rejection: null };
+}
+
+/** The key-level gate: enabled, not expired, within request and token caps. */
+function apiKeyRejection(apiKey: ApiKey): ApiKeyRejection | null {
+  if (!apiKey.enabled) return "disabled";
+  if (apiKey.expiresAt && new Date(apiKey.expiresAt).getTime() <= Date.now()) return "expired";
+  if (apiKey.requestLimit !== null && apiKey.requestCount >= apiKey.requestLimit) return "request_limit";
+  if (apiKey.tokenLimit !== null && apiKey.tokensUsed >= apiKey.tokenLimit) return "token_limit";
+  return null;
 }
 
 export function getAllApiKeys(): ApiKey[] {
@@ -676,13 +810,55 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
   const row = db.prepare("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
   if (!row) return null;
 
-  const updated = { ...rowToApiKey(row), ...data };
-  db.prepare("UPDATE api_keys SET label = ?, enabled = ? WHERE id = ?").run(
+  const current = rowToApiKey(row);
+  const updated: ApiKey = {
+    ...current,
+    ...data,
+    // Re-normalise anything the caller may have set, so a bad value can never be
+    // written through — an empty expiry means "clear it", a zero limit means
+    // "no limit". Fields absent from `data` keep their current value.
+    expiresAt: "expiresAt" in data ? normaliseExpiry(data.expiresAt) : current.expiresAt,
+    allowedModels: "allowedModels" in data ? normaliseStringList(data.allowedModels) : current.allowedModels,
+    allowedCombos: "allowedCombos" in data ? normaliseStringList(data.allowedCombos) : current.allowedCombos,
+    requestLimit: "requestLimit" in data ? normaliseLimit(data.requestLimit) : current.requestLimit,
+    tokenLimit: "tokenLimit" in data ? normaliseLimit(data.tokenLimit) : current.tokenLimit,
+  };
+
+  db.prepare(`
+    UPDATE api_keys SET
+      label = ?, enabled = ?, expiresAt = ?, allowedModels = ?, allowedCombos = ?,
+      requestLimit = ?, tokenLimit = ?
+    WHERE id = ?
+  `).run(
     updated.label,
     updated.enabled ? 1 : 0,
+    updated.expiresAt,
+    JSON.stringify(updated.allowedModels),
+    JSON.stringify(updated.allowedCombos),
+    updated.requestLimit,
+    updated.tokenLimit,
     id
   );
   return updated;
+}
+
+/**
+ * Add to a key's running token total, for the per-key token cap.
+ *
+ * Called from the strategy layer once a request's usage is known — the same
+ * place the usage log is written. Best effort: a failed write must never break
+ * a response that already succeeded upstream, and a key with no cap still
+ * accrues a total so a cap added later starts from a real number.
+ */
+export function addApiKeyTokens(id: string | null, tokens: number): void {
+  if (!id || !Number.isFinite(tokens) || tokens <= 0) return;
+  try {
+    getDb()
+      .prepare("UPDATE api_keys SET tokensUsed = tokensUsed + ? WHERE id = ?")
+      .run(Math.floor(tokens), id);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function deleteApiKey(id: string): boolean {
@@ -719,6 +895,11 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     data.error ?? null,
     data.apiKeyId ?? null
   );
+
+  // A combo makes several upstream calls per client request, so counting tokens
+  // here — once per upstream call — is what the per-key token cap is meant to
+  // measure: the total the key actually caused, not the number of requests.
+  addApiKeyTokens(data.apiKeyId ?? null, (data.promptTokens ?? 0) + (data.completionTokens ?? 0));
 }
 
 /** A usage row plus the label of the key that made the request, for display. */

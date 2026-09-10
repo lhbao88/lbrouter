@@ -16,6 +16,8 @@ import { assembleCompletion } from "../src/translate/stream.js";
 import { fromOpenAI } from "../src/translate/openai.js";
 import { getExecutor } from "../src/executors/index.js";
 import { decodeJwtPayload } from "../src/executors/codex.js";
+import { getRegistryEntry, PROVIDERS } from "../src/providers/index.js";
+import { enabledModels } from "../src/services/models.js";
 
 let pass = 0;
 let fail = 0;
@@ -479,13 +481,92 @@ check("a malformed token does not throw", decodeJwtPayload("not-a-jwt") === null
 check("an undefined token does not throw", decodeJwtPayload(undefined) === null);
 check("a valid payload decodes", decodeJwtPayload(jwt({ a: 1 }))?.a === 1);
 
-const body = codex.transformRequest("gpt-5-codex", toResponses(fromOpenAI({ model: "x", messages: [{ role: "user", content: "hi" }] })), true, {});
-check("a session id is added", typeof body.session_id === "string" && body.session_id.length > 0, String(body.session_id));
-check("store is stripped for this endpoint", body.store === undefined);
-check("the model is set from the target", body.model === "gpt-5-codex");
+/**
+ * The body the backend actually accepts.
+ *
+ * Every one of these was verified against the live endpoint, and each is a flat
+ * 400 on its own: `{"detail":"Store must be set to false"}` when store is absent
+ * or true, `{"detail":"Unsupported parameter: session_id"}` when a session id is
+ * supplied (which an earlier version of this executor did), and
+ * `{"detail":"Unsupported parameter: <name>"}` for each of the rest. They are
+ * asserted individually because they fail individually — one survivor is enough
+ * to break every request through the connection.
+ */
+const body = codex.transformRequest(
+  "gpt-5.6-luna",
+  toResponses(
+    fromOpenAI({
+      model: "x",
+      messages: [{ role: "user", content: "hi" }],
+      max_tokens: 64,
+      temperature: 0.5,
+      top_p: 0.9,
+      user: "u",
+      metadata: { a: "b" },
+      service_tier: "auto",
+      truncation: "auto",
+      max_tool_calls: 4,
+      top_logprobs: 0,
+      session_id: "leftover",
+    } as any)
+  ),
+  true,
+  {}
+);
+check("store is present and false", body.store === false, String(body.store));
+check("no session id is sent", body.session_id === undefined, String(body.session_id));
+check("max_output_tokens is dropped", body.max_output_tokens === undefined, String(body.max_output_tokens));
+check("temperature is dropped", body.temperature === undefined);
+check("top_p is dropped", body.top_p === undefined);
+check("user is dropped", body.user === undefined);
+check("metadata is dropped", body.metadata === undefined);
+check("service_tier is dropped", body.service_tier === undefined);
+check("truncation is dropped", body.truncation === undefined);
+check("max_tool_calls is dropped", body.max_tool_calls === undefined);
+check("top_logprobs is dropped", body.top_logprobs === undefined);
+check("the model is set from the target", body.model === "gpt-5.6-luna");
 check("stream is set", body.stream === true);
 // stream_options is a chat-completions parameter; /responses rejects it.
 check("stream_options is not added for responses", body.stream_options === undefined);
+// The fields the endpoint does accept have to survive the pruning.
+check("the conversation survives", Array.isArray(body.input) && body.input.length === 1, JSON.stringify(body.input));
+
+/**
+ * An explicit `store:true` is overridden rather than forwarded.
+ *
+ * `toResponses` honours a caller's own choice, which is right for every other
+ * /responses endpoint; here it is a 400 for the whole request, so not honouring it
+ * is the only way to serve the call at all.
+ */
+const stored = codex.transformRequest(
+  "gpt-5.6-luna",
+  toResponses(fromOpenAI({ model: "x", messages: [], store: true } as any)),
+  true,
+  {}
+);
+check("an explicit store:true is overridden", stored.store === false, String(stored.store));
+
+// ── The catalogue, which is keyed `slug` and gated on a client version ──
+{
+  const entry = getRegistryEntry("codex")!;
+  check("codex advertises a models url", Boolean(PROVIDERS.codex.modelsUrl), String(PROVIDERS.codex.modelsUrl));
+  check(
+    "the curated list holds no public OpenAI ids",
+    entry.models.every((m) => !["gpt-5", "gpt-5-codex", "codex-mini-latest"].includes(m.id)),
+    entry.models.map((m) => m.id).join(",")
+  );
+  check("the curated list leads with a listed model", entry.models[0]?.id === "gpt-5.6-terra", entry.models[0]?.id);
+  check(
+    "the hidden models are listed but off",
+    entry.models.find((m) => m.id === "gpt-reserve")?.enabled === false &&
+      entry.models.find((m) => m.id === "codex-auto-review")?.enabled === false
+  );
+  check(
+    "the connection test would not pick a hidden model",
+    !["gpt-reserve", "codex-auto-review"].includes(enabledModels(entry.models)[0]?.id ?? ""),
+    enabledModels(entry.models)[0]?.id
+  );
+}
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 8. End to end through the router
@@ -508,6 +589,23 @@ function responsesUpstream(): Promise<{ server: Server; port: number; seen: any[
         if (payload.messages || payload.max_tokens !== undefined || payload.stream === false) {
           res.writeHead(400, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: { message: "Unsupported parameter", type: "invalid_request_error" } }));
+          return;
+        }
+
+        /**
+         * And what it does with the two fields that broke every codex request:
+         * `store` absent or true, and a `session_id` it no longer accepts. Both
+         * answer `{"detail": …}` rather than the `{"error":{"message"}}` shape
+         * every other provider uses, which is why the executor reads `detail`.
+         */
+        if (payload.store !== false) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ detail: "Store must be set to false" }));
+          return;
+        }
+        if (payload.session_id !== undefined) {
+          res.writeHead(400, { "content-type": "application/json" });
+          res.end(JSON.stringify({ detail: "Unsupported parameter: session_id" }));
           return;
         }
 
@@ -568,9 +666,9 @@ try {
   check("the reassembled reply reports usage", nonStreamingBody?.usage?.prompt_tokens === 21, JSON.stringify(nonStreamingBody?.usage));
   check("the upstream received input, not messages", seen[0]?.input !== undefined && seen[0]?.messages === undefined, Object.keys(seen[0] ?? {}).join(","));
   check("the upstream was asked to stream anyway", seen[0]?.stream === true, String(seen[0]?.stream));
-  check("max_tokens was translated, not forwarded", seen[0]?.max_output_tokens === 64 && seen[0]?.max_tokens === undefined, JSON.stringify(seen[0]?.max_output_tokens));
-  check("the session id reached the upstream", typeof seen[0]?.session_id === "string", String(seen[0]?.session_id));
-  check("store was stripped before sending", seen[0]?.store === undefined);
+  check("max_tokens was translated, not forwarded", seen[0]?.max_output_tokens === undefined && seen[0]?.max_tokens === undefined, JSON.stringify(seen[0]?.max_output_tokens));
+  check("no session id reached the upstream", seen[0]?.session_id === undefined, String(seen[0]?.session_id));
+  check("store:false reached the upstream", seen[0]?.store === false, String(seen[0]?.store));
 
   const streaming = await executeFallback(
     targets,

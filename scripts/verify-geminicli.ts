@@ -2,7 +2,7 @@
  * Regressions for Gemini CLI, which reaches Gemini through the Code Assist API
  * rather than the public one.
  *
- * Three things differ from every other Gemini path and each fails in a way that
+ * Four things differ from every other Gemini path and each fails in a way that
  * is hard to read from the outside:
  *
  *  - the method is part of the URL and the model is part of the body. Inheriting
@@ -14,9 +14,11 @@
  *    of per token turns one round trip into three on every call.
  *  - the reply is nested under `response`. Left wrapped, the translate layer
  *    finds no `candidates` and every reply is silently empty.
+ *  - traffic and account questions go to *different hosts*, and the failure when
+ *    they are confused is a 429 that reads like an exhausted quota.
  *
- * The network is faked with undici's MockAgent: the host is fixed and the point
- * is to assert exactly what reaches cloudcode-pa.googleapis.com.
+ * The network is faked with undici's MockAgent: the hosts are fixed and the point
+ * is to assert exactly what reaches each of them.
  */
 import { MockAgent, setGlobalDispatcher } from "undici";
 import { getExecutor, GeminiCliExecutor } from "../src/executors/index.js";
@@ -39,19 +41,33 @@ function check(label: string, cond: boolean, detail = "") {
 
 const agent = new MockAgent();
 setGlobalDispatcher(agent);
+/**
+ * Two pools, because the split is the thing under test.
+ *
+ * `cloudcode-pa` answers generate/stream for a personal account with a bare 429
+ * — no `error.details`, and the catalogue reports the quota untouched — so
+ * traffic goes to `daily-cloudcode-pa` while `loadCodeAssist`/`onboardUser` stay
+ * on the plain host, matching Antigravity. A request that lands on the wrong pool
+ * here has no interceptor and throws, which is the assertion.
+ */
+const daily = agent.get("https://daily-cloudcode-pa.googleapis.com");
 const cloudcode = agent.get("https://cloudcode-pa.googleapis.com");
 
-/** Every request seen, by method name, with its parsed body. */
-const seen: Array<{ path: string; method: string; body: any; headers: any }> = [];
-function record(opts: any) {
-  let body: any = null;
-  try {
-    body = opts.body ? JSON.parse(String(opts.body)) : null;
-  } catch {
-    body = String(opts.body);
-  }
-  seen.push({ path: opts.path, method: opts.method, body, headers: opts.headers });
+/** Every request seen, by method name, with its parsed body and the host it hit. */
+const seen: Array<{ host: string; path: string; method: string; body: any; headers: any }> = [];
+function recorder(host: string) {
+  return (opts: any) => {
+    let body: any = null;
+    try {
+      body = opts.body ? JSON.parse(String(opts.body)) : null;
+    } catch {
+      body = String(opts.body);
+    }
+    seen.push({ host, path: opts.path, method: opts.method, body, headers: opts.headers });
+  };
 }
+const record = recorder("cloudcode-pa");
+const recordDaily = recorder("daily-cloudcode-pa");
 const calls = (method: string) => seen.filter((s) => s.path.startsWith(`/v1internal:${method}`));
 
 /** What the account looks like to loadCodeAssist; the scenarios below change it. */
@@ -98,14 +114,15 @@ cloudcode
   .persist();
 
 let generateStatus = 200;
-cloudcode
+let generateError = { message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" };
+daily
   .intercept({ path: "/v1internal:generateContent", method: "POST" })
   .reply((opts: any) => {
-    record(opts);
+    recordDaily(opts);
     if (generateStatus !== 200) {
       return {
         statusCode: generateStatus,
-        data: { error: { code: generateStatus, message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" } },
+        data: { error: { code: generateStatus, ...generateError } },
       };
     }
     return {
@@ -122,10 +139,10 @@ cloudcode
   })
   .persist();
 
-cloudcode
+daily
   .intercept({ path: "/v1internal:streamGenerateContent?alt=sse", method: "POST" })
   .reply((opts: any) => {
-    record(opts);
+    recordDaily(opts);
     const frame = (o: unknown) => `data: ${JSON.stringify(o)}\r\n\r\n`;
     const body =
       frame({ response: { candidates: [{ content: { parts: [{ text: "Hel" }] } }] }, traceId: "t" }) +
@@ -135,6 +152,61 @@ cloudcode
       data: body,
       responseOptions: { headers: { "content-type": "text/event-stream", "content-length": String(body.length) } },
     };
+  })
+  .persist();
+
+/**
+ * The catalogue, in the shape Google actually returns: a map keyed by model id,
+ * plus separate lists classifying which ids are for inline completion, image
+ * generation, transcription, and which are superseded.
+ */
+let catalogueReply: any = {
+  models: {
+    "gemini-2.5-flash": { displayName: "Gemini 2.5 Flash", maxTokens: 1048576 },
+    "gemini-3.8-flash-high": { displayName: "Gemini 3.8 Flash (High)", recommended: true },
+    "gemini-3.8-flash-low": { displayName: "Gemini 3.8 Flash (Low)", recommended: true },
+    "gemini-3.1-flash-image": { displayName: "Gemini 3.1 Flash Image" },
+    "gemini-3.1-pro-high": { displayName: "Gemini 3.1 Pro (High)", recommended: true },
+    "gemini-2.5-pro": { displayName: "Gemini 2.5 Pro", recommended: true },
+    "claude-sonnet-4-6": { displayName: "Claude Sonnet 4.6 (Thinking)", recommended: true },
+    // No display name, no published classification: an editor-internal model.
+    tab_flash_lite_preview: { maxTokens: 16384 },
+    chat_20706: { maxTokens: 16384 },
+    "models/proactive-observer-v10": { displayName: "Observer" },
+  },
+  defaultAgentModelId: "gemini-3.8-flash-high",
+  tabModelIds: ["chat_20706"],
+  imageGenerationModelIds: ["gemini-3.1-flash-image"],
+  audioTranscriptionModelIds: ["models/proactive-observer-v10"],
+  deprecatedModelIds: { "gemini-3.1-pro-high": { newModelId: "gemini-pro-agent" } },
+};
+let catalogueStatus = 200;
+
+daily
+  .intercept({ path: "/v1internal:fetchAvailableModels", method: "POST" })
+  .reply((opts: any) => {
+    recordDaily(opts);
+    if (catalogueStatus !== 200) {
+      return { statusCode: catalogueStatus, data: { error: { code: catalogueStatus, message: "catalogue unavailable" } } };
+    }
+    return { statusCode: 200, data: catalogueReply };
+  })
+  .persist();
+
+/**
+ * A third host, for the baseUrl override. A user who points this connection at a
+ * mirror or a regional endpoint must have its catalogue scanned there too, and
+ * the RPC-shaped URL is the trap: appending `/models` to `…/v1internal` — which
+ * is what every other provider needs — produces a 404 and a scan that silently
+ * falls back to the curated list.
+ */
+const mirror = agent.get("https://gcli-mirror.test");
+const recordMirror = recorder("mirror");
+mirror
+  .intercept({ path: "/v1internal:fetchAvailableModels", method: "POST" })
+  .reply((opts: any) => {
+    recordMirror(opts);
+    return { statusCode: 200, data: { models: { "mirror-model": { displayName: "Mirror Model" } } } };
   })
   .persist();
 
@@ -150,13 +222,20 @@ check("geminicli speaks the gemini format", executor.getFormat() === "gemini");
 check("geminicli does not force streaming", executor.forcesStream() === false);
 
 // ────────────────────────────────────────────────────────────────────────────────
-// 2. URL shape — method on the base, model nowhere in the path
+// 2. URL shape — method on the base, model nowhere in the path, traffic on daily
 // ────────────────────────────────────────────────────────────────────────────────
 
 const plainUrl = executor.buildUrl("gemini-2.5-flash", false);
 const streamUrl = executor.buildUrl("gemini-2.5-flash", true);
-check("a plain request targets :generateContent", plainUrl === "https://cloudcode-pa.googleapis.com/v1internal:generateContent", plainUrl);
-check("a stream targets :streamGenerateContent with SSE framing", streamUrl === "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse", streamUrl);
+check("a plain request targets :generateContent", plainUrl === "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent", plainUrl);
+check("a stream targets :streamGenerateContent with SSE framing", streamUrl === "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse", streamUrl);
+/**
+ * The plain host is not merely a different spelling: it answers a personal
+ * account's generate call with `429 RESOURCE_EXHAUSTED` on a quota that
+ * `fetchAvailableModels` simultaneously reports as untouched, which surfaced as
+ * every model on the connection failing its test with "out of quota".
+ */
+check("traffic does not go to the host that refuses consumer accounts", !plainUrl.startsWith("https://cloudcode-pa."), plainUrl);
 check("the model is not a path segment", !plainUrl.includes("gemini-2.5-flash") && !plainUrl.includes("{model}"));
 const overridden = executor.buildUrl("m", false, "https://cloudcode-pa.example.test/v1internal/");
 check("a base url override keeps the method shape", overridden === "https://cloudcode-pa.example.test/v1internal:generateContent", overridden);
@@ -170,6 +249,13 @@ seen.length = 0;
 
 const prepared = await executor.prepareCredentials(credentials, null);
 check("an onboarded account is resolved with one call", calls("loadCodeAssist").length === 1 && calls("onboardUser").length === 0, `${seen.length} call(s)`);
+/**
+ * And asked of the plain host, not the one traffic uses. Both answer the same
+ * tier and project for the same token; following Antigravity's own split is the
+ * only correctness check available for an internal API, and the interceptors are
+ * per host, so a request that drifts to the other one throws rather than passing.
+ */
+check("the account pre-flight goes to the plain host", calls("loadCodeAssist")[0]?.host === "cloudcode-pa", String(calls("loadCodeAssist")[0]?.host));
 check("the discovered project rides on the credentials", prepared.providerSpecificData?.projectId === "managed-project-1", String(prepared.providerSpecificData?.projectId));
 check("the access token is sent as a bearer", String(calls("loadCodeAssist")[0]?.headers?.authorization ?? calls("loadCodeAssist")[0]?.headers?.Authorization) === "Bearer ya29.verify-token");
 check("the stored credentials are not mutated", credentials.accessToken === "ya29.verify-token" && !("providerSpecificData" in credentials));
@@ -248,6 +334,7 @@ const reply = await executor.execute(
   null
 );
 check("a plain request reaches :generateContent", calls("generateContent").length === 1, `${calls("generateContent").length} call(s)`);
+check("on the host that serves consumer accounts", calls("generateContent")[0]?.host === "daily-cloudcode-pa", String(calls("generateContent")[0]?.host));
 check("with the project discovered for it", calls("generateContent")[0]?.body?.project === "managed-project-1", String(calls("generateContent")[0]?.body?.project));
 check("the request is wrapped on the wire", Array.isArray(calls("generateContent")[0]?.body?.request?.contents));
 const unwrapped = (await reply.json()) as any;
@@ -303,14 +390,138 @@ const conn = repos.createConnection({
 
 try {
   clearGeminiCliProjectCache();
+  seen.length = 0;
   const result = await testConnection(conn);
   check("the connection test passes end to end", result.success === true, result.error ?? `${result.status} ${result.model}`);
-  check("using a curated model", result.model === "gemini-2.5-pro", String(result.model));
+  /**
+   * And on an id that actually answers.
+   *
+   * The curated list used to lead with `gemini-2.5-pro`, which the catalogue
+   * advertises and recommends and which answers `503 No capacity available` every
+   * time — so a perfectly good connection failed its own test on the first model
+   * it tried. The list now leads with the catalogue's own default agent model.
+   */
+  check("using the model Antigravity itself defaults to", result.model === "gemini-3.8-flash-high", String(result.model));
 
-  // No discovery endpoint exists for Code Assist; the scan must fall back to
-  // the curated list rather than fail the UI.
+  /**
+   * The probe body has to be Gemini-shaped.
+   *
+   * testConnection used to hand the executor an OpenAI `{messages:[…]}` payload
+   * directly, which for this format survives transformRequest untouched and
+   * reaches generateContent as an unknown field: `Invalid JSON payload received.
+   * Unknown name "messages" at 'request'`. A connection serving real traffic
+   * perfectly then failed its own test, so the probe now goes through the same
+   * translation the gateway uses.
+   */
+  const probe = calls("generateContent").at(-1)?.body?.request;
+  check(
+    "the test probe is translated into a gemini body",
+    Array.isArray(probe?.contents) && probe.contents[0]?.parts?.[0]?.text === "Say OK",
+    JSON.stringify(probe).slice(0, 120)
+  );
+  check(
+    "and carries no chat-completions fields the schema rejects",
+    probe !== undefined && !("messages" in probe) && !("model" in probe) && !("stream" in probe),
+    Object.keys(probe ?? {}).join(",")
+  );
+
+  /**
+   * The model scan, which for this provider is a POST rather than a GET.
+   *
+   * Code Assist has no `GET /models`, so the generic scan could only ever return
+   * the curated list — and that list goes stale fast: Google ships `gemini-3.x`
+   * ids monthly and the free tier's set is account-specific. The catalogue is also
+   * the only place that says which ids are not chat models at all.
+   */
+  seen.length = 0;
   const scanned = await discoverModels(conn);
-  check("a model scan falls back to the registry list", scanned.source === "registry" && scanned.models.length > 0, `${scanned.source} ${scanned.models.length}`);
+  const ids = scanned.models.map((m) => m.id);
+  check("a model scan reads the account catalogue", scanned.source === "provider", `${scanned.source} ${scanned.models.length}`);
+  check("by POSTing to :fetchAvailableModels", calls("fetchAvailableModels").length === 1 && calls("fetchAvailableModels")[0]?.method === "POST", `${calls("fetchAvailableModels").length} ${calls("fetchAvailableModels")[0]?.method}`);
+  check("naming the account's project", calls("fetchAvailableModels")[0]?.body?.project === "managed-project-1", JSON.stringify(calls("fetchAvailableModels")[0]?.body));
+  check("on the traffic host", calls("fetchAvailableModels")[0]?.host === "daily-cloudcode-pa", String(calls("fetchAvailableModels")[0]?.host));
+  check("the map keyed by id becomes a list", ids.includes("gemini-2.5-flash") && ids.includes("claude-sonnet-4-6"), ids.join(","));
+  check("with the catalogue's display names", scanned.models.find((m) => m.id === "gemini-3.8-flash-high")?.name === "Gemini 3.8 Flash (High)", scanned.models.find((m) => m.id === "gemini-3.8-flash-high")?.name);
+
+  /**
+   * Two treatments, because these are two different situations. An id the editor
+   * uses for inline completion is noise in a model picker and is dropped. An
+   * image, transcription, superseded or no-capacity model is a real model the
+   * account really has, so it is listed and left disabled — routing and the combo
+   * builder skip it, a rescan will not re-enable it, and it can be turned on by
+   * someone who knows better.
+   */
+  check("editor-internal ids are dropped", !ids.some((id) => /^(chat|tab)_/.test(id)), ids.filter((id) => /^(chat|tab)_/.test(id)).join(","));
+  check("as is the transcription model", !ids.includes("proactive-observer-v10") && !ids.includes("models/proactive-observer-v10"), ids.join(","));
+  const off = (id: string) => scanned.models.find((m) => m.id === id)?.enabled === false;
+  check("an image model is listed but off", ids.includes("gemini-3.1-flash-image") && off("gemini-3.1-flash-image"));
+  check("a superseded model is listed but off", ids.includes("gemini-3.1-pro-high") && off("gemini-3.1-pro-high"));
+  /**
+   * Nothing in the catalogue marks this one: it is advertised, recommended, and
+   * answers 503 for every request. Only a hard-coded exclusion catches it, and
+   * without it the very first id a fresh scan tests is a guaranteed failure.
+   */
+  check("and so is the pro model with no capacity", ids.includes("gemini-2.5-pro") && off("gemini-2.5-pro"));
+  check("the default agent model leads the list", ids[0] === "gemini-3.8-flash-high", ids.slice(0, 4).join(","));
+  check("recommended models come before the rest", ids.indexOf("gemini-3.8-flash-low") < ids.indexOf("gemini-2.5-flash"), ids.join(","));
+  check("and disabled ones sink to the bottom", scanned.models.filter((m) => m.enabled === false).every((m) => ids.indexOf(m.id) >= ids.length - 3), ids.join(","));
+
+  /**
+   * A scan that fails must not wipe the list. The UI offers "Scan from provider"
+   * on a connection that is already working, and an empty catalogue there would
+   * leave it with no model to route to.
+   */
+  catalogueStatus = 503;
+  const failedScan = await discoverModels(conn);
+  check("a failed scan falls back to the curated list", failedScan.source === "registry" && failedScan.models.length > 0, `${failedScan.source} ${failedScan.models.length}`);
+  check("and says what went wrong", /503/.test(failedScan.error ?? ""), failedScan.error);
+  catalogueStatus = 200;
+
+  const emptyBefore = catalogueReply;
+  catalogueReply = { models: {}, tabModelIds: [] };
+  const emptyScan = await discoverModels(conn);
+  check("an empty catalogue falls back too", emptyScan.source === "registry" && emptyScan.models.length > 0, `${emptyScan.source} ${emptyScan.models.length}`);
+  catalogueReply = emptyBefore;
+
+  /**
+   * Every id the curated list ships has to be one this endpoint answers, because
+   * it is what a brand-new connection tests against before any scan. The two
+   * that 503/400 are asserted absent by name — they are both in the catalogue and
+   * both look like reasonable choices.
+   */
+  const curated = (await import("../src/providers/index.js")).getRegistryEntry("geminicli")!.models.map((m) => m.id);
+  check("the curated list excludes the models that always fail", !curated.includes("gemini-2.5-pro") && !curated.includes("gemini-3.1-pro-high"), curated.join(","));
+  check("and leads with one that works", curated[0] === "gemini-3.8-flash-high", curated[0]);
+
+  /**
+   * A model with no capacity is not a broken connection, and the hint has to say
+   * so. Code Assist answers `503 No capacity available for model gemini-2.5-pro`
+   * indefinitely for one id while every other id on the same account replies in
+   * under a second — a generic "provider unavailable" sends the user looking at
+   * their credentials instead of at the model picker.
+   */
+  generateStatus = 503;
+  generateError = { message: "No capacity available for model gemini-2.5-pro on the server", status: "UNAVAILABLE" };
+  const noCapacity = await testConnection(conn, "gemini-2.5-pro");
+  check("a model with no capacity fails as such", noCapacity.success === false && noCapacity.status === 503, `${noCapacity.status}`);
+  check("and the hint points at the model, not the account", /try another model/i.test(noCapacity.hint ?? "") && !/quota|credential/i.test(noCapacity.hint ?? ""), noCapacity.hint);
+  generateStatus = 200;
+  generateError = { message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" };
+
+  /**
+   * An override endpoint is scanned at its own host, with the RPC method kept.
+   *
+   * The generic rewrite turns `…/v1/chat/completions` into `…/v1/models`, which
+   * for this provider would ask `…/v1internal/models` — a 404, and a scan that
+   * quietly returned the curated list while looking like it had worked.
+   */
+  seen.length = 0;
+  repos.updateConnection(conn.id, { baseUrl: "https://gcli-mirror.test/v1internal" });
+  const viaMirror = await discoverModels(repos.getConnectionById(conn.id)!);
+  check("an override is scanned at its own host", seen.some((s) => s.host === "mirror"), seen.map((s) => `${s.host}${s.path}`).join(" "));
+  check("keeping the rpc method rather than appending /models", seen.find((s) => s.host === "mirror")?.path === "/v1internal:fetchAvailableModels", seen.find((s) => s.host === "mirror")?.path);
+  check("and returns what the override answered", viaMirror.models.map((m) => m.id).join(",") === "mirror-model", viaMirror.models.map((m) => m.id).join(","));
+  repos.updateConnection(conn.id, { baseUrl: "" });
 
   // A discovery failure is an account problem and must read like one.
   clearGeminiCliProjectCache();

@@ -1,4 +1,4 @@
-import type { ConnectionCredentials, ProviderFormat, ProxyConfig } from "../types.js";
+import type { ConnectionCredentials, ModelInfo, ProviderFormat, ProxyConfig } from "../types.js";
 import { PROVIDERS } from "../providers/index.js";
 import type { ResolvedTransport } from "../providers/schema.js";
 import { proxyFetch } from "../net/proxyFetch.js";
@@ -100,6 +100,23 @@ export class BaseExecutor {
     }
 
     return headers;
+  }
+
+  /**
+   * Provider-specific model discovery, for endpoints a plain GET cannot reach.
+   *
+   * `discoverModels` asks the provider's `modelsUrl` with a GET and reads an
+   * OpenAI/Gemini-shaped list, which covers every provider but one: Antigravity's
+   * catalogue is a POST that has to name the account's Cloud project, and answers
+   * with a map keyed by model id rather than an array. Returning `null` means "the
+   * generic GET is fine", so only the provider that needs this overrides it.
+   */
+  async fetchModels(
+    _credentials: ConnectionCredentials,
+    _proxyConfig: ProxyConfig | null,
+    _modelsUrl: string
+  ): Promise<ModelInfo[] | null> {
+    return null;
   }
 
   /**

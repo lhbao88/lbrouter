@@ -7,6 +7,7 @@ import groq from "./registry/groq.js";
 import deepseek from "./registry/deepseek.js";
 import glm from "./registry/glm.js";
 import xai from "./registry/xai.js";
+import grokcli from "./registry/grokcli.js";
 import qwen from "./registry/qwen.js";
 import copilot from "./registry/copilot.js";
 import codex from "./registry/codex.js";
@@ -25,6 +26,7 @@ const REGISTRY: RegistryEntry[] = [
   deepseek,
   glm,
   xai,
+  grokcli,
   qwen,
   copilot,
   codex,
