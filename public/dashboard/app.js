@@ -1251,12 +1251,25 @@ async function removeCombo(name) {
 
 function renderKeys() {
   const base = state.meta?.baseUrl || "";
+  const anthropicMessagesUrl = state.meta?.anthropicMessagesUrl || `${base}/messages`;
   document.getElementById("endpointBox").innerHTML = `
-    <h4>Point any OpenAI-compatible app here</h4>
-    <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
-    <div class="endpoint-row"><label>Chat endpoint</label><code>${Modal.escape(state.meta?.chatCompletionsUrl || "")}</code></div>
-    <div class="endpoint-row"><label>API key</label><code>one of the keys below</code></div>
-    <div class="endpoint-row"><label>Model field</label><code>provider/model</code> or <code>@combo</code></div>
+    <div class="endpoint-options">
+      <section class="endpoint-option">
+        <h4>OpenAI-Compatible</h4>
+        <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
+        <div class="endpoint-row"><label>Chat endpoint</label><code>${Modal.escape(state.meta?.chatCompletionsUrl || "")}</code></div>
+        <div class="endpoint-row"><label>API key</label><code>one of the keys below</code></div>
+        <div class="endpoint-row"><label>Model field</label><code>provider/model</code> or <code>@combo</code></div>
+      </section>
+      <section class="endpoint-option">
+        <h4>Anthropic-Compatible</h4>
+        <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
+        <div class="endpoint-row"><label>Messages endpoint</label><code>${Modal.escape(anthropicMessagesUrl)}</code></div>
+        <div class="endpoint-row"><label>API key</label><code>x-api-key: br_…</code></div>
+        <div class="endpoint-row"><label>Model field</label><code>provider/model</code> or <code>@combo</code></div>
+        <p class="endpoint-note">Use the Anthropic Messages API and set <code>anthropic-version: 2023-06-01</code>.</p>
+      </section>
+    </div>
   `;
 
   const host = document.getElementById("keysList");
@@ -1539,10 +1552,12 @@ async function removeKey(id) {
 async function showEndpointInfo() {
   const base = state.meta?.baseUrl || "";
   const example = state.combos[0] ? `@${state.combos[0].name}` : "oai/gpt-4o-mini";
+  const anthropicUrl = state.meta?.anthropicMessagesUrl || `${base}/messages`;
 
   await Modal.info(
     "Connect an app to brouter",
-    `<p>brouter speaks the OpenAI API, so anything that accepts a custom base URL works.</p>
+    `<p>brouter supports both OpenAI Chat Completions and Anthropic Messages clients.</p>
+     <h4>OpenAI-Compatible</h4>
      <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
      <div class="endpoint-row"><label>API key</label><code>a key from the API Keys tab</code></div>
      <div class="endpoint-row"><label>Model</label><code>${Modal.escape(example)}</code></div>
@@ -1551,7 +1566,13 @@ async function showEndpointInfo() {
   -H "Authorization: Bearer br_your_key" \\
   -H "Content-Type: application/json" \\
   -d '{"model":"${Modal.escape(example)}","messages":[{"role":"user","content":"hi"}]}'</div>
-     <p class="field-hint" style="margin-top:12px">Model ids are <code>provider/model</code> for a single model, or <code>@combo</code> to use a routing strategy. <code>GET /v1/models</code> lists everything available.</p>`,
+     <p class="field-hint" style="margin-top:12px">Model ids are <code>provider/model</code> for a single model, or <code>@combo</code> to use a routing strategy. <code>GET /v1/models</code> lists everything available.</p>
+     <h4 style="margin:18px 0 10px">Anthropic-Compatible</h4>
+     <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
+     <div class="endpoint-row"><label>Messages endpoint</label><code>${Modal.escape(anthropicUrl)}</code></div>
+     <div class="endpoint-row"><label>API key</label><code>x-api-key: br_your_key</code></div>
+     <div class="endpoint-row"><label>Model</label><code>${Modal.escape(example)}</code></div>
+     <p class="field-hint" style="margin-top:12px">Use <code>POST /v1/messages</code> with an Anthropic Messages request and <code>anthropic-version: 2023-06-01</code>.</p>`,
     { wide: true }
   );
 }
