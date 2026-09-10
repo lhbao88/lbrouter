@@ -92,6 +92,142 @@ export interface StreamUsage {
 }
 export type UsageSink = (usage: StreamUsage) => void;
 
+/** Map OpenAI's finish-reason vocabulary to the Messages API vocabulary. */
+function claudeStopReason(reason: string | null | undefined): string | null {
+  if (reason === "length") return "max_tokens";
+  if (reason === "tool_calls") return "tool_use";
+  if (reason === "stop" || reason === "content_filter") return "end_turn";
+  return reason ?? "end_turn";
+}
+
+/**
+ * Transform OpenAI chat-completion SSE into Anthropic Messages SSE.
+ *
+ * brouter normalises every upstream stream to OpenAI chunks in the strategy
+ * layer.  This final adapter makes `/v1/messages` genuinely Anthropic
+ * compatible, including text and tool-use content block lifecycle events.
+ */
+export async function* transformOpenAIToClaudeStream(
+  response: Response,
+  model: string,
+  onUsage?: UsageSink
+): AsyncGenerator<string> {
+  const emit = (event: string, payload: any) =>
+    `event: ${event}\ndata: ${JSON.stringify({ type: event, ...payload })}\n\n`;
+  let id = `msg_${Date.now()}`;
+  let responseModel = model;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let textStarted = false;
+  let textStopped = false;
+  let nextBlock = 0;
+  let textBlock = 0;
+  const tools = new Map<number, { block: number; started: boolean }>();
+
+  const start = () =>
+    emit("message_start", {
+      message: {
+        id,
+        type: "message",
+        role: "assistant",
+        model: responseModel,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: inputTokens, output_tokens: 0 },
+      },
+    });
+
+  let opened = false;
+  const open = () => {
+    if (opened) return "";
+    opened = true;
+    return start();
+  };
+  const openText = () => {
+    let events = open();
+    if (!textStarted) {
+      textStarted = true;
+      textBlock = nextBlock++;
+      events += emit("content_block_start", { index: textBlock, content_block: { type: "text", text: "" } });
+    }
+    return events;
+  };
+
+  for await (const { data } of parseSSE(response)) {
+    if (data === "[DONE]") break;
+    let payload: any;
+    try {
+      payload = JSON.parse(data);
+    } catch {
+      continue;
+    }
+    if (payload.id) id = payload.id.replace(/^chatcmpl/, "msg");
+    if (payload.model) responseModel = payload.model;
+    if (payload.usage) {
+      inputTokens = payload.usage.prompt_tokens ?? inputTokens;
+      outputTokens = payload.usage.completion_tokens ?? outputTokens;
+    }
+
+    const choice = payload.choices?.[0];
+    if (!choice) continue;
+    const delta = choice.delta ?? {};
+    if (typeof delta.content === "string" && delta.content) {
+      yield openText();
+      yield emit("content_block_delta", { index: textBlock, delta: { type: "text_delta", text: delta.content } });
+    }
+    for (const call of delta.tool_calls ?? []) {
+      const key = call.index ?? tools.size;
+      let tool = tools.get(key);
+      if (!tool) {
+        tool = { block: nextBlock++, started: false };
+        tools.set(key, tool);
+      }
+      if (!tool.started) {
+        yield open();
+        tool.started = true;
+        yield emit("content_block_start", {
+          index: tool.block,
+          content_block: {
+            type: "tool_use",
+            id: call.id ?? `toolu_${key}`,
+            name: call.function?.name ?? "",
+            input: {},
+          },
+        });
+      }
+      if (typeof call.function?.arguments === "string" && call.function.arguments) {
+        yield emit("content_block_delta", {
+          index: tool.block,
+          delta: { type: "input_json_delta", partial_json: call.function.arguments },
+        });
+      }
+    }
+    if (choice.finish_reason) {
+      if (textStarted && !textStopped) {
+        yield emit("content_block_stop", { index: textBlock });
+        textStopped = true;
+      }
+      for (const tool of tools.values()) yield emit("content_block_stop", { index: tool.block });
+      yield open();
+      yield emit("message_delta", {
+        delta: { stop_reason: claudeStopReason(choice.finish_reason), stop_sequence: null },
+        usage: { output_tokens: outputTokens },
+      });
+      yield emit("message_stop", {});
+      onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens });
+      return;
+    }
+  }
+
+  yield openText();
+  if (!textStopped) yield emit("content_block_stop", { index: textBlock });
+  for (const tool of tools.values()) yield emit("content_block_stop", { index: tool.block });
+  yield emit("message_delta", { delta: { stop_reason: tools.size ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: outputTokens } });
+  yield emit("message_stop", {});
+  onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens });
+}
+
 /**
  * Transform Claude stream to OpenAI format
  */

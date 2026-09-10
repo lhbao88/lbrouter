@@ -10,7 +10,7 @@
  */
 import { translateRequest, translateResponse } from "../src/translate/index.js";
 import { fromOpenAI, toOpenAI, contentToText } from "../src/translate/openai.js";
-import { toClaude, fromClaude } from "../src/translate/claude.js";
+import { fromClaudeRequest, toClaude, fromClaude, toClaudeMessage } from "../src/translate/claude.js";
 import { toGemini, fromGemini } from "../src/translate/gemini.js";
 import { getExecutor } from "../src/executors/index.js";
 
@@ -114,6 +114,19 @@ const claudeOut = toClaude(fromOpenAI(basic));
 check("claude always sends max_tokens", typeof claudeOut.max_tokens === "number" && claudeOut.max_tokens > 0, String(claudeOut.max_tokens));
 check("claude respects an explicit max_tokens", toClaude(fromOpenAI({ ...basic, max_tokens: 99 })).max_tokens === 99);
 check("claude lifts the system prompt out of messages", claudeOut.system === "You are terse." && claudeOut.messages.length === 1);
+
+const claudeInbound = {
+  model: "claude-test",
+  system: [{ type: "text", text: "Be precise." }],
+  max_tokens: 99,
+  messages: [{ role: "user", content: [{ type: "text", text: "Hi" }] }],
+  tools: [{ name: "weather", input_schema: { type: "object" } }],
+};
+const claudeInboundOut = translateRequest(claudeInbound, "claude", "openai");
+check("anthropic request translates to OpenAI", claudeInboundOut.messages[1]?.content === "Hi" && claudeInboundOut.tools?.[0]?.function?.name === "weather", JSON.stringify(claudeInboundOut));
+check("anthropic system and token cap survive translation", claudeInboundOut.messages[0]?.role === "system" && claudeInboundOut.max_tokens === 99, JSON.stringify(claudeInboundOut));
+const claudePublic = toClaudeMessage({ id: "chatcmpl_1", model: "m", choices: [{ message: { role: "assistant", content: "Hello" }, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 3 } });
+check("OpenAI response becomes an Anthropic message", claudePublic.type === "message" && claudePublic.content[0]?.text === "Hello" && claudePublic.stop_reason === "end_turn", JSON.stringify(claudePublic));
 
 // A raw system role inside messages is a 400 from Claude.
 const claudeMid = toClaude(fromOpenAI(midSystem));

@@ -1,4 +1,4 @@
-import type { ResolvedTarget, FusionTuning } from "../types.js";
+import type { ProviderFormat, ResolvedTarget, FusionTuning } from "../types.js";
 import { executeFallback, type FallbackOptions } from "./fallback.js";
 
 export interface FusionResult {
@@ -52,7 +52,7 @@ export async function executeFusion(
   judgeTarget: ResolvedTarget,
   body: any,
   tuning?: FusionTuning,
-  inboundFormat: "openai" = "openai",
+  inboundFormat: ProviderFormat = "openai",
   options: FallbackOptions = {}
 ): Promise<FusionResult> {
   const config = { ...DEFAULT_TUNING, ...tuning };
@@ -187,12 +187,24 @@ export async function executeFusion(
     ...judgeRest
   } = body;
 
-  const judgeBody = {
-    ...judgeRest,
-    messages: [{ role: "user", content: judgePrompt }],
-    stream: false,
-    max_tokens: 512,
-  };
+  // The judge is sent through the same inbound translator as the original
+  // request.  Anthropic input needs `content` blocks/string and does not accept
+  // OpenAI-only knobs such as response_format, so build that dialect directly.
+  const judgeBody = inboundFormat === "claude"
+    ? {
+        model: body.model,
+        messages: [{ role: "user", content: judgePrompt }],
+        stream: false,
+        max_tokens: 512,
+        ...(body.temperature !== undefined ? { temperature: body.temperature } : {}),
+        ...(body.top_p !== undefined ? { top_p: body.top_p } : {}),
+      }
+    : {
+        ...judgeRest,
+        messages: [{ role: "user", content: judgePrompt }],
+        stream: false,
+        max_tokens: 512,
+      };
 
   try {
     /**

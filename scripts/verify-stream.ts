@@ -7,7 +7,7 @@
  * could not work at all.
  */
 import { createServer } from "node:http";
-import { parseSSE, transformClaudeStream, transformGeminiStream, passOpenAIStream } from "../src/translate/stream.js";
+import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, passOpenAIStream } from "../src/translate/stream.js";
 import { getExecutor } from "../src/executors/index.js";
 
 let pass = 0;
@@ -110,6 +110,21 @@ check("all claude chunks share one id", claudeIds.size === 1, `${claudeIds.size}
 check("claude stitches usage from both events", claudeUsage?.promptTokens === 42 && claudeUsage?.completionTokens === 7, JSON.stringify(claudeUsage));
 check("claude maps end_turn to stop", claudeChunks.join("").includes('"finish_reason":"stop"'));
 check("claude terminates with [DONE]", claudeChunks.join("").trimEnd().endsWith("data: [DONE]"));
+
+let publicClaudeUsage: any = null;
+const publicClaude = await collect(transformOpenAIToClaudeStream(
+  sse(
+    'data: {"id":"chatcmpl_1","model":"m","choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}\n\n' +
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2}}\n\n' +
+    'data: [DONE]\n\n'
+  ),
+  "requested-model",
+  (u) => (publicClaudeUsage = u)
+));
+const publicClaudeText = publicClaude.join("");
+check("OpenAI stream becomes Messages lifecycle events", /event: message_start/.test(publicClaudeText) && /event: content_block_delta/.test(publicClaudeText) && /event: message_stop/.test(publicClaudeText), publicClaudeText);
+check("Messages stream preserves text and stop reason", /"text":"Hi"/.test(publicClaudeText) && /"stop_reason":"end_turn"/.test(publicClaudeText), publicClaudeText);
+check("Messages stream reports final usage", publicClaudeUsage?.promptTokens === 4 && publicClaudeUsage?.completionTokens === 2, JSON.stringify(publicClaudeUsage));
 
 // ── Gemini ─────────────────────────────────────────────────────────────────
 // Gemini streaming was broken both ways: the URL asked for the JSON-array form

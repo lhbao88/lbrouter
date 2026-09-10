@@ -4,6 +4,8 @@ import type { ApiKeyRejection } from "../store/repos.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
 import type { ApiKey } from "../types.js";
+import { toClaudeMessage } from "../translate/claude.js";
+import { transformOpenAIToClaudeStream } from "../translate/stream.js";
 
 type Vars = { Variables: { apiKey: ApiKey } };
 
@@ -18,6 +20,9 @@ v1.use("*", async (c, next) => {
   const key = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
 
   if (!key) {
+    if (c.req.path === "/v1/messages") {
+      return jsonError({ type: "error", error: { type: "authentication_error", message: "Missing API key" } }, 401);
+    }
     return c.json(
       {
         error: {
@@ -32,6 +37,9 @@ v1.use("*", async (c, next) => {
 
   const result = validateApiKey(key);
   if (!result) {
+    if (c.req.path === "/v1/messages") {
+      return jsonError({ type: "error", error: { type: "authentication_error", message: "Invalid API key" } }, 401);
+    }
     return c.json(
       { error: { message: "Invalid API key", type: "authentication_error" } },
       401
@@ -43,6 +51,9 @@ v1.use("*", async (c, next) => {
   // is valid, it has just spent its allowance.
   if (result.rejection) {
     const { message, type, status } = REJECTION_RESPONSES[result.rejection];
+    if (c.req.path === "/v1/messages") {
+      return jsonError({ type: "error", error: { type, message } }, status);
+    }
     return c.json({ error: { message, type } }, status);
   }
 
@@ -103,37 +114,20 @@ function scopeViolation(
   return "This API key is not allowed to use this model.";
 }
 
-// POST /v1/chat/completions
-v1.post("/chat/completions", async (c) => {
+/** Route a validated client request. Strategy results stay OpenAI-normalised. */
+async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" | "claude"): Promise<Response> {
   try {
-    // Parsed separately from the routing work below: a body that is not JSON is
-    // the client's mistake (400), not ours, and the catch-all reports 500.
-    let body: any;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { message: "Request body must be valid JSON", type: "invalid_request_error" } },
-        400
-      );
-    }
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return c.json(
-        { error: { message: "Request body must be a JSON object", type: "invalid_request_error" } },
-        400
-      );
-    }
     const modelStr = body.model;
 
     if (!modelStr || typeof modelStr !== "string") {
-      return c.json(
+      return jsonError(
         { error: { message: "Missing or invalid 'model' parameter", type: "invalid_request_error" } },
         400
       );
     }
 
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
-      return c.json(
+      return jsonError(
         { error: { message: "'messages' must be a non-empty array", type: "invalid_request_error" } },
         400
       );
@@ -151,7 +145,7 @@ v1.post("/chat/completions", async (c) => {
       resolved = resolveTargets(modelStr);
     } catch (error: any) {
       if (error instanceof ModelResolutionError) {
-        return c.json(
+        return jsonError(
           { error: { message: error.message, type: "invalid_request_error", param: "model" } },
           error.status
         );
@@ -160,7 +154,7 @@ v1.post("/chat/completions", async (c) => {
     }
 
     if (resolved.targets.length === 0) {
-      return c.json(
+      return jsonError(
         {
           error: {
             message: `No healthy connection available for '${modelStr}'. Check that a connection for this provider exists, is enabled, and is not in cooldown.`,
@@ -176,10 +170,9 @@ v1.post("/chat/completions", async (c) => {
      * after resolution so a bare id the client sent is matched against what it
      * actually resolves to, not just its literal spelling.
      */
-    const apiKey = c.get("apiKey");
-    const violation = apiKey ? scopeViolation(apiKey, resolved) : null;
+    const violation = scopeViolation(apiKey, resolved);
     if (violation) {
-      return c.json({ error: { message: violation, type: "permission_error" } }, 403);
+      return jsonError({ error: { message: violation, type: "permission_error" } }, 403);
     }
 
     /**
@@ -191,13 +184,13 @@ v1.post("/chat/completions", async (c) => {
     // Direct model — plain fallback across every key of that provider
     if (resolved.type === "direct") {
       const { executeFallback } = await import("../strategies/fallback.js");
-      const result = await executeFallback(resolved.targets, body, "openai", { apiKeyId });
+      const result = await executeFallback(resolved.targets, body, inboundFormat, { apiKeyId });
       return passthrough(result.response);
     }
 
     const combo = getComboByName(resolved.comboName!);
     if (!combo) {
-      return c.json(
+      return jsonError(
         { error: { message: `Combo not found: ${resolved.comboName}`, type: "invalid_request_error" } },
         404
       );
@@ -206,7 +199,7 @@ v1.post("/chat/completions", async (c) => {
     switch (combo.strategy) {
       case "fallback": {
         const { executeFallback } = await import("../strategies/fallback.js");
-        const result = await executeFallback(resolved.targets, body, "openai", {
+        const result = await executeFallback(resolved.targets, body, inboundFormat, {
           combo: combo.name,
           apiKeyId,
         });
@@ -220,7 +213,7 @@ v1.post("/chat/completions", async (c) => {
           resolved.targets,
           body,
           combo.stickyLimit || 1,
-          "openai",
+          inboundFormat,
           { apiKeyId }
         );
         return passthrough(result.response);
@@ -228,7 +221,7 @@ v1.post("/chat/completions", async (c) => {
 
       case "weighted": {
         const { executeWeighted } = await import("../strategies/weighted.js");
-        const result = await executeWeighted(combo.name, resolved.targets, body, "openai", {
+        const result = await executeWeighted(combo.name, resolved.targets, body, inboundFormat, {
           apiKeyId,
         });
         return passthrough(result.response);
@@ -236,7 +229,7 @@ v1.post("/chat/completions", async (c) => {
 
       case "fusion": {
         if (!resolved.judgeTarget) {
-          return c.json(
+          return jsonError(
             {
               error: {
                 message:
@@ -248,7 +241,7 @@ v1.post("/chat/completions", async (c) => {
           );
         }
         if (body.stream) {
-          return c.json(
+          return jsonError(
             {
               error: {
                 message:
@@ -266,25 +259,107 @@ v1.post("/chat/completions", async (c) => {
           resolved.judgeTarget,
           body,
           combo.tuning,
-          "openai",
+          inboundFormat,
           { combo: combo.name, apiKeyId }
         );
         return passthrough(result.response);
       }
 
       default:
-        return c.json(
+        return jsonError(
           { error: { message: `Unknown strategy: ${combo.strategy}`, type: "server_error" } },
           500
         );
     }
   } catch (error: any) {
     console.error("[v1/chat/completions]", error);
-    return c.json(
+    return jsonError(
       { error: { message: error.message || "Internal server error", type: "server_error" } },
       500
     );
   }
+}
+
+function jsonError(body: any, status: number): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+async function readJson(c: any): Promise<{ body?: any; error?: Response }> {
+  try {
+    const body = await c.req.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { error: jsonError({ error: { message: "Request body must be a JSON object", type: "invalid_request_error" } }, 400) };
+    }
+    return { body };
+  } catch {
+    return { error: jsonError({ error: { message: "Request body must be valid JSON", type: "invalid_request_error" } }, 400) };
+  }
+}
+
+// POST /v1/chat/completions
+v1.post("/chat/completions", async (c) => {
+  const parsed = await readJson(c);
+  return parsed.error ?? routeRequest(parsed.body, c.get("apiKey"), "openai");
+});
+
+/** Anthropic-compatible error object, including the top-level `type`. */
+async function claudeError(response: Response): Promise<Response> {
+  if (response.ok) return response;
+  let message = "Request failed";
+  let type = "api_error";
+  try {
+    const payload = await response.json() as any;
+    message = payload?.error?.message ?? payload?.message ?? message;
+    type = response.status === 401 ? "authentication_error" : response.status === 429 ? "rate_limit_error" : response.status < 500 ? "invalid_request_error" : "api_error";
+  } catch { /* retain the safe generic message */ }
+  return jsonError({ type: "error", error: { type, message } }, response.status);
+}
+
+/** POST /v1/messages — Anthropic Messages API compatible surface. */
+v1.post("/messages", async (c) => {
+  const parsed = await readJson(c);
+  if (parsed.error) return claudeError(parsed.error);
+  const body = parsed.body;
+  if (!body.model || typeof body.model !== "string") {
+    return jsonError({ type: "error", error: { type: "invalid_request_error", message: "Missing or invalid 'model' parameter" } }, 400);
+  }
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    return jsonError({ type: "error", error: { type: "invalid_request_error", message: "'messages' must be a non-empty array" } }, 400);
+  }
+  const routed = await routeRequest(body, c.get("apiKey"), "claude");
+  if (!routed.ok) return claudeError(routed);
+
+  if (!body.stream) {
+    const openai = await routed.json();
+    return new Response(JSON.stringify(toClaudeMessage(openai, body.model)), {
+      status: routed.status,
+      headers: { "Content-Type": "application/json", "anthropic-version": c.req.header("anthropic-version") || "2023-06-01" },
+    });
+  }
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        for await (const chunk of transformOpenAIToClaudeStream(routed, body.model)) {
+          controller.enqueue(new TextEncoder().encode(chunk));
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    cancel() { routed.body?.cancel().catch(() => {}); },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+      "anthropic-version": c.req.header("anthropic-version") || "2023-06-01",
+    },
+  });
 });
 
 /**

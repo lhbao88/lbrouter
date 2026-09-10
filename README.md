@@ -8,7 +8,7 @@ Lightweight AI model router with fallback, round-robin, and fusion strategies.
 - **Load balancing** — Fallback (sequential), Round-robin (rotate), Fusion (parallel + judge)
 - **Outbound proxy** — Assign HTTP/HTTPS/SOCKS5 proxies per connection with round-robin/random rotation
 - **OAuth flows** — Authorization code (PKCE) and device code for subscription services
-- **Format translation** — OpenAI ↔ Claude ↔ Gemini via canonical hub format
+- **Client API compatibility** — OpenAI Chat Completions and Anthropic Messages (`POST /v1/messages`), with request, response, tool, image, and SSE translation
 - **Credential encryption** — AES-256-GCM for stored credentials
 - **Zero dependencies dashboard** — Single-page vanilla JS UI
 
@@ -48,6 +48,30 @@ proxyFetch (undici ProxyAgent | socks)
   ↓
 upstream provider
 ```
+
+## Anthropic-compatible clients
+
+Point an Anthropic SDK or Claude Code-compatible client at brouter's base URL
+and use a brouter API key as `x-api-key`:
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+
+const client = new Anthropic({
+  apiKey: "br_...",
+  baseURL: "http://127.0.0.1:20180",
+});
+
+const message = await client.messages.create({
+  model: "openai/gpt-4o-mini", // or @your-combo
+  max_tokens: 512,
+  messages: [{ role: "user", content: "Hello" }],
+});
+```
+
+`stream: true` returns native Anthropic Messages SSE events. The router accepts
+both `x-api-key` and `Authorization: Bearer …`; `anthropic-version` is accepted
+and echoed for SDK compatibility.
 
 ## Environment Variables
 

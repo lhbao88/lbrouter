@@ -1,4 +1,4 @@
-import type { ResolvedTarget } from "../types.js";
+import type { ProviderFormat, ResolvedTarget } from "../types.js";
 import { getExecutor } from "../executors/index.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
 import {
@@ -32,7 +32,7 @@ export interface FallbackOptions {
 export async function executeFallback(
   targets: ResolvedTarget[],
   body: any,
-  inboundFormat: "openai" = "openai",
+  inboundFormat: ProviderFormat = "openai",
   options: FallbackOptions = {}
 ): Promise<FallbackResult> {
   if (targets.length === 0) {

@@ -1,6 +1,6 @@
 import type { ProviderFormat } from "../types.js";
 import { fromOpenAI, toOpenAI, parseOpenAIUsage } from "./openai.js";
-import { toClaude, fromClaude, parseClaudeUsage } from "./claude.js";
+import { fromClaudeRequest, toClaude, fromClaude, parseClaudeUsage } from "./claude.js";
 import { toGemini, fromGemini, parseGeminiUsage } from "./gemini.js";
 import { toResponses, fromResponses, parseResponsesUsage } from "./responses.js";
 import {
@@ -20,8 +20,9 @@ export function translateRequest(
   outboundFormat: ProviderFormat
 ): any {
   // Step 1: inbound → canonical
-  // Clients speak chat completions; the other formats are outbound-only so far.
-  const canonical = fromOpenAI(body);
+  // Public clients use chat completions or Anthropic Messages; the rest are
+  // currently outbound-only formats.
+  const canonical = inboundFormat === "claude" ? fromClaudeRequest(body) : fromOpenAI(body);
 
   // Step 2: canonical → outbound
   if (outboundFormat === "openai") {

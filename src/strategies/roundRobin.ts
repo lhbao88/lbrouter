@@ -1,4 +1,4 @@
-import type { ResolvedTarget } from "../types.js";
+import type { ProviderFormat, ResolvedTarget } from "../types.js";
 import { executeFallback, type FallbackOptions, type FallbackResult } from "./fallback.js";
 
 // Round-robin state per combo
@@ -12,7 +12,7 @@ export async function executeRoundRobin(
   targets: ResolvedTarget[],
   body: any,
   stickyLimit: number = 1,
-  inboundFormat: "openai" = "openai",
+  inboundFormat: ProviderFormat = "openai",
   options: FallbackOptions = {}
 ): Promise<FallbackResult> {
   if (targets.length === 0) {

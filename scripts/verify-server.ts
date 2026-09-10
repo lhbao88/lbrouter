@@ -77,6 +77,15 @@ const v1Closed = await app.request("/v1/models");
 check("/v1 is mounted and gated by its own keys", v1Closed.status === 401, `status=${v1Closed.status}`);
 check("...and also answers JSON", (v1Closed.headers.get("content-type") || "").includes("json"), String(v1Closed.headers.get("content-type")));
 
+const claudeClosed = await app.request("/v1/messages", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ model: "m", max_tokens: 1, messages: [{ role: "user", content: "hi" }] }),
+});
+const claudeClosedBody: any = await claudeClosed.json();
+check("/v1/messages is mounted and gated", claudeClosed.status === 401, `status=${claudeClosed.status}`);
+check("...and uses the Anthropic error envelope", claudeClosedBody?.type === "error" && claudeClosedBody?.error?.type === "authentication_error", JSON.stringify(claudeClosedBody));
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 3. Misses on the API surfaces stay machine-readable
 // ────────────────────────────────────────────────────────────────────────────────
