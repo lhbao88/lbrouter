@@ -1,4 +1,9 @@
-import type { CanonicalRequest, CanonicalContentPart } from "../types.js";
+import type {
+  CanonicalRequest,
+  CanonicalContentPart,
+  CanonicalMessage,
+  CanonicalToolCall,
+} from "../types.js";
 import { contentToText } from "./openai.js";
 
 /**
@@ -7,6 +12,200 @@ import { contentToText } from "./openai.js";
  * turned every such request into a 400 from Claude.
  */
 const DEFAULT_MAX_TOKENS = 4096;
+
+const CLAUDE_REQUEST_FIELDS = new Set([
+  "model",
+  "messages",
+  "system",
+  "max_tokens",
+  "temperature",
+  "top_p",
+  "tools",
+  "tool_choice",
+  "stream",
+  "thinking",
+  "stop_sequences",
+]);
+
+/**
+ * Anthropic Messages request → Canonical
+ *
+ * The inbound `/v1/messages` surface speaks this shape. Tool results live as
+ * `tool_result` blocks on a user turn (not a `role:"tool"` message), images are
+ * `image` blocks rather than `image_url`, and `system` is a top-level field.
+ */
+export function fromClaudeRequest(body: any): CanonicalRequest {
+  const passthrough: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(body ?? {})) {
+    if (!CLAUDE_REQUEST_FIELDS.has(key)) passthrough[key] = value;
+  }
+
+  // OpenAI names these `stop`; keeping the Anthropic name would be forwarded
+  // verbatim to an OpenAI-compatible upstream and rejected there.
+  if (body?.stop_sequences) passthrough.stop = body.stop_sequences;
+
+  const canonical: CanonicalRequest = {
+    model: body?.model,
+    messages: [],
+    stream: Boolean(body?.stream),
+    max_tokens: body?.max_tokens,
+    temperature: body?.temperature,
+    top_p: body?.top_p,
+    _passthrough: passthrough,
+  };
+
+  const system = claudeSystemToText(body?.system);
+  if (system) canonical.system = system;
+
+  const incoming: any[] = Array.isArray(body?.messages) ? body.messages : [];
+  for (const msg of incoming) {
+    for (const mapped of claudeMessageToCanonical(msg)) {
+      canonical.messages.push(mapped);
+    }
+  }
+
+  if (Array.isArray(body?.tools)) {
+    canonical.tools = body.tools.map((t: any) => ({
+      type: "function" as const,
+      function: {
+        name: t?.name,
+        description: t?.description,
+        parameters: t?.input_schema,
+      },
+    }));
+  }
+
+  if (body?.tool_choice) {
+    canonical.tool_choice = claudeToolChoiceToCanonical(body.tool_choice);
+  }
+
+  if (body?.thinking?.type === "enabled" || body?.thinking?.type === "thinking") {
+    canonical.reasoning = { type: "thinking" };
+  }
+
+  return canonical;
+}
+
+function claudeSystemToText(system: unknown): string {
+  if (typeof system === "string") return system;
+  if (!Array.isArray(system)) return "";
+  return system
+    .map((block: any) => (typeof block === "string" ? block : block?.text ?? ""))
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+function claudeToolChoiceToCanonical(
+  choice: any
+): CanonicalRequest["tool_choice"] {
+  if (choice === "auto" || choice === "required" || choice === "none") return choice;
+  const type = choice?.type;
+  if (type === "auto") return "auto";
+  if (type === "any") return "required";
+  if (type === "none") return "none";
+  if (type === "tool" && choice?.name) {
+    return { type: "function", function: { name: choice.name } };
+  }
+  return undefined;
+}
+
+/**
+ * One Anthropic message can mix tool_result blocks with user text. Canonical
+ * (and OpenAI) express those as separate `role:"tool"` messages, so a mixed
+ * turn is split rather than stuffed into a single user message the model
+ * cannot attribute to a call.
+ */
+function claudeMessageToCanonical(msg: any): CanonicalMessage[] {
+  const role = msg?.role === "assistant" ? "assistant" : "user";
+  const raw = msg?.content;
+
+  if (typeof raw === "string" || raw == null) {
+    return [{ role, content: raw ?? "" }];
+  }
+  if (!Array.isArray(raw)) {
+    return [{ role, content: String(raw) }];
+  }
+
+  const out: CanonicalMessage[] = [];
+  const parts: CanonicalContentPart[] = [];
+  const toolCalls: CanonicalToolCall[] = [];
+
+  const flushUserParts = () => {
+    if (parts.length === 0) return;
+    out.push({ role, content: parts.length === 1 && parts[0].type === "text" ? parts[0].text ?? "" : [...parts] });
+    parts.length = 0;
+  };
+
+  for (const block of raw) {
+    if (block?.type === "tool_result") {
+      flushUserParts();
+      out.push({
+        role: "tool",
+        content: claudeToolResultContent(block.content),
+        toolCallId: block.tool_use_id,
+      });
+      continue;
+    }
+    if (block?.type === "tool_use") {
+      toolCalls.push({
+        id: block.id,
+        type: "function",
+        function: {
+          name: block.name,
+          arguments: typeof block.input === "string" ? block.input : JSON.stringify(block.input ?? {}),
+        },
+      });
+      continue;
+    }
+    if (block?.type === "text") {
+      parts.push({ type: "text", text: block.text ?? "" });
+      continue;
+    }
+    if (block?.type === "image") {
+      parts.push({ type: "image_url", image_url: { url: claudeImageToDataUrl(block.source) } });
+      continue;
+    }
+    if (block?.type === "thinking" && block.thinking) {
+      parts.push({ type: "text", text: "" });
+      continue;
+    }
+  }
+
+  flushUserParts();
+
+  if (toolCalls.length > 0) {
+    const last = out.filter((m) => m.role === "assistant").at(-1);
+    if (last) {
+      last.toolCalls = toolCalls;
+      if (last.content === "") last.content = null as unknown as string;
+    } else {
+      out.push({ role: "assistant", content: "", toolCalls });
+    }
+  }
+
+  return out.length > 0 ? out : [{ role, content: "" }];
+}
+
+function claudeToolResultContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part: any) => (typeof part === "string" ? part : part?.text ?? ""))
+      .filter(Boolean)
+      .join("");
+  }
+  return content == null ? "" : String(content);
+}
+
+function claudeImageToDataUrl(source: any): string {
+  if (!source) return "";
+  if (source.type === "url") return source.url ?? "";
+  if (source.type === "base64") {
+    const media = source.media_type || "image/png";
+    return `data:${media};base64,${source.data ?? ""}`;
+  }
+  return source.url ?? "";
+}
 
 /**
  * Canonical → Claude format
@@ -294,5 +493,79 @@ export function parseClaudeUsage(response: any): {
   return {
     promptTokens: response.usage?.input_tokens || 0,
     completionTokens: response.usage?.output_tokens || 0,
+  };
+}
+
+/** OpenAI finish_reason → Anthropic stop_reason. */
+function mapFinishReason(reason: string | null | undefined): string | null {
+  switch (reason) {
+    case "stop":
+      return "end_turn";
+    case "length":
+      return "max_tokens";
+    case "tool_calls":
+      return "tool_use";
+    case "content_filter":
+      return "end_turn";
+    default:
+      return reason ?? null;
+  }
+}
+
+let claudeMessageSeq = 0;
+
+/**
+ * OpenAI chat.completion → Anthropic Messages response.
+ *
+ * `/v1/messages` clients read `content[]` and `stop_reason`, not `choices`.
+ * An already-Claude payload (claude→claude) is returned as-is so a round trip
+ * through an Anthropic upstream does not double-wrap.
+ */
+export function toClaudeMessage(response: any, model?: string): any {
+  if (response && Array.isArray(response.content) && !Array.isArray(response.choices)) {
+    return response;
+  }
+
+  const choice = response?.choices?.[0];
+  const message = choice?.message ?? {};
+  const content: any[] = [];
+
+  if (message.reasoning_content) {
+    content.push({ type: "thinking", thinking: message.reasoning_content });
+  }
+  if (typeof message.content === "string" && message.content.length > 0) {
+    content.push({ type: "text", text: message.content });
+  } else if (Array.isArray(message.content)) {
+    for (const part of message.content) {
+      if (typeof part === "string") content.push({ type: "text", text: part });
+      else if (part?.type === "text") content.push({ type: "text", text: part.text ?? "" });
+    }
+  }
+
+  for (const tc of message.tool_calls ?? []) {
+    content.push({
+      type: "tool_use",
+      id: tc.id,
+      name: tc.function?.name,
+      input: safeParseArguments(tc.function?.arguments),
+    });
+  }
+
+  const prompt = response?.usage?.prompt_tokens ?? 0;
+  const completion = response?.usage?.completion_tokens ?? 0;
+  const stopReason = mapFinishReason(choice?.finish_reason);
+
+  return {
+    id: response?.id || `msg_${Date.now()}_${++claudeMessageSeq}`,
+    type: "message",
+    role: "assistant",
+    model: response?.model || model || "unknown",
+    content,
+    stop_reason: stopReason,
+    stop_sequence: null,
+    usage: {
+      input_tokens: prompt,
+      output_tokens: completion,
+    },
   };
 }

@@ -5,7 +5,7 @@
   "description": "Lightweight AI model router with fallback, round-robin, and fusion strategies",
   "license": "MIT",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
