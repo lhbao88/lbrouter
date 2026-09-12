@@ -37,12 +37,23 @@ const Modal = (() => {
       modal.className = "modal" + (opts.wide ? " modal-wide" : "");
       overlay.appendChild(modal);
 
+      const cancelValue = "cancelValue" in opts ? opts.cancelValue : null;
+
       if (opts.title) {
         const header = document.createElement("div");
         header.className = "modal-header";
         header.innerHTML =
           `<h3>${esc(opts.title)}</h3>` +
           (opts.subtitle ? `<p>${esc(opts.subtitle)}</p>` : "");
+
+        const closeButton = document.createElement("button");
+        closeButton.type = "button";
+        closeButton.className = "modal-close";
+        closeButton.setAttribute("aria-label", "Close dialog");
+        closeButton.title = "Close";
+        closeButton.textContent = "×";
+        closeButton.addEventListener("click", () => close(cancelValue));
+        header.appendChild(closeButton);
         modal.appendChild(header);
       }
 
@@ -60,7 +71,6 @@ const Modal = (() => {
       function close(value) {
         if (closed) return;
         closed = true;
-        document.removeEventListener("keydown", onKey);
         overlay.remove();
         syncScrollLock();
         resolve(value);
@@ -87,15 +97,9 @@ const Modal = (() => {
         spec.element = btn;
       });
 
-      // ESC and backdrop clicks resolve as a cancel.
-      const cancelValue = "cancelValue" in opts ? opts.cancelValue : null;
-      function onKey(event) {
-        if (event.key === "Escape" && opts.dismissable !== false) close(cancelValue);
-      }
-      document.addEventListener("keydown", onKey);
-      overlay.addEventListener("click", (event) => {
-        if (event.target === overlay && opts.dismissable !== false) close(cancelValue);
-      });
+      // A modal only closes through an explicit control: the X or one of its
+      // footer buttons. This prevents a stray click on the backdrop (or Escape)
+      // from discarding an in-progress form.
 
       document.body.appendChild(overlay);
       syncScrollLock();
