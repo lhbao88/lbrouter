@@ -59,9 +59,8 @@ DATA_DIR=/opt/brouter/data
 
 - `HOST=127.0.0.1` keeps the port private — only OpenLiteSpeed can reach it.
 - `PUBLIC_URL` is required behind a proxy: it's the origin used to build links
-  and the base URL shown in the dashboard. Gemini CLI and ChatGPT/Codex account
-  sign-ins automatically use device-code authorization on this public URL,
-  avoiding their localhost-only OAuth redirects.
+  and the base URL shown in the dashboard. ChatGPT/Codex account sign-in
+  automatically uses device-code authorization on this public URL.
 - `DATA_DIR` holds `brouter.sqlite` and `encryption.key`. **Never delete
   `encryption.key`** — losing it means re-entering every stored credential.
 
@@ -144,7 +143,7 @@ and only then zero-downtime-reloads PM2. Options:
 
 - **Firewall:** only 80/443 should be public. Because `HOST=127.0.0.1`, port
   20180 is already unreachable from outside — don't open it.
-- **Account logins:** device-code flows (Gemini CLI, Grok) work fine on a
-  headless VPS. Loopback-redirect flows (e.g. Codex to `127.0.0.1:1455`) expect a
-  browser on the same machine, so prefer the device fallback for those.
+- **Account logins:** device-code flows (Grok, Copilot, and ChatGPT/Codex) work
+  on a headless VPS. Gemini CLI's installed-app OAuth requires a localhost
+  callback, so use a Gemini API key for a server deployment.
 - **Backups:** back up `DATA_DIR` — that one directory is the whole state.

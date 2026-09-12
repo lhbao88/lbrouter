@@ -36,7 +36,7 @@ export default {
    * that will error. The fallback client and scopes are identical to the PKCE flow,
    * so either route yields the same credential.
    */
-  note: "Signs in with your Google account (via the Antigravity client) and uses its Gemini Code Assist quota. Uses device flow (visit google.com/device, paste the code) when PUBLIC_URL is set to a domain; uses loopback redirect when brouter is reachable on localhost.",
+  note: "Signs in with your Google account (via the Antigravity client) and uses its Gemini Code Assist quota. This installed-app login requires a localhost callback and is unavailable when brouter runs behind a public domain; use a Gemini API key on a server.",
   transport: {
     /**
      * The `daily-` host, not the plain one, and this is not a preference.
@@ -65,6 +65,9 @@ export default {
     executor: "geminicli",
   },
   oauth: {
+    // This is a desktop installed-app client, not Google's special TV/device
+    // client. Sending it to /device/code yields 401 "Invalid client type".
+    publicDeployment: "unsupported",
     flow: "pkce",
     authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: "https://oauth2.googleapis.com/token",
@@ -102,21 +105,6 @@ export default {
      * in the dashboard; you visit google.com/device from any browser, paste it,
      * and authorize. The same Antigravity client supports both flows.
      */
-    fallback: {
-      flow: "device",
-      clientId: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com",
-      clientSecret: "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",
-      deviceCodeUrl: "https://oauth2.googleapis.com/device/code",
-      tokenUrl: "https://oauth2.googleapis.com/token",
-      scopes: [
-        "https://www.googleapis.com/auth/cloud-platform",
-        "https://www.googleapis.com/auth/userinfo.email",
-        "https://www.googleapis.com/auth/userinfo.profile",
-        "https://www.googleapis.com/auth/cclog",
-        "https://www.googleapis.com/auth/experimentsandconfigs",
-      ],
-      extraAuthParams: { access_type: "offline" },
-    },
   },
   /**
    * A fallback list, for a connection that has not been scanned yet.

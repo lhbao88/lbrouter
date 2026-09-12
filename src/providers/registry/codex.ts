@@ -33,6 +33,7 @@ export default {
     executor: "codex",
   },
   oauth: {
+    publicDeployment: "device",
     /**
      * The browser PKCE grant, answered on a loopback port brouter borrows.
      *

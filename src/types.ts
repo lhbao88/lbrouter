@@ -146,6 +146,12 @@ export interface ProviderOAuthConfig {
    */
   deviceProtocol?: "standard" | "openai";
   /**
+   * How a login behaves when brouter is hosted at a public URL. Some installed
+   * app clients are pinned to localhost; only choose a device fallback when the
+   * provider's client is actually registered for that grant.
+   */
+  publicDeployment?: "device" | "unsupported";
+  /**
    * A second grant to try when this one cannot even be started.
    *
    * Not a retry: it is for the case where the environment rules the primary grant

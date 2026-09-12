@@ -105,6 +105,12 @@ export async function startLogin(
     status: "pending",
   };
 
+  if (isPublicDeployment() && entry.oauth.publicDeployment === "unsupported") {
+    throw new Error(
+      `${entry.display.name} account sign-in requires a localhost browser redirect and cannot run on a public server. Use an API key for this provider instead.`
+    );
+  }
+
   try {
     /**
      * Installed-app OAuth clients used by Gemini CLI and Codex only allow a
@@ -113,7 +119,11 @@ export async function startLogin(
      * client registration. Both providers include a device-code fallback that
      * works from any browser, so select it before opening a doomed consent page.
      */
-    if (isPublicDeployment() && entry.oauth.fallback?.flow === "device") {
+    if (
+      isPublicDeployment() &&
+      entry.oauth.publicDeployment === "device" &&
+      entry.oauth.fallback?.flow === "device"
+    ) {
       session.usedFallback = true;
       session.flow = "device";
       session.notice = "Using device-code sign-in because this router is running on a public URL.";

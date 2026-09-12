@@ -665,23 +665,19 @@ try {
     check("the redirect is the callback the browser can open", (authUrl.searchParams.get("redirect_uri") ?? "").endsWith("/api/oauth/callback"), authUrl.searchParams.get("redirect_uri") ?? "");
   }
 
-  // A public VPS cannot receive an installed-app localhost redirect. Gemini
-  // CLI's fallback must be selected before a browser is sent to Google.
+  // Gemini CLI's installed-app client is not registered as a Google TV/device
+  // client, so /device/code returns "Invalid client type". A public VPS must
+  // fail clearly instead of showing a device code that cannot work.
   {
     const gcli = getRegistryEntry("geminicli")!;
     const originalPublic = config.PUBLIC_URL;
-    const originalFallback = { ...gcli.oauth!.fallback! };
     try {
       (config as any).PUBLIC_URL = "https://router.example.test";
-      gcli.oauth!.fallback!.deviceCodeUrl = tokenUrl("devicecode");
-      gcli.oauth!.fallback!.tokenUrl = tokenUrl("poll");
-      const session = await startLogin("geminicli", "gcli-public-device-test");
-      check("Gemini CLI uses device flow on a public URL", session.flow === "device" && session.usedFallback === true, `${session.flow}/${session.usedFallback}`);
-      check("the public-login reason is shown", /public URL/i.test(session.notice ?? ""), session.notice ?? "");
-      cancelLogin(session.id);
+      let error: any;
+      try { await startLogin("geminicli", "gcli-public-device-test"); } catch (cause) { error = cause; }
+      check("Gemini CLI refuses public account login clearly", /cannot run on a public server/i.test(error?.message ?? ""), error?.message ?? "");
     } finally {
       (config as any).PUBLIC_URL = originalPublic;
-      Object.assign(gcli.oauth!.fallback!, originalFallback);
     }
   }
 
