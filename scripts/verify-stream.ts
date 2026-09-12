@@ -111,6 +111,20 @@ check("claude stitches usage from both events", claudeUsage?.promptTokens === 42
 check("claude maps end_turn to stop", claudeChunks.join("").includes('"finish_reason":"stop"'));
 check("claude terminates with [DONE]", claudeChunks.join("").trimEnd().endsWith("data: [DONE]"));
 
+const claudeToolChunks = await collect(
+  transformClaudeStream(
+    sse(
+      'event: content_block_start\ndata: {"index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read_file","input":{}}}\n\n' +
+      'event: content_block_delta\ndata: {"index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"path\\":\\"a.ts\\"}"}}\n\n' +
+      'event: message_delta\ndata: {"delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":4}}\n\n' +
+      'event: message_stop\ndata: {}\n\n'
+    )
+  )
+);
+const claudeToolWire = claudeToolChunks.join("");
+check("Claude stream keeps tool id and name", /"id":"toolu_1"/.test(claudeToolWire) && /"name":"read_file"/.test(claudeToolWire), claudeToolWire);
+check("Claude stream keeps tool JSON and finish reason", /\\"path\\":\\"a.ts\\"/.test(claudeToolWire) && /"finish_reason":"tool_calls"/.test(claudeToolWire), claudeToolWire);
+
 let publicClaudeUsage: any = null;
 const publicClaude = await collect(transformOpenAIToClaudeStream(
   sse(

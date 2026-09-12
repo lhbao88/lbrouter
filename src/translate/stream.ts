@@ -252,6 +252,9 @@ export async function* transformClaudeStream(
   // message_delta, so both halves have to be stitched together.
   let promptTokens = 0;
   let completionTokens = 0;
+  /** Anthropic content-block index → OpenAI tool_calls array index. */
+  const toolIndexes = new Map<number, number>();
+  let nextToolIndex = 0;
 
   for await (const { event, data } of parseSSE(response)) {
     if (data === "[DONE]") {
@@ -279,6 +282,37 @@ export async function* transformClaudeStream(
     if (event === "content_block_delta") {
       const delta = claudeChunk.delta;
       if (delta?.type === "text_delta") yield chunk({ content: delta.text }, null);
+      if (delta?.type === "input_json_delta") {
+        const index = toolIndexes.get(claudeChunk.index);
+        if (index !== undefined) {
+          yield chunk({ tool_calls: [{ index, function: { arguments: delta.partial_json ?? "" } }] }, null);
+        }
+      }
+      continue;
+    }
+
+    /**
+     * A Messages tool call begins with its id/name in content_block_start; only
+     * the JSON argument fragments arrive later.  Dropping this event produced
+     * an impossible response for Claude Code: stop_reason=tool_use with no
+     * tool_use block after the final OpenAI→Anthropic translation.
+     */
+    if (event === "content_block_start" && claudeChunk.content_block?.type === "tool_use") {
+      const index = nextToolIndex++;
+      toolIndexes.set(claudeChunk.index, index);
+      yield chunk(
+        {
+          tool_calls: [
+            {
+              index,
+              id: claudeChunk.content_block.id,
+              type: "function",
+              function: { name: claudeChunk.content_block.name ?? "", arguments: "" },
+            },
+          ],
+        },
+        null
+      );
       continue;
     }
 
@@ -288,7 +322,7 @@ export async function* transformClaudeStream(
       }
       const stopReason = claudeChunk.delta?.stop_reason;
       if (stopReason) {
-        yield chunk({}, stopReason === "end_turn" ? "stop" : stopReason);
+        yield chunk({}, stopReason === "end_turn" ? "stop" : stopReason === "tool_use" ? "tool_calls" : stopReason);
       }
       continue;
     }
