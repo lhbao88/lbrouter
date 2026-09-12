@@ -6,7 +6,7 @@ import { requestDeviceCode, pollDeviceToken } from "../oauth/deviceCode.js";
 import { requestOpenAIDeviceCode, pollOpenAIDeviceToken } from "../oauth/openaiDevice.js";
 import { captureLoopbackCode, type LoopbackCapture } from "../oauth/loopback.js";
 import { createConnection, getConnectionById, updateConnection } from "../store/repos.js";
-import { publicBaseUrl } from "../config.js";
+import { config, publicBaseUrl } from "../config.js";
 
 /** In-flight logins. Deliberately in memory: they expire in minutes. */
 const sessions = new Map<string, OAuthSession>();
@@ -33,6 +33,20 @@ function closeLoopback(id: string): void {
   if (!capture) return;
   loopbacks.delete(id);
   capture.close();
+}
+
+/** True when this process is explicitly advertised through a non-loopback URL. */
+function isPublicDeployment(): boolean {
+  const configured = config.PUBLIC_URL.trim();
+  if (!configured) return false;
+  try {
+    const host = new URL(configured).hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && host !== "[::1]";
+  } catch {
+    // `publicBaseUrl` will still produce a usable diagnostic elsewhere; do not
+    // silently choose a different OAuth grant for a malformed config value.
+    return false;
+  }
 }
 
 export function getSession(id: string): OAuthSession | null {
@@ -92,7 +106,21 @@ export async function startLogin(
   };
 
   try {
-    await beginGrant(session, entry.oauth);
+    /**
+     * Installed-app OAuth clients used by Gemini CLI and Codex only allow a
+     * localhost redirect. On a VPS, a redirect to the server's localhost points
+     * at the visitor's machine, while a public domain is rejected by the OAuth
+     * client registration. Both providers include a device-code fallback that
+     * works from any browser, so select it before opening a doomed consent page.
+     */
+    if (isPublicDeployment() && entry.oauth.fallback?.flow === "device") {
+      session.usedFallback = true;
+      session.flow = "device";
+      session.notice = "Using device-code sign-in because this router is running on a public URL.";
+      await beginGrant(session, entry.oauth.fallback);
+    } else {
+      await beginGrant(session, entry.oauth);
+    }
   } catch (error: any) {
     /**
      * The primary grant could not even be started — a loopback port already in

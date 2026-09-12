@@ -58,8 +58,10 @@ DATA_DIR=/opt/brouter/data
 ```
 
 - `HOST=127.0.0.1` keeps the port private — only OpenLiteSpeed can reach it.
-- `PUBLIC_URL` is required behind a proxy: it's the origin used to build OAuth
-  redirect URIs and the base URL shown in the dashboard.
+- `PUBLIC_URL` is required behind a proxy: it's the origin used to build links
+  and the base URL shown in the dashboard. Gemini CLI and ChatGPT/Codex account
+  sign-ins automatically use device-code authorization on this public URL,
+  avoiding their localhost-only OAuth redirects.
 - `DATA_DIR` holds `brouter.sqlite` and `encryption.key`. **Never delete
   `encryption.key`** — losing it means re-entering every stored credential.
 

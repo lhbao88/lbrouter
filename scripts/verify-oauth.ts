@@ -18,6 +18,7 @@ import {
 } from "../src/oauth/refresh.js";
 import { exchangeCode } from "../src/oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../src/oauth/deviceCode.js";
+import { config } from "../src/config.js";
 import {
   startLogin,
   startReauth,
@@ -662,6 +663,26 @@ try {
     check("the extra params land on the authorize URL", authUrl.searchParams.get("access_type") === "offline");
     check("the challenge method matches the verifier", authUrl.searchParams.get("code_challenge_method") === "S256");
     check("the redirect is the callback the browser can open", (authUrl.searchParams.get("redirect_uri") ?? "").endsWith("/api/oauth/callback"), authUrl.searchParams.get("redirect_uri") ?? "");
+  }
+
+  // A public VPS cannot receive an installed-app localhost redirect. Gemini
+  // CLI's fallback must be selected before a browser is sent to Google.
+  {
+    const gcli = getRegistryEntry("geminicli")!;
+    const originalPublic = config.PUBLIC_URL;
+    const originalFallback = { ...gcli.oauth!.fallback! };
+    try {
+      (config as any).PUBLIC_URL = "https://router.example.test";
+      gcli.oauth!.fallback!.deviceCodeUrl = tokenUrl("devicecode");
+      gcli.oauth!.fallback!.tokenUrl = tokenUrl("poll");
+      const session = await startLogin("geminicli", "gcli-public-device-test");
+      check("Gemini CLI uses device flow on a public URL", session.flow === "device" && session.usedFallback === true, `${session.flow}/${session.usedFallback}`);
+      check("the public-login reason is shown", /public URL/i.test(session.notice ?? ""), session.notice ?? "");
+      cancelLogin(session.id);
+    } finally {
+      (config as any).PUBLIC_URL = originalPublic;
+      Object.assign(gcli.oauth!.fallback!, originalFallback);
+    }
   }
 
   // ── a redirect the provider pins to one port ──────────────────────────────
