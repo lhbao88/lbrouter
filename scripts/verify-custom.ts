@@ -183,6 +183,16 @@ try {
   check("API accepts a custom connection with no key", created.status === 201, `HTTP ${created.status} ${JSON.stringify(createdBody).slice(0, 120)}`);
   check("API completes the chat path", createdBody.baseUrl === `${root}/v1/chat/completions`, String(createdBody.baseUrl));
 
+  const anthropicCompatible = await app.request("/api/connections", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ provider: "custom-anthropic", label: "verify-custom-anthropic", baseUrl: root }),
+  });
+  const anthropicCompatibleBody: any = await anthropicCompatible.json();
+  if (anthropicCompatibleBody.id) made.push(anthropicCompatibleBody.id);
+  check("API accepts an Anthropic-compatible connection", anthropicCompatible.status === 201, `HTTP ${anthropicCompatible.status} ${JSON.stringify(anthropicCompatibleBody).slice(0, 120)}`);
+  check("API completes the Messages path", anthropicCompatibleBody.baseUrl === `${root}/v1/messages`, String(anthropicCompatibleBody.baseUrl));
+
   // ── and rejects a nonsense endpoint ──
   const bad = await app.request("/api/connections", {
     method: "POST",

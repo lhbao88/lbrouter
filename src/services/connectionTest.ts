@@ -339,9 +339,12 @@ function resolveModelsUrl(connection: Connection, registryUrl?: string): string 
       return url.toString();
     }
 
-    // ".../v1/chat/completions" → ".../v1/models"; anything else just gets
-    // "/models" appended to the path it already has.
-    url.pathname = url.pathname.replace(/\/chat\/completions\/?$/, "").replace(/\/$/, "") + "/models";
+    // ".../v1/chat/completions" or ".../v1/messages" → ".../v1/models";
+    // anything else just gets "/models" appended to the path it already has.
+    // The latter is the Anthropic-compatible endpoint form.
+    url.pathname = url.pathname
+      .replace(/\/(?:chat\/completions|messages)\/?$/, "")
+      .replace(/\/$/, "") + "/models";
     url.search = "";
     return url.toString();
   } catch {

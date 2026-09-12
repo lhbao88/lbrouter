@@ -296,10 +296,19 @@ async function showAddApiKeyConnection() {
           // no key — reflect both in the form instead of demanding a dummy key.
           const root = select.closest(".modal-body") || document;
           const endpoint = root.querySelector('[data-field="baseUrl"]');
-          if (endpoint) endpoint.style.display = value === "custom" ? "" : "none";
+          const compatible = value === "custom" || value === "custom-anthropic";
+          if (endpoint) {
+            endpoint.style.display = compatible ? "" : "none";
+            const input = endpoint.querySelector("input");
+            if (input) input.placeholder = value === "custom-anthropic" ? "https://gateway.example.com/v1" : "http://localhost:11434/v1";
+            const endpointHint = endpoint.querySelector(".field-hint");
+            if (endpointHint) endpointHint.innerHTML = value === "custom-anthropic"
+              ? "Your server's Anthropic-compatible base URL. brouter appends <span class='mono'>/messages</span> for you."
+              : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.";
+          }
           const keyLabel = root.querySelector('[data-field="apiKey"] label');
           if (keyLabel) {
-            keyLabel.textContent = value === "custom" ? "API key (optional)" : "API key";
+            keyLabel.textContent = compatible ? "API key (optional)" : "API key";
           }
         },
         hint: keyHint(current),
@@ -308,7 +317,7 @@ async function showAddApiKeyConnection() {
         name: "baseUrl",
         label: "Endpoint URL",
         placeholder: "http://localhost:11434/v1",
-        hidden: current?.id !== "custom",
+        hidden: current?.id !== "custom" && current?.id !== "custom-anthropic",
         hint: "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.",
       },
       {
@@ -337,7 +346,7 @@ async function showAddApiKeyConnection() {
       submitLabel: "Add connection",
       validate: (v) => {
         if (!v.provider) return "Pick a provider.";
-        if (v.provider === "custom") {
+        if (v.provider === "custom" || v.provider === "custom-anthropic") {
           if (!v.baseUrl) return "Enter your server's endpoint URL.";
           if (!/^https?:\/\//i.test(v.baseUrl)) return "The endpoint must start with http:// or https://";
           return null;
@@ -356,7 +365,7 @@ async function showAddApiKeyConnection() {
       label: values.label || undefined,
       authType: "apikey",
       credentials: { apiKey: values.apiKey },
-      ...(values.provider === "custom" ? { baseUrl: values.baseUrl } : {}),
+      ...(values.provider === "custom" || values.provider === "custom-anthropic" ? { baseUrl: values.baseUrl } : {}),
       weight: values.weight,
     });
 
@@ -382,6 +391,9 @@ function keyHint(provider) {
   if (!provider) return "";
   if (provider.id === "custom") {
     return "Point brouter at any OpenAI-compatible server: Ollama, vLLM, LM Studio, llama.cpp or a gateway. Leave the key blank if your server does not check one.";
+  }
+  if (provider.id === "custom-anthropic") {
+    return "Point brouter at a gateway or server implementing Anthropic's Messages API. brouter appends <span class='mono'>/messages</span> and sends <span class='mono'>x-api-key</span> plus <span class='mono'>anthropic-version</span>.";
   }
   const caveat = provider.note ? `<strong>Heads up:</strong> ${Modal.escape(provider.note)}<br>` : "";
   if (provider.apiKeyUrl) {

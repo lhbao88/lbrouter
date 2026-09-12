@@ -265,16 +265,19 @@ admin.post("/connections", async (c) => {
     // A self-hosted endpoint replaces the registry URL, so it is required here
     // and rejected everywhere else — a stray override would silently redirect a
     // real provider's traffic.
-    const wantsCustomEndpoint = entry.id === "custom";
+    const wantsCustomEndpoint = entry.id === "custom" || entry.id === "custom-anthropic";
     let baseUrl = "";
     if (wantsCustomEndpoint) {
       if (!data.baseUrl) {
         return c.json(
-          { error: "An endpoint URL is required for an OpenAI-compatible connection" },
+          { error: `An endpoint URL is required for an ${entry.display.name} connection` },
           400
         );
       }
-      const normalised = normaliseEndpointUrl(String(data.baseUrl));
+      const normalised = normaliseEndpointUrl(
+        String(data.baseUrl),
+        entry.transport.format === "claude" ? "claude" : "openai"
+      );
       if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
       baseUrl = normalised;
     } else if (data.baseUrl) {
@@ -334,10 +337,13 @@ admin.patch("/connections/:id", async (c) => {
     if (typeof data.enabled === "boolean") patch.enabled = data.enabled;
     if (typeof data.baseUrl === "string") {
       // Only the custom provider may carry an override; see POST for why.
-      if (existing.provider !== "custom") {
-        return c.json({ error: "Only OpenAI-compatible connections have an editable endpoint." }, 400);
+      if (existing.provider !== "custom" && existing.provider !== "custom-anthropic") {
+        return c.json({ error: "Only compatible connections have an editable endpoint." }, 400);
       }
-      const normalised = normaliseEndpointUrl(data.baseUrl);
+      const normalised = normaliseEndpointUrl(
+        data.baseUrl,
+        existing.provider === "custom-anthropic" ? "claude" : "openai"
+      );
       if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
       patch.baseUrl = normalised;
     }
@@ -629,7 +635,7 @@ function inferProxyType(url: string): Proxy["type"] {
  * ("…/v1") far more often than the full chat path, so complete it for them
  * rather than failing with a 404 on the first real request.
  */
-function normaliseEndpointUrl(input: string): string | { error: string } {
+function normaliseEndpointUrl(input: string, format: "openai" | "claude" = "openai"): string | { error: string } {
   const raw = input.trim();
   let url: URL;
   try {
@@ -642,9 +648,10 @@ function normaliseEndpointUrl(input: string): string | { error: string } {
   }
 
   let path = url.pathname.replace(/\/+$/, "");
-  if (!path.endsWith("/chat/completions")) {
+  const endpoint = format === "claude" ? "/messages" : "/chat/completions";
+  if (!path.endsWith(endpoint)) {
     // "" → /v1/chat/completions, "/v1" → /v1/chat/completions
-    path = path === "" ? "/v1/chat/completions" : `${path}/chat/completions`;
+    path = path === "" ? `/v1${endpoint}` : `${path}${endpoint}`;
   }
   url.pathname = path;
   url.search = "";

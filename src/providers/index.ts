@@ -13,6 +13,7 @@ import copilot from "./registry/copilot.js";
 import codex from "./registry/codex.js";
 import claudecode from "./registry/claudecode.js";
 import custom from "./registry/custom.js";
+import customAnthropic from "./registry/customAnthropic.js";
 import type { ModelInfo, ProviderOAuthConfig, RegistryEntry } from "../types.js";
 import { buildTransport, type ResolvedTransport } from "./schema.js";
 
@@ -34,6 +35,7 @@ const REGISTRY: RegistryEntry[] = [
   // Last so it sits at the bottom of the provider picker — it is the fallback
   // for anything the registry does not cover.
   custom,
+  customAnthropic,
 ];
 
 // Build PROVIDERS map (transport config by id)
