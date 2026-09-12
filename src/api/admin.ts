@@ -11,6 +11,7 @@ import {
   createApiKey,
   getAllApiKeys,
   updateApiKey,
+  rotateApiKey,
   deleteApiKey,
   getAllProxies,
   createProxy,
@@ -1019,6 +1020,14 @@ admin.patch("/keys/:id", async (c) => {
   if (!updated) return c.json({ error: "API key not found" }, 404);
   const { keyHash, ...safe } = updated;
   return c.json(safe);
+});
+
+admin.post("/keys/:id/rotate", (c) => {
+  const rotated = rotateApiKey(c.req.param("id"));
+  if (!rotated) return c.json({ error: "API key not found" }, 404);
+  const { keyHash, ...safe } = rotated.apiKey;
+  // The replacement secret is intentionally revealed once, just like POST /keys.
+  return c.json({ key: rotated.key, apiKey: safe });
 });
 
 admin.delete("/keys/:id", (c) => {

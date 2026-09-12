@@ -591,7 +591,14 @@ for (const [method, path] of bodyRoutes) {
 // A key can legitimately be created with no body at all.
 const bodylessKey = await req("/api/keys", { method: "POST" });
 check("POST /api/keys works with no body", bodylessKey.status === 201, `got ${bodylessKey.status}`);
-const bodylessId = (await bodylessKey.json()).apiKey.id;
+const bodyless = await bodylessKey.json();
+const bodylessId = bodyless.apiKey.id;
+const rotateResponse = await req(`/api/keys/${bodylessId}/rotate`, { method: "POST" });
+check("POST /keys/:id/rotate returns a replacement", rotateResponse.status === 200, `got ${rotateResponse.status}`);
+const rotated = await rotateResponse.json();
+check("a rotated key is revealed once without its hash", typeof rotated.key === "string" && !("keyHash" in rotated.apiKey));
+check("rotating immediately invalidates the old key", repos.validateApiKey(bodyless.key) === null);
+check("the replacement key is accepted", repos.validateApiKey(rotated.key)?.apiKey.id === bodylessId);
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 4b. API key policy round-trips through the admin surface

@@ -155,12 +155,13 @@ function renderConnections() {
     return;
   }
 
-  // Grouped by provider so several accounts or keys of the same provider read
-  // as one block. Order groups by provider name, and within a group put account
-  // logins first (they are the ones told apart by the account line).
+  // Compatible connections are grouped by endpoint, so a pool of keys for one
+  // gateway is distinct from another gateway using the same protocol.
   const groups = new Map();
   for (const conn of state.connections) {
-    const key = conn.provider;
+    const key = isCompatibleProvider(conn.provider)
+      ? `${conn.provider}\u0000${conn.baseUrl || ""}`
+      : conn.provider;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(conn);
   }
@@ -177,12 +178,17 @@ function renderConnections() {
       const heading = `
         <div class="conn-group-head">
           <span class="provider-dot" style="background:${Modal.escape(head.providerColor || "#6b7280")}"></span>
-          <span class="conn-group-name">${Modal.escape(head.providerName || provider)}</span>
+          <span class="conn-group-name">${Modal.escape(head.providerName || head.provider)}</span>
+          ${isCompatibleProvider(head.provider) && head.baseUrl ? `<span class="conn-group-endpoint mono">${Modal.escape(head.baseUrl)}</span>` : ""}
           <span class="conn-group-count">${conns.length} connection${conns.length === 1 ? "" : "s"}</span>
         </div>`;
       return `<div class="conn-group">${heading}${conns.map(connectionCard).join("")}</div>`;
     })
     .join("");
+}
+
+function isCompatibleProvider(id) {
+  return id === "custom" || id === "custom-anthropic";
 }
 
 function connectionCard(conn) {
@@ -292,26 +298,22 @@ async function showAddApiKeyConnection() {
           const hint = select.closest(".field").querySelector(".field-hint");
           if (hint) hint.innerHTML = keyHint(current);
 
-          // Only a self-hosted server needs an endpoint, and it usually needs
-          // no key — reflect both in the form instead of demanding a dummy key.
           const root = select.closest(".modal-body") || document;
-          const endpoint = root.querySelector('[data-field="baseUrl"]');
-          const compatible = value === "custom" || value === "custom-anthropic";
-          if (endpoint) {
-            endpoint.style.display = compatible ? "" : "none";
-            const input = endpoint.querySelector("input");
-            if (input) input.placeholder = value === "custom-anthropic" ? "https://gateway.example.com/v1" : "http://localhost:11434/v1";
-            const endpointHint = endpoint.querySelector(".field-hint");
-            if (endpointHint) endpointHint.innerHTML = value === "custom-anthropic"
-              ? "Your server's Anthropic-compatible base URL. brouter appends <span class='mono'>/messages</span> for you."
-              : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.";
-          }
-          const keyLabel = root.querySelector('[data-field="apiKey"] label');
-          if (keyLabel) {
-            keyLabel.textContent = compatible ? "API key (optional)" : "API key";
-          }
+          syncCompatibleEndpointFields(root, value, true);
         },
         hint: keyHint(current),
+      },
+      {
+        name: "savedEndpoint",
+        label: "Endpoint",
+        type: "select",
+        value: "",
+        options: [{ value: "", label: "Enter a new endpoint" }],
+        hidden: true,
+        onChange: (_value, select) => {
+          syncCompatibleEndpointFields(select.closest(".modal-body") || document, current?.id, false);
+        },
+        hint: "Choose a saved endpoint to add another key without entering its URL again.",
       },
       {
         name: "baseUrl",
@@ -346,9 +348,10 @@ async function showAddApiKeyConnection() {
       submitLabel: "Add connection",
       validate: (v) => {
         if (!v.provider) return "Pick a provider.";
-        if (v.provider === "custom" || v.provider === "custom-anthropic") {
-          if (!v.baseUrl) return "Enter your server's endpoint URL.";
-          if (!/^https?:\/\//i.test(v.baseUrl)) return "The endpoint must start with http:// or https://";
+        if (isCompatibleProvider(v.provider)) {
+          const endpointUrl = v.savedEndpoint || v.baseUrl;
+          if (!endpointUrl) return "Choose a saved endpoint or enter a new endpoint URL.";
+          if (!/^https?:\/\//i.test(endpointUrl)) return "The endpoint must start with http:// or https://";
           return null;
         }
         if (!v.apiKey) return "Enter the API key.";
@@ -360,12 +363,13 @@ async function showAddApiKeyConnection() {
   if (!values) return;
 
   try {
+    const endpointUrl = values.savedEndpoint || values.baseUrl;
     const conn = await apiPost("/connections", {
       provider: values.provider,
       label: values.label || undefined,
       authType: "apikey",
       credentials: { apiKey: values.apiKey },
-      ...(values.provider === "custom" || values.provider === "custom-anthropic" ? { baseUrl: values.baseUrl } : {}),
+      ...(isCompatibleProvider(values.provider) ? { baseUrl: endpointUrl } : {}),
       weight: values.weight,
     });
 
@@ -385,6 +389,54 @@ async function showAddApiKeyConnection() {
   } catch (error) {
     Modal.alert("Could not add connection", error.message);
   }
+}
+
+/** Saved endpoint URLs for a compatible protocol, with a count of its keys. */
+function savedEndpointOptions(providerId) {
+  const counts = new Map();
+  for (const conn of state.connections) {
+    if (conn.provider !== providerId || !conn.baseUrl) continue;
+    counts.set(conn.baseUrl, (counts.get(conn.baseUrl) || 0) + 1);
+  }
+  return [
+    { value: "", label: "Enter a new endpoint" },
+    ...[...counts.entries()].map(([url, count]) => ({
+      value: url,
+      label: `${url} (${count} API key${count === 1 ? "" : "s"})`,
+    })),
+  ];
+}
+
+/** Keep endpoint fields in sync when the provider or saved endpoint changes. */
+function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
+  const compatible = isCompatibleProvider(providerId);
+  const savedField = root.querySelector('[data-field="savedEndpoint"]');
+  const savedSelect = savedField?.querySelector("select");
+  const endpoint = root.querySelector('[data-field="baseUrl"]');
+
+  if (refreshSavedOptions && savedSelect) {
+    const previous = savedSelect.value;
+    savedSelect.replaceChildren();
+    for (const option of savedEndpointOptions(providerId)) {
+      savedSelect.add(new Option(option.label, option.value));
+    }
+    savedSelect.value = [...savedSelect.options].some((option) => option.value === previous) ? previous : "";
+  }
+
+  if (savedField) savedField.style.display = compatible ? "" : "none";
+  const useSavedEndpoint = compatible && Boolean(savedSelect?.value);
+  if (endpoint) {
+    endpoint.style.display = compatible && !useSavedEndpoint ? "" : "none";
+    const input = endpoint.querySelector("input");
+    if (input) input.placeholder = providerId === "custom-anthropic" ? "https://gateway.example.com/v1" : "http://localhost:11434/v1";
+    const endpointHint = endpoint.querySelector(".field-hint");
+    if (endpointHint) endpointHint.innerHTML = providerId === "custom-anthropic"
+      ? "Your server's Anthropic-compatible base URL. brouter appends <span class='mono'>/messages</span> for you."
+      : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.";
+  }
+
+  const keyLabel = root.querySelector('[data-field="apiKey"] label');
+  if (keyLabel) keyLabel.textContent = compatible ? "API key (optional)" : "API key";
 }
 
 function keyHint(provider) {
@@ -428,7 +480,7 @@ async function editConnection(id) {
     "Edit connection",
     [
       { name: "label", label: "Label", value: conn.label },
-      ...(conn.provider === "custom"
+      ...(isCompatibleProvider(conn.provider)
         ? [
             {
               name: "baseUrl",
@@ -1339,6 +1391,7 @@ function keyCard(key) {
           </div>
         </div>
         <div class="card-actions">
+          <button class="btn btn-secondary btn-sm" onclick="rotateKey('${key.id}')">Rotate &amp; copy</button>
           <button class="btn btn-ghost btn-sm" onclick="showEditKey('${key.id}')">Edit</button>
           <button class="btn btn-ghost btn-sm" onclick="toggleKey('${key.id}', ${!key.enabled})">${key.enabled ? "Disable" : "Enable"}</button>
           <button class="btn btn-danger btn-sm" onclick="removeKey('${key.id}')">Delete</button>
@@ -1477,41 +1530,63 @@ async function showAddApiKey() {
   try {
     const result = await apiPost("/keys", policy);
     await refreshAll();
-
-    // Copy from inside the reveal, so a clipboard failure does not stack a
-    // second dialog on top of the only place the key is ever shown.
-    await Modal.custom({
-      title: "Your new API key",
-      body: `<p>Copy it now — it cannot be shown again.</p>
-       <div class="code-block" id="newKeyValue">${Modal.escape(result.key)}</div>
-       <p class="field-hint" style="margin-top:12px">Base URL: <code>${Modal.escape(state.meta?.baseUrl || "")}</code></p>`,
-      buttons: [
-        {
-          label: "Copy key",
-          variant: "secondary",
-          async onClick(body, { setBusy }) {
-            try {
-              await navigator.clipboard.writeText(result.key);
-              Toast.ok("Copied to clipboard.");
-            } catch {
-              // No clipboard access — select it so Ctrl+C works instead.
-              const node = body.querySelector("#newKeyValue");
-              const range = document.createRange();
-              range.selectNodeContents(node);
-              const sel = window.getSelection();
-              sel.removeAllRanges();
-              sel.addRange(range);
-              Toast.warn("Clipboard blocked — the key is selected, press Ctrl+C.");
-            }
-            setBusy(false);
-            return Modal.KEEP_OPEN;
-          },
-        },
-        { label: "Done", variant: "primary", value: true },
-      ],
-    });
+    await revealApiKey(result, "Your new API key");
   } catch (error) {
     Modal.alert("Could not create key", error.message);
+  }
+}
+
+/** Reveal a newly-created or rotated client key and offer a one-click copy. */
+async function revealApiKey(result, title) {
+  // Copy from inside the reveal, so a clipboard failure does not stack a second
+  // dialog on top of the only place the key is ever shown.
+  await Modal.custom({
+    title,
+    body: `<p>Copy it now — it cannot be shown again.</p>
+     <div class="code-block" id="newKeyValue">${Modal.escape(result.key)}</div>
+     <p class="field-hint" style="margin-top:12px">Base URL: <code>${Modal.escape(state.meta?.baseUrl || "")}</code></p>`,
+    buttons: [
+      {
+        label: "Copy key",
+        variant: "secondary",
+        async onClick(body, { setBusy }) {
+          try {
+            await navigator.clipboard.writeText(result.key);
+            Toast.ok("Copied to clipboard.");
+          } catch {
+            const node = body.querySelector("#newKeyValue");
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            Toast.warn("Clipboard blocked — the key is selected, press Ctrl+C.");
+          }
+          setBusy(false);
+          return Modal.KEEP_OPEN;
+        },
+      },
+      { label: "Done", variant: "primary", value: true },
+    ],
+  });
+}
+
+async function rotateKey(id) {
+  const key = state.keys.find((item) => item.id === id);
+  if (!key) return;
+  const ok = await Modal.confirm(
+    "Rotate API key?",
+    `The old key for ${key.label} will stop working immediately. You can copy the replacement once.`,
+    { confirmLabel: "Rotate and copy", danger: true }
+  );
+  if (!ok) return;
+
+  try {
+    const result = await apiPost(`/keys/${id}/rotate`);
+    await refreshAll();
+    await revealApiKey(result, "Your replacement API key");
+  } catch (error) {
+    Modal.alert("Could not rotate key", error.message);
   }
 }
 

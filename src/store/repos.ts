@@ -843,6 +843,24 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
 }
 
 /**
+ * Replace a client API key while preserving its ID, policy and usage history.
+ * The plaintext is returned only to the caller of this function; as with key
+ * creation, the database keeps only its hash.
+ */
+export function rotateApiKey(id: string): { key: string; apiKey: ApiKey } | null {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
+  if (!row) return null;
+
+  const key = `br_${randomBytes(24).toString("hex")}`;
+  const keyHash = sha256(key);
+  const keyPreview = `${key.slice(0, 11)}…${key.slice(-4)}`;
+  db.prepare("UPDATE api_keys SET keyHash = ?, keyPreview = ? WHERE id = ?").run(keyHash, keyPreview, id);
+
+  return { key, apiKey: { ...rowToApiKey(row), keyHash, keyPreview } };
+}
+
+/**
  * Add to a key's running token total, for the per-key token cap.
  *
  * Called from the strategy layer once a request's usage is known — the same

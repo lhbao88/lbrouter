@@ -227,6 +227,14 @@ select { cursor: pointer; appearance: none;
   color: var(--text);
   letter-spacing: 0.2px;
 }
+.conn-group-endpoint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font-size: 12px;
+}
 .conn-group-count {
   font-size: 12px;
   color: var(--text-dim);
