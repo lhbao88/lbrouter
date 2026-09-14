@@ -48,6 +48,16 @@ const server = createServer((req, res) => {
         res.end(JSON.stringify({ error: { message: "stream must be true for this model" } }));
         return;
       }
+      if (body.messages?.[0]?.content === "Say OK" && body.stream === true) {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.end([
+          `data: ${JSON.stringify({ id: "chatcmpl-stream", model: body.model, choices: [{ delta: { role: "assistant", content: "OK from " } }] })}`,
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "stream" }, finish_reason: "stop" }] })}`,
+          "data: [DONE]",
+          "",
+        ].join("\n\n"));
+        return;
+      }
       res.end(
         JSON.stringify({
           id: "chatcmpl-local",
@@ -110,6 +120,20 @@ try {
   const pool = resolveDirectAll("custom", "llama3.2:3b");
   const target = pool.find((t) => t.connection.id === conn.id);
   check("router includes the custom target", !!target, `${pool.length} in pool`);
+
+  if (target) {
+    const retried = await executeFallback(
+      [target],
+      { model: "llama3.2:3b", messages: [{ role: "user", content: "Say OK" }] },
+      "openai"
+    );
+    const retriedPayload: any = await retried.response.json();
+    check(
+      "non-stream request is retried as streaming",
+      retriedPayload?.choices?.[0]?.message?.content === "OK from stream",
+      JSON.stringify(retriedPayload).slice(0, 160)
+    );
+  }
 
   seen.length = 0;
   const result = await executeFallback(

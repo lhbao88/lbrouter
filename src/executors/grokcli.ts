@@ -14,10 +14,10 @@ import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js"
  *
  *  - `instructions` must be present, even empty. Absent, the proxy never emits a
  *    single SSE event and the request simply hangs until the timeout.
- *  - the continuation and retention fields (`previous_response_id`,
- *    `prompt_cache_retention`, `safety_identifier`, `stream_options`, `stop`) are
- *    rejected. brouter is stateless between calls, so none of them mean anything
- *    here anyway.
+ *  - the continuation, metadata and retention fields (`metadata`,
+ *    `previous_response_id`, `prompt_cache_retention`, `safety_identifier`,
+ *    `stream_options`, `stop`) are rejected. brouter is stateless between calls,
+ *    so none of them mean anything here anyway.
  *  - a conversation id goes in a header, not the body, and the proxy uses it to
  *    attribute the turn to a session.
  */
@@ -175,6 +175,7 @@ export class GrokCliExecutor extends BaseExecutor {
  * `store` is left alone: `false` is accepted and is what the CLI sends.
  */
 const REJECTED = [
+  "metadata",
   "previous_response_id",
   "prompt_cache_retention",
   "safety_identifier",

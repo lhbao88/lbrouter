@@ -93,7 +93,7 @@ export async function executeFallback(
 
       const translatedBody = translateRequest(body, inboundFormat, outboundFormat);
 
-      const response = await executor.execute(
+      let response = await executor.execute(
         target.model,
         translatedBody,
         connection.credentials,
@@ -101,11 +101,36 @@ export async function executeFallback(
         connection.baseUrl
       );
 
+      // Some OpenAI-compatible models (notably TheHive's DeepSeek models)
+      // reject non-streaming requests. Retry only that explicit contract error;
+      // ordinary upstream failures must still follow the normal fallback rules.
+      let retriedWithStream = false;
+      let responseError: string | null = null;
+      if (!response.ok) {
+        responseError = await executor.parseError(response);
+        if (!body.stream && /stream\s+must\s+be\s+true/i.test(responseError)) {
+          const streamingBody = translateRequest(
+            { ...body, stream: true },
+            inboundFormat,
+            outboundFormat
+          );
+          response = await executor.execute(
+            target.model,
+            streamingBody,
+            connection.credentials,
+            proxyConfig,
+            connection.baseUrl
+          );
+          retriedWithStream = true;
+          responseError = response.ok ? null : await executor.parseError(response);
+        }
+      }
+
       const latencyMs = Date.now() - startTime;
 
       // Handle error response
       if (!response.ok) {
-        const errorText = await executor.parseError(response);
+        const errorText = responseError ?? (await executor.parseError(response));
         const classification = classifyError(response.status, errorText, response.headers);
 
         const cooldownUntil = resolveCooldownUntil(classification);
@@ -162,7 +187,8 @@ export async function executeFallback(
        * completion the client asked for. Usage comes from the transformer's sink
        * because streamed counts only appear in the final events.
        */
-      if (!isStreaming && executor.forcesStream()) {
+      const upstreamIsSse = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") === true;
+      if (!isStreaming && (executor.forcesStream() || retriedWithStream) && upstreamIsSse) {
         const transformer = getStreamTransformer(outboundFormat);
         let streamUsage: { promptTokens: number; completionTokens: number } | undefined;
         const assembled = await assembleCompletion(

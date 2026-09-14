@@ -105,7 +105,7 @@ proxy
     if (typeof body?.instructions !== "string") {
       return { statusCode: 400, data: { code: "invalid-request", error: "instructions is required" } };
     }
-    for (const field of ["previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"]) {
+    for (const field of ["metadata", "previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"]) {
       if (body?.[field] !== undefined) {
         return { statusCode: 400, data: { code: "invalid-request", error: `unknown field ${field}` } };
       }
@@ -147,6 +147,13 @@ const grok = getExecutor("grokcli");
 check("grokcli resolves to the specialised executor", grok instanceof GrokCliExecutor, grok.constructor.name);
 check("it forces streaming", grok.forcesStream() === true);
 check("and speaks the responses dialect", grok.getFormat() === "openai-responses");
+const strippedMetadata = grok.transformRequest(
+  "grok-4.6",
+  { instructions: "", input: [], metadata: { request_id: "test" }, stream: true },
+  true,
+  {} as any
+);
+check("unsupported metadata is removed", strippedMetadata.metadata === undefined, JSON.stringify(strippedMetadata));
 
 /**
  * The advice on a 402, which is the whole reported bug in one string. It used to
@@ -255,7 +262,7 @@ try {
     header(seen.filter((s) => s.method === "POST").at(-1)?.headers, "x-grok-conv-id") === sent?.prompt_cache_key
   );
   check("the stream was asked for regardless of the client", sent?.stream === true);
-  check("the rejected continuation fields are gone", ["previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"].every((f) => sent?.[f] === undefined));
+  check("the rejected continuation fields are gone", ["metadata", "previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"].every((f) => sent?.[f] === undefined));
 
   /**
    * A 402 recovers the same way, and this is the case the old advice made
