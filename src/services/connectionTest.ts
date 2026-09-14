@@ -252,13 +252,37 @@ async function attempt(
       executor.getFormat()
     );
 
-    const response = await executor.execute(
+    let response = await executor.execute(
       model,
       probe,
       fresh.credentials,
       proxyConfig,
       fresh.baseUrl
     );
+
+    // A few OpenAI-compatible providers (including TheHive's DeepSeek models)
+    // reject non-streaming probes even though they otherwise speak Chat
+    // Completions. Retry that specific response with streaming enabled while
+    // preserving the normal non-streaming probe for other providers.
+    let probeError: string | undefined;
+    if (!response.ok) {
+      probeError = await executor.parseError(response);
+      if (/stream\s+must\s+be\s+true/i.test(probeError)) {
+        const streamingProbe = translateRequest(
+          { model, messages: [{ role: "user", content: "Say OK" }], stream: true },
+          "openai",
+          executor.getFormat()
+        );
+        response = await executor.execute(
+          model,
+          streamingProbe,
+          fresh.credentials,
+          proxyConfig,
+          fresh.baseUrl
+        );
+        probeError = undefined;
+      }
+    }
 
     const latencyMs = Date.now() - startTime;
 
@@ -268,7 +292,7 @@ async function attempt(
       return { success: true, latencyMs, status: response.status, model };
     }
 
-    const error = (await executor.parseError(response)).slice(0, 400);
+    const error = (probeError ?? (await executor.parseError(response))).slice(0, 400);
     return {
       success: false,
       latencyMs,

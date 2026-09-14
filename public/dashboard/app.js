@@ -1322,6 +1322,7 @@ function renderKeys() {
         <h4>OpenAI-Compatible</h4>
         <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
         <div class="endpoint-row"><label>Chat endpoint</label><code>${Modal.escape(state.meta?.chatCompletionsUrl || "")}</code></div>
+        <div class="endpoint-row"><label>Responses endpoint</label><code>${Modal.escape(state.meta?.responsesUrl || `${base}/responses`)}</code></div>
         <div class="endpoint-row"><label>API key</label><code>one of the keys below</code></div>
         <div class="endpoint-row"><label>Model field</label><code>provider/model</code> or <code>@combo</code></div>
       </section>

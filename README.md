@@ -8,7 +8,7 @@ Lightweight AI model router with fallback, round-robin, and fusion strategies.
 - **Load balancing** — Fallback (sequential), Round-robin (rotate), Fusion (parallel + judge)
 - **Outbound proxy** — Assign HTTP/HTTPS/SOCKS5 proxies per connection with round-robin/random rotation
 - **OAuth flows** — Authorization code (PKCE) and device code for subscription services
-- **Client API compatibility** — OpenAI Chat Completions and Anthropic Messages (`POST /v1/messages`), with request, response, tool, image, and SSE translation
+- **Client API compatibility** — OpenAI Chat Completions, OpenAI Responses (`POST /v1/responses`) and Anthropic Messages (`POST /v1/messages`), with request, response, tool, image, and SSE translation
 - **Credential encryption** — AES-256-GCM for stored credentials
 - **Zero dependencies dashboard** — Single-page vanilla JS UI
 

@@ -7,7 +7,7 @@
  * could not work at all.
  */
 import { createServer } from "node:http";
-import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, passOpenAIStream } from "../src/translate/stream.js";
+import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, transformOpenAIToResponsesStream, passOpenAIStream } from "../src/translate/stream.js";
 import { getExecutor } from "../src/executors/index.js";
 
 let pass = 0;
@@ -45,6 +45,19 @@ function assemble(chunks: string[]): string {
     })
     .join("");
 }
+
+const publicResponses = await collect(transformOpenAIToResponsesStream(
+  sse(
+    'data: {"id":"chat_1","model":"vision-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"chat_1","model":"vision-model","choices":[{"index":0,"delta":{"content":" world"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n' +
+    'data: [DONE]\n\n'
+  ),
+  "requested-model"
+));
+const publicResponsesText = publicResponses.join("");
+check("chat stream becomes Responses lifecycle events", /event: response\.created/.test(publicResponsesText) && /event: response\.completed/.test(publicResponsesText));
+check("Responses stream preserves output text", publicResponsesText.includes('"delta":"Hello"') && publicResponsesText.includes('"delta":" world"'));
+check("Responses stream completes with token usage", publicResponsesText.includes('"input_tokens":3') && publicResponsesText.includes('"output_tokens":2'));
 
 // ── SSE framing ────────────────────────────────────────────────────────────
 // Each of these dropped or corrupted events before.

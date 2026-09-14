@@ -5,7 +5,9 @@ import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
 import type { ApiKey } from "../types.js";
 import { toClaudeMessage } from "../translate/claude.js";
-import { transformOpenAIToClaudeStream } from "../translate/stream.js";
+import { toOpenAI } from "../translate/openai.js";
+import { fromResponsesRequest, toResponsesResponse } from "../translate/responses.js";
+import { transformOpenAIToClaudeStream, transformOpenAIToResponsesStream } from "../translate/stream.js";
 
 type Vars = { Variables: { apiKey: ApiKey } };
 
@@ -300,6 +302,57 @@ async function readJson(c: any): Promise<{ body?: any; error?: Response }> {
 v1.post("/chat/completions", async (c) => {
   const parsed = await readJson(c);
   return parsed.error ?? routeRequest(parsed.body, c.get("apiKey"), "openai");
+});
+
+/** POST /v1/responses — OpenAI Responses API compatible surface. */
+v1.post("/responses", async (c) => {
+  const parsed = await readJson(c);
+  if (parsed.error) return parsed.error;
+  const body = parsed.body;
+  if (!body.model || typeof body.model !== "string") {
+    return jsonError({ error: { message: "Missing or invalid 'model' parameter", type: "invalid_request_error", param: "model" } }, 400);
+  }
+  if (typeof body.input !== "string" && (!Array.isArray(body.input) || body.input.length === 0)) {
+    return jsonError({ error: { message: "'input' must be a non-empty string or array", type: "invalid_request_error", param: "input" } }, 400);
+  }
+
+  // Strategies intentionally operate on the canonical Chat Completions shape;
+  // translate the public Responses request at the edge, then translate the
+  // normalised result back to Responses before returning it to the caller.
+  const request = toOpenAI(fromResponsesRequest(body));
+  const routed = await routeRequest(request, c.get("apiKey"), "openai");
+  if (!routed.ok) return routed;
+
+  if (!body.stream) {
+    const completion = await routed.json();
+    return new Response(JSON.stringify(toResponsesResponse(completion)), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        for await (const event of transformOpenAIToResponsesStream(routed, body.model)) {
+          controller.enqueue(new TextEncoder().encode(event));
+        }
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    cancel() { routed.body?.cancel().catch(() => {}); },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
 });
 
 /** Anthropic-compatible error object, including the top-level `type`. */

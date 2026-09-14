@@ -41,6 +41,119 @@ const SAFE_PASSTHROUGH = new Set([
   "user",
 ]);
 
+/** OpenAI Responses request → canonical request. */
+export function fromResponsesRequest(body: any): CanonicalRequest {
+  const messages: CanonicalMessage[] = [];
+  const input = typeof body?.input === "string" ? [{ type: "message", role: "user", content: body.input }] : body?.input;
+
+  for (const item of Array.isArray(input) ? input : []) {
+    if (!item) continue;
+    if (item.type === "function_call_output") {
+      messages.push({
+        role: "tool",
+        toolCallId: item.call_id ?? "",
+        content: typeof item.output === "string" ? item.output : contentToText(item.output),
+      });
+      continue;
+    }
+    if (item.type === "function_call") {
+      messages.push({
+        role: "assistant",
+        content: "",
+        toolCalls: [{
+          id: item.call_id || item.id || "",
+          type: "function",
+          function: {
+            name: item.name || "",
+            arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+          },
+        }],
+      });
+      continue;
+    }
+    if (item.type !== "message") continue;
+
+    const role = item.role === "assistant" ? "assistant" : item.role === "system" ? "system" : "user";
+    const rawContent = typeof item.content === "string" ? [{ type: "input_text", text: item.content }] : item.content;
+    const parts: CanonicalContentPart[] = [];
+    for (const part of Array.isArray(rawContent) ? rawContent : []) {
+      if (part?.type === "input_text" || part?.type === "output_text") {
+        if (part.text) parts.push({ type: "text", text: part.text });
+      } else if (part?.type === "input_image" && part.image_url) {
+        parts.push({ type: "image_url", image_url: { url: part.image_url, detail: part.detail } });
+      }
+    }
+    messages.push({ role, content: parts.length === 1 && parts[0].type === "text" ? parts[0].text || "" : parts });
+  }
+
+  const tools = Array.isArray(body?.tools)
+    ? body.tools.filter((tool: any) => tool?.type === "function" && tool.name).map((tool: any) => ({
+        type: "function" as const,
+        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+      }))
+    : undefined;
+  const choice = body?.tool_choice;
+
+  return {
+    model: body?.model,
+    messages,
+    system: typeof body?.instructions === "string" ? body.instructions : undefined,
+    stream: body?.stream === true,
+    max_tokens: body?.max_output_tokens,
+    temperature: body?.temperature,
+    top_p: body?.top_p,
+    tools,
+    tool_choice: choice?.type === "function" && choice.name
+      ? { type: "function", function: { name: choice.name } }
+      : choice === "auto" || choice === "required" || choice === "none" ? choice : undefined,
+  };
+}
+
+/** Convert brouter's OpenAI-normalised result into a public Responses object. */
+export function toResponsesResponse(completion: any): any {
+  const message = completion?.choices?.[0]?.message ?? {};
+  const content: any[] = [];
+  if (message.content) content.push({ type: "output_text", text: message.content, annotations: [] });
+  if (message.refusal) content.push({ type: "refusal", refusal: message.refusal });
+  const output: any[] = [];
+  if (content.length) {
+    output.push({
+      id: `msg_${completion?.id ?? Date.now()}`,
+      type: "message",
+      status: "completed",
+      role: "assistant",
+      content,
+    });
+  }
+  for (const call of message.tool_calls ?? []) {
+    output.push({
+      id: call.id,
+      type: "function_call",
+      status: "completed",
+      call_id: call.id,
+      name: call.function?.name ?? "",
+      arguments: call.function?.arguments ?? "{}",
+    });
+  }
+  const usage = completion?.usage ?? {};
+  return {
+    id: completion?.id?.startsWith("resp_") ? completion.id : `resp_${completion?.id ?? Date.now()}`,
+    object: "response",
+    created_at: completion?.created ?? Math.floor(Date.now() / 1000),
+    status: "completed",
+    error: null,
+    incomplete_details: null,
+    model: completion?.model ?? "unknown",
+    output,
+    parallel_tool_calls: true,
+    usage: {
+      input_tokens: usage.prompt_tokens ?? 0,
+      output_tokens: usage.completion_tokens ?? 0,
+      total_tokens: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
+    },
+  };
+}
+
 /**
  * Canonical → Responses format
  */

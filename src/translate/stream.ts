@@ -565,6 +565,87 @@ export async function* transformResponsesStream(
   onUsage?.({ promptTokens, completionTokens });
 }
 
+/** Transform brouter's OpenAI-normalised chat SSE into Responses API events. */
+export async function* transformOpenAIToResponsesStream(
+  response: Response,
+  requestedModel: string
+): AsyncGenerator<string> {
+  const id = `resp_${Date.now()}`;
+  const created = Math.floor(Date.now() / 1000);
+  let model = requestedModel;
+  let openedMessage = false;
+  let text = "";
+  let promptTokens = 0;
+  let completionTokens = 0;
+  const tools = new Map<number, { id: string; name: string; arguments: string }>();
+  const emit = (type: string, data: Record<string, unknown>) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+  const base = (status: string, output: any[] = []) => ({
+    id, object: "response", created_at: created, status, error: null,
+    incomplete_details: null, model, output, parallel_tool_calls: true,
+  });
+  const openMessage = () => {
+    if (openedMessage) return "";
+    openedMessage = true;
+    const item = { id: `msg_${id}`, type: "message", status: "in_progress", role: "assistant", content: [] as any[] };
+    return emit("response.output_item.added", { response_id: id, output_index: 0, item }) +
+      emit("response.content_part.added", { response_id: id, output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] }, item_id: item.id });
+  };
+
+  yield emit("response.created", { response: base("in_progress") });
+  yield emit("response.in_progress", { response: base("in_progress") });
+
+  for await (const { data } of parseSSE(response)) {
+    if (data === "[DONE]") break;
+    let chunk: any;
+    try { chunk = JSON.parse(data); } catch { continue; }
+    if (chunk.model) model = chunk.model;
+    const choice = chunk.choices?.[0];
+    const delta = choice?.delta ?? {};
+    if (typeof delta.content === "string" && delta.content) {
+      yield openMessage();
+      text += delta.content;
+      yield emit("response.output_text.delta", { response_id: id, output_index: 0, content_index: 0, delta: delta.content, item_id: `msg_${id}` });
+    }
+    for (const call of delta.tool_calls ?? []) {
+      const index = call.index ?? tools.size;
+      let tool = tools.get(index);
+      if (!tool) {
+        tool = { id: call.id || `call_${index}`, name: call.function?.name || "", arguments: "" };
+        tools.set(index, tool);
+        yield emit("response.output_item.added", {
+          response_id: id,
+          output_index: openedMessage ? index + 1 : index,
+          item: { id: tool.id, type: "function_call", status: "in_progress", call_id: tool.id, name: tool.name, arguments: "" },
+        });
+      }
+      // OpenAI normally sends the function name in the first delta only. Some
+      // gateways repeat it, so retain the original rather than concatenating
+      // `lookuplookup` into an unusable tool name.
+      if (call.function?.name && !tool.name) tool.name = call.function.name;
+      if (typeof call.function?.arguments === "string" && call.function.arguments) {
+        tool.arguments += call.function.arguments;
+        yield emit("response.function_call_arguments.delta", { response_id: id, output_index: openedMessage ? index + 1 : index, delta: call.function.arguments, item_id: tool.id });
+      }
+    }
+    const usage = chunk.usage;
+    if (usage) {
+      promptTokens = usage.prompt_tokens ?? promptTokens;
+      completionTokens = usage.completion_tokens ?? completionTokens;
+    }
+  }
+
+  const output: any[] = [];
+  if (openedMessage) {
+    const item = { id: `msg_${id}`, type: "message", status: "completed", role: "assistant", content: [{ type: "output_text", text, annotations: [] }] };
+    yield emit("response.content_part.done", { response_id: id, output_index: 0, content_index: 0, part: item.content[0], item_id: item.id });
+    yield emit("response.output_item.done", { response_id: id, output_index: 0, item });
+    output.push(item);
+  }
+  for (const tool of tools.values()) output.push({ id: tool.id, type: "function_call", status: "completed", call_id: tool.id, name: tool.name, arguments: tool.arguments });
+  yield emit("response.completed", { response: { ...base("completed", output), usage: { input_tokens: promptTokens, output_tokens: completionTokens, total_tokens: promptTokens + completionTokens } } });
+}
+
 /**
  * Rebuild a whole chat completion from a stream of OpenAI chunks.
  *

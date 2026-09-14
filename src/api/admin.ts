@@ -207,6 +207,7 @@ admin.get("/meta", (c) => {
   return c.json({
     baseUrl: `${base}/v1`,
     chatCompletionsUrl: `${base}/v1/chat/completions`,
+    responsesUrl: `${base}/v1/responses`,
     anthropicMessagesUrl: `${base}/v1/messages`,
     modelsUrl: `${base}/v1/models`,
     strategies: STRATEGIES,

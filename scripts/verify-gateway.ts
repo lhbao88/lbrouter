@@ -180,6 +180,22 @@ check(
 );
 check("content-type survives", (res.headers.get("content-type") ?? "").includes("application/json"));
 
+// The public Responses surface is translated at the gateway edge, then uses the
+// same routing pool as chat completions. This proves it is not merely an
+// outbound-only translator for the Codex provider.
+const responsesRes = await app.request("/v1/responses", {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+  body: JSON.stringify({ model: "custom/gw-chat", input: "hello from Responses" }),
+});
+const responsesBody = await responsesRes.clone().json().catch(() => null);
+check("Responses API accepts a string input", responsesRes.status === 200, `status ${responsesRes.status}`);
+check(
+  "Responses API returns a completed response object",
+  responsesBody?.object === "response" && responsesBody?.status === "completed" && responsesBody?.output?.[0]?.content?.[0]?.text === "GATEWAY",
+  JSON.stringify(responsesBody).slice(0, 150)
+);
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 4. Request validation
 // ────────────────────────────────────────────────────────────────────────────────

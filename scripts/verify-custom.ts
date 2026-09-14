@@ -16,6 +16,7 @@ function check(name: string, pass: boolean, extra = "") {
 }
 
 const seen: string[] = [];
+const chatBodies: any[] = [];
 const server = createServer((req, res) => {
   seen.push(`${req.method} ${req.url}`);
   res.setHeader("Content-Type", "application/json");
@@ -38,6 +39,15 @@ const server = createServer((req, res) => {
     req.on("data", (d) => (raw += d));
     req.on("end", () => {
       const body = JSON.parse(raw || "{}");
+      chatBodies.push(body);
+      // Model probes start with a known prompt; emulate a provider that only
+      // accepts streaming for that request while keeping the normal JSON path
+      // available for the routing assertion below.
+      if (body.messages?.[0]?.content === "Say OK" && body.stream !== true) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: { message: "stream must be true for this model" } }));
+        return;
+      }
       res.end(
         JSON.stringify({
           id: "chatcmpl-local",
@@ -91,6 +101,7 @@ try {
   const test = await testConnection(conn, "llama3.2:3b");
   check("test connection succeeds", test.success === true, test.error ?? `status ${test.status}`);
   check("test hit the local chat endpoint", seen.some((s) => s.includes("/chat/completions")), seen.join(", "));
+  check("connection probe requests streaming", chatBodies.at(-1)?.stream === true, JSON.stringify(chatBodies.at(-1)));
 
   // ── routing resolves it like any other provider ──
   // Any real custom connection in the developer's own database also answers to
