@@ -4,6 +4,8 @@ const state = {
   password: sessionStorage.getItem("brouter_pw") || "",
   registry: [],
   connections: [],
+  // Which provider tile is open in the Connections tab (null = the grid).
+  selectedProvider: null,
   combos: [],
   proxies: [],
   keys: [],
@@ -142,10 +144,22 @@ function renderStats(stats) {
 
 // ── Connections ────────────────────────────────────────────────────────────
 
+/**
+ * The Connections tab opens on a grid of providers, one tile each; a tile opens
+ * into that provider's keys and accounts.
+ *
+ * A provider holding a dozen keys used to bury every other provider under a
+ * stack of near-identical cards, and the question an operator asks first --
+ * which provider is unhealthy right now -- took scrolling to answer.
+ *
+ * The open tile lives in `state.selectedProvider`, so a refresh after testing
+ * a key keeps the operator where they were.
+ */
 function renderConnections() {
   const host = document.getElementById("connectionsList");
 
   if (state.connections.length === 0) {
+    state.selectedProvider = null;
     host.innerHTML = `
       <div class="empty">
         <h3>No connections yet</h3>
@@ -155,8 +169,28 @@ function renderConnections() {
     return;
   }
 
-  // Compatible connections are grouped by endpoint, so a pool of keys for one
-  // gateway is distinct from another gateway using the same protocol.
+  renderedGroups = connectionGroups();
+
+  const open = renderedGroups.find((group) => group.key === state.selectedProvider);
+  if (!open) {
+    // Also the path taken when the last key of the open provider is deleted.
+    state.selectedProvider = null;
+    host.innerHTML = `<div class="provider-grid">${renderedGroups.map(providerTile).join("")}</div>`;
+    return;
+  }
+
+  host.innerHTML = providerDetail(open);
+}
+
+/** The provider groups behind the tiles currently on screen, addressed by index. */
+let renderedGroups = [];
+
+/**
+ * Group connections the way routing sees them: the compatible providers (any
+ * OpenAI- or Anthropic-compatible gateway) are split by endpoint, so a pool of
+ * keys for one gateway stays distinct from another gateway on the same protocol.
+ */
+function connectionGroups() {
   const groups = new Map();
   for (const conn of state.connections) {
     const key = isCompatibleProvider(conn.provider)
@@ -166,25 +200,139 @@ function renderConnections() {
     groups.get(key).push(conn);
   }
 
-  const sortedGroups = [...groups.entries()].sort((a, b) =>
-    (a[1][0].providerName || a[0]).localeCompare(b[1][0].providerName || b[0])
-  );
-
-  host.innerHTML = sortedGroups
-    .map(([provider, conns]) => {
+  return [...groups.entries()]
+    .map(([key, conns]) => {
       // Account logins first — those are the ones the account line distinguishes.
       conns.sort((a, b) => (a.authType === b.authType ? 0 : a.authType === "oauth" ? -1 : 1));
-      const head = conns[0];
-      const heading = `
-        <div class="conn-group-head">
-          <span class="provider-dot" style="background:${Modal.escape(head.providerColor || "#6b7280")}"></span>
-          <span class="conn-group-name">${Modal.escape(head.providerName || head.provider)}</span>
-          ${isCompatibleProvider(head.provider) && head.baseUrl ? `<span class="conn-group-endpoint mono">${Modal.escape(head.baseUrl)}</span>` : ""}
-          <span class="conn-group-count">${conns.length} connection${conns.length === 1 ? "" : "s"}</span>
-        </div>`;
-      return `<div class="conn-group">${heading}${conns.map(connectionCard).join("")}</div>`;
+      return { key, conns, head: conns[0] };
     })
-    .join("");
+    .sort((a, b) =>
+      (a.head.providerName || a.head.provider).localeCompare(b.head.providerName || b.head.provider)
+    );
+}
+
+function isCooling(conn) {
+  return Boolean(conn.cooldownUntil && new Date(conn.cooldownUntil) > new Date());
+}
+
+/**
+ * Counts behind a provider tile, in the same order as the badge on a card:
+ * disabled first, then no credential, cooling, failing, ready. A tile that
+ * counted a key with no credential as ready would contradict its own card.
+ */
+function groupHealth(conns) {
+  const health = { ready: 0, noCredential: 0, cooling: 0, failing: 0, disabled: 0 };
+  for (const conn of conns) {
+    if (!conn.enabled) health.disabled++;
+    else if (!conn.hasCredentials) health.noCredential++;
+    else if (isCooling(conn)) health.cooling++;
+    else if (conn.stats.consecutiveFailures > 0) health.failing++;
+    else health.ready++;
+  }
+  return health;
+}
+
+/** Distinct models a provider would really serve, models switched off excluded. */
+function liveModelCount(conns) {
+  const ids = new Set();
+  for (const conn of conns) {
+    for (const model of conn.models) if (model.enabled !== false) ids.add(model.id);
+  }
+  return ids.size;
+}
+
+function authSummary(conns) {
+  const accounts = conns.filter((conn) => conn.authType === "oauth").length;
+  const keys = conns.length - accounts;
+  return [
+    accounts ? `${accounts} account${accounts === 1 ? "" : "s"}` : "",
+    keys ? `${keys} API key${keys === 1 ? "" : "s"}` : "",
+  ].filter(Boolean).join(", ");
+}
+
+/**
+ * One provider tile. Inline handlers carry an index into `renderedGroups`, never
+ * the group key: for a compatible provider that key ends in its endpoint, and an
+ * arbitrary URL inside an onclick attribute is a quoting accident waiting to
+ * happen.
+ */
+function providerTile(group, index) {
+  const head = group.head;
+  const health = groupHealth(group.conns);
+  const models = liveModelCount(group.conns);
+
+  const badges = [
+    health.ready ? `<span class="badge badge-ok">${health.ready} ready</span>` : "",
+    health.cooling ? `<span class="badge badge-warn">${health.cooling} cooling</span>` : "",
+    health.failing ? `<span class="badge badge-err">${health.failing} failing</span>` : "",
+    health.noCredential ? `<span class="badge badge-err">${health.noCredential} no key</span>` : "",
+    health.disabled ? `<span class="badge badge-off">${health.disabled} disabled</span>` : "",
+  ].join("");
+
+  return `
+    <button type="button" class="provider-tile" onclick="openProviderGroup(${index})">
+      <span class="provider-tile-head">
+        <span class="provider-dot" style="background:${Modal.escape(head.providerColor || "#6b7280")}"></span>
+        <span class="provider-tile-name">${Modal.escape(head.providerName || head.provider)}</span>
+        <span class="provider-tile-arrow" aria-hidden="true">&rsaquo;</span>
+      </span>
+      ${isCompatibleProvider(head.provider) && head.baseUrl
+        ? `<span class="provider-tile-endpoint mono">${Modal.escape(head.baseUrl)}</span>`
+        : `<span class="provider-tile-sub">${Modal.escape(authSummary(group.conns))}</span>`}
+      <span class="provider-tile-meta">
+        <span><b>${group.conns.length}</b> connection${group.conns.length === 1 ? "" : "s"}</span>
+        <span><b>${models}</b> model${models === 1 ? "" : "s"}</span>
+      </span>
+      <span class="provider-tile-badges">${badges}</span>
+    </button>`;
+}
+
+/** The keys and accounts of one provider, with the grid one click behind it. */
+function providerDetail(group) {
+  const index = renderedGroups.indexOf(group);
+  const head = group.head;
+  const provider = providerOf(head.provider);
+
+  return `
+    <div class="conn-group-head provider-detail-head">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="closeProviderGroup()">&lsaquo; All providers</button>
+      <span class="provider-dot" style="background:${Modal.escape(head.providerColor || "#6b7280")}"></span>
+      <span class="conn-group-name">${Modal.escape(head.providerName || head.provider)}</span>
+      ${isCompatibleProvider(head.provider) && head.baseUrl ? `<span class="conn-group-endpoint mono">${Modal.escape(head.baseUrl)}</span>` : ""}
+      <span class="conn-group-count">${group.conns.length} connection${group.conns.length === 1 ? "" : "s"} &middot; ${Modal.escape(authSummary(group.conns))}</span>
+      <span class="provider-detail-actions">
+        ${provider?.authTypes?.includes("apikey") ? `<button type="button" class="btn btn-secondary btn-sm" onclick="addKeyForGroup(${index})">Add API key</button>` : ""}
+        ${provider?.oauth ? `<button type="button" class="btn btn-ghost btn-sm" onclick="addAccountForGroup(${index})">Add account</button>` : ""}
+      </span>
+    </div>
+    <div class="cards">${group.conns.map(connectionCard).join("")}</div>`;
+}
+
+function openProviderGroup(index) {
+  const group = renderedGroups[index];
+  if (!group) return;
+  state.selectedProvider = group.key;
+  renderConnections();
+  // The grid and a key list are different heights, so keeping the old scroll
+  // offset would land the operator somewhere in the middle of the new list.
+  document.getElementById("connectionsList").scrollIntoView({ block: "start", behavior: "smooth" });
+}
+
+function closeProviderGroup() {
+  state.selectedProvider = null;
+  renderConnections();
+}
+
+/** Open the key form with this provider -- and its endpoint -- already chosen. */
+function addKeyForGroup(index) {
+  const group = renderedGroups[index];
+  if (!group) return;
+  showAddApiKeyConnection(group.head.provider, isCompatibleProvider(group.head.provider) ? group.head.baseUrl : undefined);
+}
+
+function addAccountForGroup(index) {
+  const group = renderedGroups[index];
+  if (group) showOAuthLogin(group.head.provider);
 }
 
 function isCompatibleProvider(id) {
@@ -192,7 +340,7 @@ function isCompatibleProvider(id) {
 }
 
 function connectionCard(conn) {
-      const cooling = conn.cooldownUntil && new Date(conn.cooldownUntil) > new Date();
+      const cooling = isCooling(conn);
       // Mirror what routing actually skips, so the badge cannot claim a
       // connection is usable when it has no credential to authenticate with.
       const badge = !conn.enabled
@@ -280,9 +428,21 @@ function chipRow(conn) {
   return `<div class="chips">${shown.join("")}${rest > 0 ? `<span class="chip">+${rest} more</span>` : ""}</div>`;
 }
 
-async function showAddApiKeyConnection() {
+async function showAddApiKeyConnection(presetProvider, presetEndpoint) {
   const apiKeyProviders = state.registry.filter((p) => p.authTypes.includes("apikey"));
-  let current = apiKeyProviders[0];
+  let current = (presetProvider && providerOf(presetProvider)) || apiKeyProviders[0];
+
+  /**
+   * Opened from a provider tile, the endpoint is already known: adding a second
+   * key to a gateway must not mean retyping its URL. The pre-filled URL joins
+   * the saved list too, so the field reads the same whether the endpoint is
+   * brand new or has carried keys for months.
+   */
+  const endpointOptions = savedEndpointOptions(current?.id);
+  if (presetEndpoint && !endpointOptions.some((option) => option.value === presetEndpoint)) {
+    endpointOptions.push({ value: presetEndpoint, label: presetEndpoint });
+  }
+  const presetSavedEndpoint = isCompatibleProvider(current?.id) && Boolean(presetEndpoint);
 
   const values = await Modal.form(
     "Add an API key",
@@ -307,9 +467,9 @@ async function showAddApiKeyConnection() {
         name: "savedEndpoint",
         label: "Endpoint",
         type: "select",
-        value: "",
-        options: [{ value: "", label: "Enter a new endpoint" }],
-        hidden: true,
+        value: presetEndpoint || "",
+        options: endpointOptions,
+        hidden: !presetSavedEndpoint,
         onChange: (_value, select) => {
           syncCompatibleEndpointFields(select.closest(".modal-body") || document, current?.id, false);
         },
@@ -319,7 +479,8 @@ async function showAddApiKeyConnection() {
         name: "baseUrl",
         label: "Endpoint URL",
         placeholder: "http://localhost:11434/v1",
-        hidden: current?.id !== "custom" && current?.id !== "custom-anthropic",
+        value: presetEndpoint || "",
+        hidden: !isCompatibleProvider(current?.id) || presetSavedEndpoint,
         hint: "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.",
       },
       {
@@ -885,12 +1046,14 @@ async function removeConnection(id) {
 
 // ── OAuth login ────────────────────────────────────────────────────────────
 
-async function showOAuthLogin() {
+async function showOAuthLogin(presetProvider) {
   const oauthProviders = state.registry.filter((p) => p.oauth);
 
   if (oauthProviders.length === 0) {
     return Modal.alert("No account logins available", "None of the configured providers support OAuth sign-in.");
   }
+
+  const current = (presetProvider && providerOf(presetProvider)) || oauthProviders[0];
 
   const values = await Modal.form(
     "Sign in with an account",
@@ -903,7 +1066,7 @@ async function showOAuthLogin() {
         name: "provider",
         label: "Provider",
         type: "select",
-        value: oauthProviders[0].id,
+        value: current.id,
         options: oauthProviders.map((p) => ({
           value: p.id,
           label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})`,
@@ -914,7 +1077,7 @@ async function showOAuthLogin() {
           const hint = select.closest(".field").querySelector(".field-hint");
           if (hint) hint.innerHTML = loginHint(providerOf(value));
         },
-        hint: loginHint(oauthProviders[0]),
+        hint: loginHint(current),
       },
       { name: "label", label: "Label (optional)", placeholder: "e.g. Personal ChatGPT" },
     ],
