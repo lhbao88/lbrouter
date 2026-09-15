@@ -28,6 +28,34 @@ const CLAUDE_REQUEST_FIELDS = new Set([
 ]);
 
 /**
+ * Anthropic fields that describe the request envelope rather than the model
+ * call: caller telemetry, handles to server-side state, and beta toggles.
+ *
+ * They are absent from `CLAUDE_REQUEST_FIELDS`, so they used to fall through
+ * into `_passthrough` -- and `toOpenAI` restores that bag verbatim. Claude Code
+ * sends `metadata` on *every* request, so routing a Claude client to a strict
+ * OpenAI-compatible upstream failed the whole call: the upstream validator
+ * cannot name a field it has no concept of and answers a flat
+ * `400 Invalid payload: Missing model name`, which blames `model` and sends the
+ * caller hunting for a router bug that is not there. Unlike Gemini, whose
+ * translator pulls only `stop` and `response_format` out of the bag, the OpenAI
+ * surface forwards all of it.
+ *
+ * No OpenAI-compatible endpoint has an equivalent, so these are dropped instead
+ * of being translated, and the bag keeps its documented meaning of "fields to
+ * hand back untouched when in-format == out-format".
+ */
+const ANTHROPIC_ONLY_FIELDS = new Set([
+  "metadata",
+  "context_management",
+  "container",
+  "mcp_servers",
+  "output_config",
+  "anthropic_version",
+  "anthropic_beta",
+]);
+
+/**
  * Anthropic Messages request → Canonical
  *
  * The inbound `/v1/messages` surface speaks this shape. Tool results live as
@@ -37,7 +65,9 @@ const CLAUDE_REQUEST_FIELDS = new Set([
 export function fromClaudeRequest(body: any): CanonicalRequest {
   const passthrough: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(body ?? {})) {
-    if (!CLAUDE_REQUEST_FIELDS.has(key)) passthrough[key] = value;
+    if (CLAUDE_REQUEST_FIELDS.has(key)) continue;
+    if (ANTHROPIC_ONLY_FIELDS.has(key)) continue;
+    passthrough[key] = value;
   }
 
   // OpenAI names these `stop`; keeping the Anthropic name would be forwarded

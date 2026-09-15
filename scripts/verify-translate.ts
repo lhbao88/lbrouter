@@ -125,6 +125,38 @@ const claudeInbound = {
 const claudeInboundOut = translateRequest(claudeInbound, "claude", "openai");
 check("anthropic request translates to OpenAI", claudeInboundOut.messages[1]?.content === "Hi" && claudeInboundOut.tools?.[0]?.function?.name === "weather", JSON.stringify(claudeInboundOut));
 check("anthropic system and token cap survive translation", claudeInboundOut.messages[0]?.role === "system" && claudeInboundOut.max_tokens === 99, JSON.stringify(claudeInboundOut));
+
+// -- Anthropic envelope fields must not reach an OpenAI body --------------
+// Claude Code attaches `metadata` to *every* request. It is not an OpenAI
+// parameter, and a strict upstream (TheHive) rejects the entire body with
+// "400 Invalid payload: Missing model name" -- a message that blames `model`
+// while the real offender is `metadata`, so the caller goes looking for a
+// router bug that is not there.
+
+const claudeEnvelope = {
+  ...claudeInbound,
+  metadata: { user_id: "u-1" },
+  context_management: { edits: [{ type: "clear_tool_uses_20250919" }] },
+  container: "cntr_01",
+  mcp_servers: [{ type: "url", url: "https://mcp.example.test/sse" }],
+  output_config: { effort: "high" },
+  anthropic_beta: ["context-1m-2025-08-07"],
+};
+const envelopeOut = translateRequest(claudeEnvelope, "claude", "openai");
+const envelopeLeaked = [
+  "metadata", "context_management", "container", "mcp_servers",
+  "output_config", "anthropic_beta",
+].filter((k) => k in envelopeOut);
+check("anthropic-only envelope fields never reach an OpenAI body", envelopeLeaked.length === 0, envelopeLeaked.join(", ") || "none leaked");
+
+// Everything else in the bag still travels: `top_k` is not an OpenAI field
+// either, but providers that do honour it exist, so it is left alone.
+const claudeExtras = translateRequest({ ...claudeInbound, stop_sequences: ["END"], top_k: 5 }, "claude", "openai");
+check("other anthropic extras survive, minus the envelope", claudeExtras.stop?.[0] === "END" && claudeExtras.top_k === 5, JSON.stringify(claudeExtras));
+
+// The OpenAI surface has its own `metadata`, declared by OpenAI clients rather
+// than inherited from Claude, and it is still theirs to send.
+check("OpenAI-declared metadata still survives openai -> openai", translateRequest({ ...basic, metadata: { a: "b" } }, "openai", "openai").metadata?.a === "b");
 const claudePublic = toClaudeMessage({ id: "chatcmpl_1", model: "m", choices: [{ message: { role: "assistant", content: "Hello" }, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 3 } });
 check("OpenAI response becomes an Anthropic message", claudePublic.type === "message" && claudePublic.content[0]?.text === "Hello" && claudePublic.stop_reason === "end_turn", JSON.stringify(claudePublic));
 
