@@ -109,14 +109,8 @@ export function contentToText(content: unknown): string {
 
 /**
  * Canonical → OpenAI format
- *
- * `defaultReasoningEffort` is the same provider-level fallback as in
- * `toResponses`: chat completions spell it `reasoning_effort` and, on a
- * reasoning model, leaving it unset lets the endpoint pick its own — which on
- * some hosts is the maximum. Only sent for a request that did not already
- * carry one, so a caller's own choice is never overridden.
  */
-export function toOpenAI(canonical: CanonicalRequest, defaultReasoningEffort?: string): any {
+export function toOpenAI(canonical: CanonicalRequest): any {
   const messages: any[] = [];
 
   // Add system message first
@@ -160,13 +154,6 @@ export function toOpenAI(canonical: CanonicalRequest, defaultReasoningEffort?: s
   if (canonical.top_p !== undefined) result.top_p = canonical.top_p;
   if (canonical.tools) result.tools = canonical.tools;
   if (canonical.tool_choice) result.tool_choice = canonical.tool_choice;
-
-  // Read back off the merged result rather than off `canonical`, because the
-  // passthrough bag is restored above and is what a caller's own
-  // `reasoning_effort` arrives in.
-  if (result.reasoning_effort === undefined && defaultReasoningEffort) {
-    result.reasoning_effort = defaultReasoningEffort;
-  }
 
   return result;
 }

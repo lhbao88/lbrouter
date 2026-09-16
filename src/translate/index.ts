@@ -13,16 +13,11 @@ import {
 
 /**
  * Translate request: inbound format → canonical → outbound format
- *
- * `defaultReasoningEffort` is the target provider's own fallback level, sent
- * when the caller named none. It applies to the two formats that have a place
- * to put it; the others ignore it. See `ProviderTransport`.
  */
 export function translateRequest(
   body: any,
   inboundFormat: ProviderFormat,
-  outboundFormat: ProviderFormat,
-  defaultReasoningEffort?: string
+  outboundFormat: ProviderFormat
 ): any {
   // Step 1: inbound → canonical
   // Public clients use chat completions or Anthropic Messages; the rest are
@@ -31,7 +26,7 @@ export function translateRequest(
 
   // Step 2: canonical → outbound
   if (outboundFormat === "openai") {
-    return toOpenAI(canonical, defaultReasoningEffort);
+    return toOpenAI(canonical);
   } else if (outboundFormat === "openai-responses") {
     /**
      * Not an alias for "openai".
@@ -40,7 +35,7 @@ export function translateRequest(
      * schema-validates the body — a chat-completions payload is a flat 400. This
      * branch is what makes the OAuth `codex` provider work at all.
      */
-    return toResponses(canonical, defaultReasoningEffort);
+    return toResponses(canonical);
   } else if (outboundFormat === "claude") {
     return toClaude(canonical);
   } else if (outboundFormat === "gemini") {

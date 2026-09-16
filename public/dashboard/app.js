@@ -81,67 +81,6 @@ document.getElementById("loginForm").addEventListener("submit", async (event) =>
 
 // ── Tabs ───────────────────────────────────────────────────────────────────
 
-// ── Theme ─────────────────────────────────────────────────────────────────
-
-/**
- * Light, dark, or whatever the machine asks for.
- *
- * Stored as a *preference* rather than a resolved colour, because "system" has
- * to keep following the desktop: a laptop that goes light at sunrise should take
- * the dashboard with it, which cannot happen once only "light" is on disk.
- *
- * The stored value is validated on read, so a hand-edited or stale entry falls
- * back to `system` instead of leaving the page with no theme applied at all.
- * Storage itself is wrapped because a browser in private mode may refuse it, and
- * refusing to remember the choice is not a reason to refuse to apply it.
- */
-const THEME_KEY = "brouter_theme";
-const THEME_MODES = ["system", "light", "dark"];
-const THEME_ICON = { system: "◐", light: "☀", dark: "☾" };
-
-function themePreference() {
-  try {
-    const stored = localStorage.getItem(THEME_KEY);
-    return THEME_MODES.includes(stored) ? stored : "system";
-  } catch {
-    return "system";
-  }
-}
-
-function systemTheme() {
-  return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-}
-
-/** Resolve the preference and put it on <html>, where the stylesheet reads it. */
-function applyTheme(preference) {
-  document.documentElement.dataset.theme = preference === "system" ? systemTheme() : preference;
-
-  const button = document.getElementById("themeToggle");
-  if (!button) return;
-  button.textContent = THEME_ICON[preference];
-  button.title = `Theme: ${preference} — click for the next one`;
-  button.setAttribute("aria-label", button.title);
-}
-
-function cycleTheme() {
-  const next = THEME_MODES[(THEME_MODES.indexOf(themePreference()) + 1) % THEME_MODES.length];
-  try {
-    localStorage.setItem(THEME_KEY, next);
-  } catch {
-    /* Storage is full or denied; the choice lasts for this page only. */
-  }
-  applyTheme(next);
-}
-
-// Follow the desktop for as long as the preference is `system`.
-matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
-  if (themePreference() === "system") applyTheme("system");
-});
-
-applyTheme(themePreference());
-
-// ── Tabs ──────────────────────────────────────────────────────────────────
-
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => {
     document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));

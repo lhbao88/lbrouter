@@ -70,26 +70,6 @@ const spoofed = fromOpenAI(basic);
 const spoofOut = toOpenAI(spoofed);
 check("translated fields win over passthrough", spoofOut.model === "gpt-4o" && spoofOut.messages.at(-1).content === "Hi", JSON.stringify(spoofOut.messages));
 
-/**
- * The provider-level reasoning default, which is what stops a chat request to a
- * CLI backend coming back as one short sentence: those hosts pick their own
- * (heavy) level when the request says nothing, and the thinking eats the reply.
- * The caller's own choice must still win, so the check is as much about what is
- * *not* overwritten as about what is sent.
- */
-const reasonedOut = translateRequest(basic, "openai", "openai", "low");
-check("a provider default reasoning level reaches the wire", reasonedOut.reasoning_effort === "low", JSON.stringify(reasonedOut.reasoning_effort));
-check(
-  "and a caller's own effort is left alone",
-  translateRequest({ ...basic, reasoning_effort: "high" }, "openai", "openai", "low").reasoning_effort === "high"
-);
-check(
-  "as is one arriving through the passthrough bag",
-  translateRequest(rich, "openai", "openai", "low").reasoning_effort === "high",
-  JSON.stringify(translateRequest(rich, "openai", "openai", "low").reasoning_effort)
-);
-check("no default means no field", translateRequest(basic, "openai", "openai").reasoning_effort === undefined);
-
 // ── Conversation order ─────────────────────────────────────────────────────
 // Hoisting a mid-conversation system message to the front claims the caller
 // said it before turn one, which changes the meaning of the conversation.

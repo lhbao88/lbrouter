@@ -5,21 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>brouter — LLM router</title>
 <link rel="stylesheet" href="/dashboard/style.css">
-<script>
-  /*
-   * Chosen before the first paint.
-   *
-   * app.js sets the same attribute a moment later, but by then the dark palette
-   * has already been painted on a light desktop -- a white flash the user reads
-   * as a bug, not as a theme.
-   */
-  try {
-    const stored = localStorage.getItem("brouter_theme");
-    document.documentElement.dataset.theme = stored === "light" || stored === "dark"
-      ? stored
-      : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  } catch { /* storage denied (private mode): the stylesheet default stands */ }
-</script>
 </head>
 <body>
 
@@ -41,7 +26,6 @@
     </div>
     <div class="topbar-stats" id="topbarStats"></div>
     <div class="topbar-actions">
-      <button class="btn btn-ghost theme-toggle" id="themeToggle" onclick="cycleTheme()" title="Theme" aria-label="Theme">◐</button>
       <button class="btn btn-ghost" onclick="refreshAll()" title="Reload everything">Refresh</button>
       <button class="btn btn-ghost" onclick="showEndpointInfo()">Connect an app</button>
       <button class="btn btn-ghost" onclick="showSettings()">Settings</button>

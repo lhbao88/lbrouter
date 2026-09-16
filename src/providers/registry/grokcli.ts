@@ -58,24 +58,6 @@ export default {
     // says. The router asks for a stream either way and reassembles it when the
     // client wanted one object.
     forceStream: true,
-    /**
-     * What stops a routed chat request coming back as one short sentence.
-     *
-     * This proxy is the coding agent's backend, and when the request says
-     * nothing about reasoning it applies its own default — which the account's
-     * catalogue reports as `reasoning_effort: "high"`, the *second heaviest* of
-     * the levels it lists (`xhigh` is above it). A routed chat request never
-     * sends `reasoning`, so every one of them left the model reasoning at
-     * `high`: the generation budget went on hidden thinking and the caller got
-     * the one or two visible lines left over. It reads as the model being
-     * terse; it is really the model being told to think hard about a question
-     * nobody asked it to think about.
-     *
-     * `low` rather than nothing at all, because "nothing" is exactly the
-     * problem. A caller that sends its own `reasoning_effort` still wins — this
-     * only fills the silence.
-     */
-    defaultReasoningEffort: "low",
     executor: "grokcli",
   },
   oauth: {
