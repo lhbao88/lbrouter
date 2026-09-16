@@ -204,6 +204,11 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
         const result = await executeFallback(resolved.targets, body, inboundFormat, {
           combo: combo.name,
           apiKeyId,
+          // A combo's members are different models, so a missing one is worth
+          // the next member's chance. Stated rather than inferred: the inferred
+          // value would be the same today, but this is the reason the rule
+          // exists and it should not depend on the members happening to differ.
+          scope: "distinct-models",
         });
         return passthrough(result.response);
       }

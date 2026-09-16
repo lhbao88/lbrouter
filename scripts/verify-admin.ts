@@ -381,6 +381,101 @@ check(
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 2b. A compatible endpoint has a name of its own
+// ────────────────────────────────────────────────────────────────────────────────
+/**
+ * One registry entry stands for every OpenAI-compatible server, so without a
+ * name of its own every gateway in the list is titled "OpenAI-compatible" and
+ * the only way to tell MiniMax from NVIDIA is to read the URL. The name belongs
+ * to the endpoint, not to the key — two keys against one gateway are one
+ * endpoint with one name.
+ */
+{
+  const created = await (
+    await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({
+        provider: "custom",
+        endpointName: "MiniMax",
+        baseUrl: "https://api.minimax.io/v1",
+        credentials: { apiKey: "k" },
+      }),
+    })
+  ).json();
+
+  check("a compatible connection keeps the endpoint name it was given", created.endpointName === "MiniMax", String(created.endpointName));
+
+  // A second key on the same URL inherits it, so one gateway never appears as
+  // two groups with two spellings.
+  const secondKey = await (
+    await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({
+        provider: "custom",
+        baseUrl: "https://api.minimax.io/v1",
+        credentials: { apiKey: "k2" },
+      }),
+    })
+  ).json();
+  check("a second key on that endpoint inherits its name", secondKey.endpointName === "MiniMax", String(secondKey.endpointName));
+
+  // The combo picker heads the group with it, which is what makes the choice
+  // readable — two endpoints of one registry entry must not merge.
+  const groups = await (await req("/api/combos/available-models")).json();
+  const named = groups.filter((g: any) => g.providerName === "MiniMax");
+  check("the combo picker is headed by the endpoint name", named.length === 1, JSON.stringify(groups.map((g: any) => g.providerName)));
+
+  // Renaming is a statement about the endpoint, so every key on it follows.
+  const renamed = await (
+    await req(`/api/connections/${secondKey.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ endpointName: "MiniMax (prod)" }),
+    })
+  ).json();
+  check("renaming reaches the connection it was sent to", renamed.endpointName === "MiniMax (prod)", String(renamed.endpointName));
+  check(
+    "and every other key on the same endpoint",
+    repos.getConnectionById(created.id)?.endpointName === "MiniMax (prod)",
+    String(repos.getConnectionById(created.id)?.endpointName)
+  );
+
+  // Clearing it is allowed and means "no name", not "keep the old one".
+  const cleared = await (
+    await req(`/api/connections/${created.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ endpointName: "" }),
+    })
+  ).json();
+  check("the name can be cleared", cleared.endpointName === null, String(cleared.endpointName));
+
+  // A fixed-endpoint provider has no such field, and saying so beats silently
+  // storing a name nothing will ever read.
+  const fixed = repos.createConnection({
+    provider: "groq", label: "no-name-here", authType: "apikey",
+    credentials: { apiKey: "k" }, models: [{ id: "x", name: "X" }],
+  });
+  const refused = await req(`/api/connections/${fixed.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ endpointName: "nope" }),
+  });
+  check("a fixed-endpoint provider refuses an endpoint name", refused.status === 400, `got ${refused.status}`);
+
+  for (const id of [created.id, secondKey.id, fixed.id]) repos.deleteConnection(id);
+}
+
+// ── A compatible endpoint can be scanned ─────────────────────────────────
+// It is the one provider whose catalogue *must* be discovered, so offering no
+// "Scan from provider" button for it was backwards. The flag the dashboard reads
+// is derived from the registry, so it is asserted there rather than in the UI.
+{
+  const registry = await (await req("/api/registry")).json();
+  for (const id of ["custom", "custom-anthropic"]) {
+    const entry = registry.find((p: any) => p.id === id);
+    check(`${id} can scan its models`, entry?.canScanModels === true, String(entry?.canScanModels));
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 // 3. A connection's model list can be pruned and probed, not just replaced
 // ────────────────────────────────────────────────────────────────────────────────
 

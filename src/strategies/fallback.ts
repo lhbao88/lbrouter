@@ -8,7 +8,12 @@ import {
   parseUsage,
 } from "../translate/index.js";
 import { assembleCompletion } from "../translate/stream.js";
-import { classifyError, calculateCooldownUntil, resolveCooldownUntil } from "./errors.js";
+import {
+  classifyError,
+  calculateCooldownUntil,
+  resolveCooldownUntil,
+  type FallbackScope,
+} from "./errors.js";
 import { updateConnection, logUsage, recordConnectionResult } from "../store/repos.js";
 import { ensureFreshConnection } from "../oauth/refresh.js";
 
@@ -24,6 +29,30 @@ export interface FallbackOptions {
   combo?: string | null;
   /** Client API key recorded in usage logs, so spend is attributable. */
   apiKeyId?: string | null;
+  /**
+   * Whether these targets are the same model behind several keys, or different
+   * models sharing a combo. It decides how much of a 4xx is worth retrying —
+   * see `FallbackScope`. Derived from the targets themselves when absent, so a
+   * caller that does not know cannot get it wrong.
+   */
+  scope?: FallbackScope;
+}
+
+/**
+ * Read the scope off the target list when the caller did not state one.
+ *
+ * Targets that all name the same provider/model are the same model behind
+ * several keys — that is what `resolveDirectAll` produces, and what the
+ * round-robin and weighted strategies rotate over. Any mix of provider or model
+ * means the list came from a combo, where each member is its own model. A
+ * single target is trivially "same model", and it has no next target anyway.
+ */
+function inferScope(targets: ResolvedTarget[]): FallbackScope {
+  if (targets.length <= 1) return "same-model";
+  const first = targets[0];
+  return targets.every((t) => t.provider === first.provider && t.model === first.model)
+    ? "same-model"
+    : "distinct-models";
 }
 
 /**
@@ -41,6 +70,7 @@ export async function executeFallback(
 
   const combo = options.combo ?? null;
   const apiKeyId = options.apiKeyId ?? null;
+  const scope = options.scope ?? inferScope(targets);
   const errors: string[] = [];
 
   for (let i = 0; i < targets.length; i++) {
@@ -137,7 +167,12 @@ export async function executeFallback(
       // Handle error response
       if (!response.ok) {
         const errorText = responseError ?? (await executor.parseError(response));
-        const classification = classifyError(response.status, errorText, response.headers);
+        const classification = classifyError(
+          response.status,
+          errorText,
+          response.headers,
+          scope
+        );
 
         const cooldownUntil = resolveCooldownUntil(classification);
         updateConnection(connection.id, {
@@ -155,16 +190,36 @@ export async function executeFallback(
           continue;
         }
 
-        // No fallback or last target — surface the error, but re-serialise it so
-        // the client always sees an OpenAI-shaped error object.
+        /**
+         * No fallback left, or this was the last target — surface the error.
+         *
+         * The reply is re-serialised so the client always sees an OpenAI-shaped
+         * error object. When more than one target was tried, the message names
+         * every one of them and what each said: reporting only the last hid the
+         * others entirely, so a combo whose members failed for three different
+         * reasons looked like a single failing model, and there was nothing to
+         * act on. The last error still leads, because it is the one that ended
+         * the chain.
+         */
+        const tried = errors.length;
+        const message =
+          tried > 1
+            ? `All ${tried} targets failed:\n${errors
+                .map((line) => ` • ${line}`)
+                .join("\n")}`
+            : errorText;
+
         return {
           response: new Response(
             JSON.stringify({
               error: {
-                message: errorText,
+                message,
                 type: "upstream_error",
                 code: response.status,
                 provider: target.provider,
+                // Structured alongside the message, so a client can read the
+                // per-target verdicts without parsing the prose.
+                ...(tried > 1 ? { attempts: errors } : {}),
               },
             }),
             {

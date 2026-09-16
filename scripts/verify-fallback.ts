@@ -18,8 +18,10 @@ import { executeFallback } from "../src/strategies/fallback.js";
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
-let mode: "ok" | "429" | "500" | "401" | "429-then-ok" = "ok";
+let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "429-then-ok" = "ok";
 const hits: string[] = [];
+/** Every model the fake upstream was asked for, in order. */
+const askedModels: string[] = [];
 
 const server = createServer((req, res) => {
   const auth = String(req.headers.authorization || "");
@@ -30,6 +32,7 @@ const server = createServer((req, res) => {
   req.on("data", (c) => body.push(c));
   req.on("end", () => {
     const payload = JSON.parse(Buffer.concat(body).toString() || "{}");
+    askedModels.push(payload.model);
 
     // Rate-limit only the first attempt so the second key can answer.
     if (mode === "429-then-ok" && attempt === 1) {
@@ -48,6 +51,21 @@ const server = createServer((req, res) => {
     if (mode === "401") {
       res.writeHead(401, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
+    }
+    if (mode === "404") {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: `The model ${payload.model} does not exist` } }));
+    }
+    // A 400 that names the model — some gateways report a missing model this way
+    // instead of with a 404.
+    if (mode === "400-model") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: `model ${payload.model} is not supported` } }));
+    }
+    // A 400 about the request itself, which is identical on every member.
+    if (mode === "400-body") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "Invalid request content: a tool_choice was set but no tools were specified." } }));
     }
 
     if (payload.stream) {
@@ -190,6 +208,128 @@ try {
   const abortRow = getUsageLogs(10)[0];
   check("client abort is logged as 499", abortRow?.status === 499, `status ${abortRow?.status}`);
   check("client abort names the cause", /client disconnected/.test(abortRow?.error ?? ""), String(abortRow?.error));
+
+  /**
+   * ── A combo must move on when the first model is not there ────────────────
+   *
+   * The reported bug: a combo listed several models, the first answered 404, and
+   * the request stopped instead of trying the second. `classifyError` treated
+   * every 4xx as "the request is wrong, retrying cannot help" — true when the
+   * targets are several keys of one provider serving one model, and false in a
+   * combo, where the next target is a *different model* that may well have it.
+   *
+   * The two scopes are exercised against the same fake upstream, because the
+   * same 404 has to mean two different things depending on what the next target
+   * is.
+   */
+  const { updateConnection: tune } = await import("../src/store/repos.js");
+  for (const id of made) tune(id, { cooldownUntil: null, lastError: null, models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
+
+  // Two connections of one provider serving one model = "same model".
+  mode = "404";
+  hits.length = 0;
+  clearUsageLogs();
+  for (const id of made) tune(id, { cooldownUntil: null, lastError: null });
+  result = await executeFallback(targets(), body);
+  check("a 404 does not fall through between keys of one model", result.attempts === 1, `attempts=${result.attempts}`);
+
+  // Now the same 404, but the targets are different models sharing a combo.
+  const comboA = createConnection({
+    provider: "groq", label: "combo-a", authType: "apikey", credentials: { apiKey: "k-a" },
+    priority: 0, models: [{ id: "model-a", name: "A" }],
+  });
+  const comboB = createConnection({
+    provider: "groq", label: "combo-b", authType: "apikey", credentials: { apiKey: "k-b" },
+    priority: 1, models: [{ id: "model-b", name: "B" }],
+  });
+  made.push(comboA.id, comboB.id);
+
+  const comboBody = { model: "model-a", messages: [{ role: "user", content: "hi" }] };
+
+  /** Both members fail, each for a different reason. */
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "404";
+  result = await executeFallback(
+    [
+      { provider: "groq", model: "model-a", connection: comboA, proxy: null },
+      { provider: "groq", model: "model-b", connection: comboB, proxy: null },
+    ],
+    comboBody,
+    "openai",
+    { combo: "test", scope: "distinct-models" }
+  );
+  check("a 404 in a combo tries the next model", result.attempts === 2, `attempts=${result.attempts}`);
+  check("and both models were actually asked", askedModels.join(",") === "model-a,model-b", askedModels.join(","));
+
+  json = await result.response.json();
+  check(
+    "all failures are reported, not just the last",
+    /All 2 targets failed/.test(json.error?.message ?? ""),
+    JSON.stringify(json.error?.message).slice(0, 200)
+  );
+  check(
+    "naming each model and its error",
+    /model-a/.test(json.error?.message ?? "") && /model-b/.test(json.error?.message ?? ""),
+    JSON.stringify(json.error?.message).slice(0, 300)
+  );
+  check("with the per-target verdicts structured too", Array.isArray(json.error?.attempts) && json.error.attempts.length === 2, JSON.stringify(json.error?.attempts));
+
+  // A 400 that names the model behaves like a 404 inside a combo.
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "400-model";
+  result = await executeFallback(
+    [
+      { provider: "groq", model: "model-a", connection: comboA, proxy: null },
+      { provider: "groq", model: "model-b", connection: comboB, proxy: null },
+    ],
+    comboBody,
+    "openai",
+    { combo: "test", scope: "distinct-models" }
+  );
+  check("a model-shaped 400 also falls through in a combo", result.attempts === 2, `attempts=${result.attempts}`);
+
+  /**
+   * But a 400 about the *request* is the same on every member, so a combo must
+   * not march a malformed request through all of them and record a failure
+   * against each healthy connection on the way.
+   */
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "400-body";
+  result = await executeFallback(
+    [
+      { provider: "groq", model: "model-a", connection: comboA, proxy: null },
+      { provider: "groq", model: "model-b", connection: comboB, proxy: null },
+    ],
+    comboBody,
+    "openai",
+    { combo: "test", scope: "distinct-models" }
+  );
+  check("a request-shaped 400 stops the chain", result.attempts === 1, `attempts=${result.attempts}`);
+  check("so only one member was tried", askedModels.length === 1, askedModels.join(","));
+
+  // And the same 400 stops immediately between keys of one model, as before.
+  mode = "400-body";
+  clearUsageLogs();
+  result = await executeFallback(targets(), body);
+  check("a request-shaped 400 stops between keys too", result.attempts === 1, `attempts=${result.attempts}`);
+
+  // Auth is never worth retrying, in either scope.
+  mode = "401";
+  clearUsageLogs();
+  result = await executeFallback(
+    [
+      { provider: "groq", model: "model-a", connection: comboA, proxy: null },
+      { provider: "groq", model: "model-b", connection: comboB, proxy: null },
+    ],
+    comboBody,
+    "openai",
+    { combo: "test", scope: "distinct-models" }
+  );
+  check("a 401 stops a combo too", result.attempts === 1, `attempts=${result.attempts}`);
+  check("and a single failure is not wrapped in an 'All n failed' list", !/All \d+ targets failed/.test((await result.response.clone().json()).error?.message ?? ""));
 } finally {
   for (const id of made) deleteConnection(id);
   clearUsageLogs();

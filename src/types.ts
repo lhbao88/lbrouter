@@ -257,6 +257,20 @@ export interface Connection {
    * Empty string means "use the provider's own baseUrl".
    */
   baseUrl: string;
+  /**
+   * A name for the endpoint this connection points at, when that endpoint is a
+   * self-hosted or gateway server rather than a known provider.
+   *
+   * Only meaningful for the "openai-compatible" and "Anthropic-compatible"
+   * entries, where one registry entry stands for every server of that shape: it
+   * is what lets the dashboard say "MiniMax" instead of showing two dozen cards
+   * all labelled "OpenAI-compatible" and distinguishable only by URL. Named at
+   * the endpoint level because that is what it describes — adding a second key
+   * to the same gateway reuses the name rather than asking for it again.
+   *
+   * Empty for every other provider, whose display name already identifies it.
+   */
+  endpointName: string;
   proxyIds: string[]; // assigned proxy IDs
   proxyStrategy: "none" | "round-robin" | "random";
   enabled: boolean;

@@ -127,6 +127,13 @@ function publicConnection(conn: Connection) {
      */
     account: conn.authType === "oauth" ? accountIdentity(conn) : null,
     baseUrl: conn.baseUrl,
+    /**
+     * The name given to a self-hosted endpoint, and nothing for a provider whose
+     * own display name already says what it is. The dashboard reads it as the
+     * group title, which is what stops a dozen compatible endpoints from all
+     * being called "OpenAI-compatible".
+     */
+    endpointName: conn.endpointName || null,
     hasCredentials: secret.length > 0,
     credentialPreview: secret ? `…${secret.slice(-4)}` : null,
     tokenExpiresAt: conn.credentials?.expiresAt ?? null,
@@ -144,6 +151,21 @@ function publicConnection(conn: Connection) {
     createdAt: conn.createdAt,
     updatedAt: conn.updatedAt,
   };
+}
+
+/**
+ * The name already given to this endpoint, if any connection points at it.
+ *
+ * Adding a second key to a known gateway should not ask for its name again — and
+ * more importantly should not let a typo produce two spellings of one endpoint,
+ * which would split its keys across two groups in the dashboard.
+ */
+function existingEndpointName(baseUrl: string): string {
+  if (!baseUrl) return "";
+  for (const conn of getAllConnections()) {
+    if (conn.baseUrl === baseUrl && conn.endpointName) return conn.endpointName;
+  }
+  return "";
 }
 
 /**
@@ -302,9 +324,19 @@ admin.post("/connections", async (c) => {
       knownProxies.has(id)
     );
 
+    /**
+     * The endpoint's name is stored per connection but describes the server, so
+     * a second key added to an endpoint that already has one inherits the name
+     * rather than starting blank. The explicit value always wins.
+     */
+    const endpointName =
+      String(data.endpointName ?? "").trim() ||
+      (wantsCustomEndpoint ? existingEndpointName(baseUrl) : "");
+
     const connection = createConnection({
       provider: entry.id,
       label: data.label?.trim() || `${entry.display.name} key`,
+      endpointName,
       authType,
       credentials: { apiKey: apiKey || "no-auth" },
       baseUrl,
@@ -337,6 +369,28 @@ admin.patch("/connections/:id", async (c) => {
 
     if (typeof data.label === "string") patch.label = data.label.trim();
     if (typeof data.enabled === "boolean") patch.enabled = data.enabled;
+
+    /**
+     * Renaming an endpoint renames it for every key on it.
+     *
+     * The name belongs to the server, and the dashboard groups by it, so leaving
+     * the other connections on the old spelling would split one endpoint into
+     * two groups. Renaming is therefore a statement about the endpoint.
+     */
+    if (typeof data.endpointName === "string") {
+      if (existing.provider !== "custom" && existing.provider !== "custom-anthropic") {
+        return c.json({ error: "Only compatible connections have a named endpoint." }, 400);
+      }
+      const name = data.endpointName.trim();
+      patch.endpointName = name;
+      if (existing.baseUrl) {
+        for (const sibling of getAllConnections()) {
+          if (sibling.id !== id && sibling.baseUrl === existing.baseUrl) {
+            updateConnection(sibling.id, { endpointName: name });
+          }
+        }
+      }
+    }
     if (typeof data.baseUrl === "string") {
       // Only the custom provider may carry an override; see POST for why.
       if (existing.provider !== "custom" && existing.provider !== "custom-anthropic") {
@@ -794,33 +848,82 @@ admin.post("/proxies/:id/test", async (c) => {
 
 admin.get("/combos", (c) => c.json(getAllCombos()));
 
-/** Every model id that can go into a combo, grouped by connection. */
+/**
+ * Every model id that can go into a combo, grouped by provider.
+ *
+ * Grouped by *provider*, not by connection. A combo member is written
+ * `alias/model-id` and carries no connection, so two accounts of the same
+ * provider offer exactly the same choices — listing one row per account showed
+ * every model twice (or five times, on someone with five Grok keys) and made a
+ * picker that is already long twice as long, with no way to tell which duplicate
+ * was the "right" one. The connection a request eventually lands on is the
+ * balancer's decision, not the combo's.
+ *
+ * Self-hosted endpoints are the exception the key accounts for: two
+ * "openai-compatible" connections are two different servers with different
+ * catalogues, and their models must not be merged into one group. Their identity
+ * is the pair (provider, baseUrl), which is the same key the dashboard's
+ * connection list groups by.
+ */
 admin.get("/combos/available-models", (c) => {
-  const groups = getAllConnections()
-    .filter((conn) => conn.enabled)
-    .map((conn) => {
-      const entry = getRegistryEntry(conn.provider);
-      if (!entry) return null;
-      // A model switched off will not be routed to, so offering it here would
-      // only build a combo with a dead member in it.
-      const models = conn.models.length > 0 ? enabledModels(conn.models) : entry.models;
-      return {
-        connectionId: conn.id,
-        connectionLabel: conn.label,
-        provider: entry.id,
-        providerAlias: entry.alias,
-        providerName: entry.display.name,
-        models: models.map((m) => ({
-          value: `${entry.alias}/${m.id}`,
-          id: m.id,
-          name: m.name,
-          ok: m.lastTest?.ok,
-        })),
-      };
-    })
-    .filter(Boolean);
+  const groups = new Map<
+    string,
+    {
+      provider: string;
+      providerAlias: string;
+      providerName: string;
+      connectionLabel: string;
+      connectionId: string;
+      models: Map<string, { value: string; id: string; name: string; ok?: boolean }>;
+    }
+  >();
 
-  return c.json(groups);
+  for (const conn of getAllConnections()) {
+    if (!conn.enabled) continue;
+    const entry = getRegistryEntry(conn.provider);
+    if (!entry) continue;
+
+    // A model switched off will not be routed to, so offering it here would
+    // only build a combo with a dead member in it.
+    const models = conn.models.length > 0 ? enabledModels(conn.models) : entry.models;
+
+    // The endpoint is part of the identity only where the endpoint *is* the
+    // provider — see the doc comment above.
+    const endpointScoped = conn.provider === "custom" || conn.provider === "custom-anthropic";
+    const key = `${entry.id} ${endpointScoped ? conn.baseUrl || "" : ""}`;
+    const group = groups.get(key) ?? {
+      provider: entry.id,
+      providerAlias: entry.alias,
+      /**
+       * A named endpoint is its own heading; otherwise the provider's name is.
+       * That is the whole point of the name — several compatible endpoints under
+       * one registry entry would otherwise all read "OpenAI-compatible".
+       */
+      providerName: (endpointScoped && conn.endpointName) || entry.display.name,
+      connectionLabel: conn.label,
+      connectionId: conn.id,
+      models: new Map(),
+    };
+
+    for (const model of models) {
+      const value = `${entry.alias}/${model.id}`;
+      // First account wins, so a model two accounts both serve appears once.
+      if (group.models.has(value)) continue;
+      group.models.set(value, { value, id: model.id, name: model.name, ok: model.lastTest?.ok });
+    }
+    groups.set(key, group);
+  }
+
+  return c.json(
+    [...groups.values()].map((group) => ({
+      connectionId: group.connectionId,
+      connectionLabel: group.connectionLabel,
+      provider: group.provider,
+      providerAlias: group.providerAlias,
+      providerName: group.providerName,
+      models: [...group.models.values()],
+    }))
+  );
 });
 
 /**

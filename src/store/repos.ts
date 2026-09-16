@@ -266,6 +266,7 @@ function rowToConnection(row: any): Connection {
     credentials,
     // Older rows predate the column, hence the fallback rather than a bare read.
     baseUrl: row.baseUrl ?? "",
+    endpointName: row.endpointName ?? "",
     proxyIds: safeParseJson<string[]>(row.proxyIds, []),
     proxyStrategy: row.proxyStrategy,
     enabled: row.enabled === 1,
@@ -322,6 +323,7 @@ export type NewConnection = Omit<
   | "priority"
   | "models"
   | "baseUrl"
+  | "endpointName"
 > &
   Partial<
     Pick<
@@ -336,6 +338,7 @@ export type NewConnection = Omit<
       | "priority"
       | "models"
       | "baseUrl"
+      | "endpointName"
     >
   >;
 
@@ -351,6 +354,7 @@ export function createConnection(data: NewConnection): Connection {
     // disabled, which silently hid it from every routing query.
     enabled: data.enabled ?? true,
     baseUrl: data.baseUrl ?? "",
+    endpointName: data.endpointName ?? "",
     proxyIds: data.proxyIds ?? [],
     proxyStrategy: data.proxyStrategy ?? "none",
     cooldownUntil: data.cooldownUntil ?? null,
@@ -365,9 +369,9 @@ export function createConnection(data: NewConnection): Connection {
 
   db.prepare(`
     INSERT INTO connections (
-      id, provider, label, authType, credentials, baseUrl, proxyIds, proxyStrategy,
+      id, provider, label, authType, credentials, baseUrl, endpointName, proxyIds, proxyStrategy,
       enabled, cooldownUntil, lastError, weight, priority, models, stats, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     conn.provider,
@@ -375,6 +379,7 @@ export function createConnection(data: NewConnection): Connection {
     conn.authType,
     encrypt(JSON.stringify(conn.credentials)),
     conn.baseUrl,
+    conn.endpointName ?? "",
     JSON.stringify(conn.proxyIds || []),
     conn.proxyStrategy || "none",
     conn.enabled ? 1 : 0,
@@ -427,7 +432,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
 
   db.prepare(`
     UPDATE connections SET
-      provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, proxyIds = ?, proxyStrategy = ?,
+      provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, proxyIds = ?, proxyStrategy = ?,
       enabled = ?, cooldownUntil = ?, lastError = ?, weight = ?, priority = ?, models = ?,
       stats = ?, updatedAt = ?
     WHERE id = ?
@@ -437,6 +442,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     updated.authType,
     credentials,
     updated.baseUrl ?? "",
+    updated.endpointName ?? "",
     JSON.stringify(updated.proxyIds || []),
     updated.proxyStrategy,
     updated.enabled ? 1 : 0,

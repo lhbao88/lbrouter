@@ -251,6 +251,18 @@ let renderedGroups = [];
  * OpenAI- or Anthropic-compatible gateway) are split by endpoint, so a pool of
  * keys for one gateway stays distinct from another gateway on the same protocol.
  */
+/**
+ * What a group of connections is called.
+ *
+ * A compatible endpoint carries its own name, given when it was added, because
+ * the registry entry it belongs to is generic — without it every gateway and
+ * local server in the list is titled "OpenAI-compatible" and the only way to
+ * tell MiniMax from NVIDIA is to read the URL.
+ */
+function groupTitle(head) {
+  return head.endpointName || head.providerName || head.provider;
+}
+
 function connectionGroups() {
   const groups = new Map();
   for (const conn of state.connections) {
@@ -267,9 +279,7 @@ function connectionGroups() {
       conns.sort((a, b) => (a.authType === b.authType ? 0 : a.authType === "oauth" ? -1 : 1));
       return { key, conns, head: conns[0] };
     })
-    .sort((a, b) =>
-      (a.head.providerName || a.head.provider).localeCompare(b.head.providerName || b.head.provider)
-    );
+    .sort((a, b) => groupTitle(a.head).localeCompare(groupTitle(b.head)));
 }
 
 function isCooling(conn) {
@@ -334,7 +344,7 @@ function providerTile(group, index) {
     <button type="button" class="provider-tile" onclick="openProviderGroup(${index})">
       <span class="provider-tile-head">
         <span class="provider-dot" style="background:${Modal.escape(head.providerColor || "#6b7280")}"></span>
-        <span class="provider-tile-name">${Modal.escape(head.providerName || head.provider)}</span>
+        <span class="provider-tile-name">${Modal.escape(groupTitle(head))}</span>
         <span class="provider-tile-arrow" aria-hidden="true">&rsaquo;</span>
       </span>
       ${isCompatibleProvider(head.provider) && head.baseUrl
@@ -358,7 +368,7 @@ function providerDetail(group) {
     <div class="conn-group-head provider-detail-head">
       <button type="button" class="btn btn-ghost btn-sm" onclick="closeProviderGroup()">&lsaquo; All providers</button>
       <span class="provider-dot" style="background:${Modal.escape(head.providerColor || "#6b7280")}"></span>
-      <span class="conn-group-name">${Modal.escape(head.providerName || head.provider)}</span>
+      <span class="conn-group-name">${Modal.escape(groupTitle(head))}</span>
       ${isCompatibleProvider(head.provider) && head.baseUrl ? `<span class="conn-group-endpoint mono">${Modal.escape(head.baseUrl)}</span>` : ""}
       <span class="conn-group-count">${group.conns.length} connection${group.conns.length === 1 ? "" : "s"} &middot; ${Modal.escape(authSummary(group.conns))}</span>
       <span class="provider-detail-actions">
@@ -388,7 +398,11 @@ function closeProviderGroup() {
 function addKeyForGroup(index) {
   const group = renderedGroups[index];
   if (!group) return;
-  showAddApiKeyConnection(group.head.provider, isCompatibleProvider(group.head.provider) ? group.head.baseUrl : undefined);
+  showAddApiKeyConnection(
+    group.head.provider,
+    isCompatibleProvider(group.head.provider) ? group.head.baseUrl : undefined,
+    group.head.endpointName
+  );
 }
 
 function addAccountForGroup(index) {
@@ -489,7 +503,7 @@ function chipRow(conn) {
   return `<div class="chips">${shown.join("")}${rest > 0 ? `<span class="chip">+${rest} more</span>` : ""}</div>`;
 }
 
-async function showAddApiKeyConnection(presetProvider, presetEndpoint) {
+async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEndpointName) {
   const apiKeyProviders = state.registry.filter((p) => p.authTypes.includes("apikey"));
   let current = (presetProvider && providerOf(presetProvider)) || apiKeyProviders[0];
 
@@ -504,6 +518,16 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint) {
     endpointOptions.push({ value: presetEndpoint, label: presetEndpoint });
   }
   const presetSavedEndpoint = isCompatibleProvider(current?.id) && Boolean(presetEndpoint);
+  /**
+   * Adding a key to an endpoint that already has a name reuses it, and one the
+   * user types here is inherited by later keys on the same URL — see
+   * `existingEndpointName` on the server, which resolves the same value when the
+   * field is left blank.
+   */
+  const knownEndpointName =
+    presetEndpointName ||
+    (presetEndpoint ? state.connections.find((c) => c.baseUrl === presetEndpoint)?.endpointName : null) ||
+    "";
 
   const values = await Modal.form(
     "Add an API key",
@@ -523,6 +547,14 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint) {
           syncCompatibleEndpointFields(root, value, true);
         },
         hint: keyHint(current),
+      },
+      {
+        name: "endpointName",
+        label: "Endpoint name (optional)",
+        value: knownEndpointName,
+        hidden: !isCompatibleProvider(current?.id),
+        placeholder: "e.g. MiniMax, NVIDIA, Lab gateway",
+        hint: "Names this endpoint in the list, so several compatible servers are not all called \"OpenAI-compatible\". Reused automatically when you add another key to the same URL.",
       },
       {
         name: "savedEndpoint",
@@ -591,7 +623,9 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint) {
       label: values.label || undefined,
       authType: "apikey",
       credentials: { apiKey: values.apiKey },
-      ...(isCompatibleProvider(values.provider) ? { baseUrl: endpointUrl } : {}),
+      ...(isCompatibleProvider(values.provider)
+        ? { baseUrl: endpointUrl, endpointName: values.endpointName || undefined }
+        : {}),
       weight: values.weight,
     });
 
@@ -646,6 +680,8 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
   }
 
   if (savedField) savedField.style.display = compatible ? "" : "none";
+  const nameField = root.querySelector('[data-field="endpointName"]');
+  if (nameField) nameField.style.display = compatible ? "" : "none";
   const useSavedEndpoint = compatible && Boolean(savedSelect?.value);
   if (endpoint) {
     endpoint.style.display = compatible && !useSavedEndpoint ? "" : "none";
@@ -704,6 +740,13 @@ async function editConnection(id) {
       { name: "label", label: "Label", value: conn.label },
       ...(isCompatibleProvider(conn.provider)
         ? [
+            {
+              name: "endpointName",
+              label: "Endpoint name (optional)",
+              value: conn.endpointName || "",
+              placeholder: "e.g. MiniMax, NVIDIA, Lab gateway",
+              hint: "The name shown for this endpoint everywhere in the dashboard. Renaming also renames every other key pointing at the same URL.",
+            },
             {
               name: "baseUrl",
               label: "Endpoint URL",
@@ -781,6 +824,9 @@ async function editConnection(id) {
       priority: values.priority,
       ...(values.apiKey ? { credentials: { apiKey: values.apiKey } } : {}),
       ...(values.baseUrl ? { baseUrl: values.baseUrl } : {}),
+      // Sent whenever the field exists, including empty: clearing the name is a
+      // deliberate act and must be able to reach the server.
+      ...("endpointName" in values ? { endpointName: values.endpointName || "" } : {}),
       ...(values.proxyIds ? { proxyIds: values.proxyIds, proxyStrategy: values.proxyStrategy } : {}),
     });
     Toast.ok("Saved.");

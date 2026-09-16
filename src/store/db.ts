@@ -56,6 +56,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 5");
   }
 
+  if (version < 6) {
+    console.log("Running migration 006...");
+    migration006(db);
+    db.pragma("user_version = 6");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -65,6 +71,23 @@ function addColumn(db: Database.Database, table: string, column: string, definit
   if (!cols.some((c) => c.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+}
+
+/**
+ * A user-chosen name for a self-hosted endpoint.
+ *
+ * Every "openai-compatible" connection is one registry entry, so the provider
+ * picker, the connections grid and the combo builder all called them the same
+ * thing — "OpenAI-compatible" — and the only way to tell MiniMax from NVIDIA
+ * was to read the URL. The endpoint's name is a property of the *server*, not of
+ * the key: two keys against one gateway are one endpoint with a name, which is
+ * why this lives on the connection rather than replacing its label.
+ *
+ * Empty means "no name given", and every read falls back to the registry's
+ * display name, so rows written before this column existed keep rendering.
+ */
+function migration006(db: Database.Database) {
+  addColumn(db, "connections", "endpointName", "TEXT NOT NULL DEFAULT ''");
 }
 
 function migration005(db: Database.Database) {

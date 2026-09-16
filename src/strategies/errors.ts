@@ -1,12 +1,32 @@
 import type { ErrorClassification } from "../types.js";
 
 /**
+ * Whether the next target serves the *same model* or a *different* one.
+ *
+ * It decides how much of a 4xx is worth retrying, and the two cases genuinely
+ * differ:
+ *
+ *  - `same-model` is the ordinary direct case. Every target is another key of
+ *    the same provider serving the same model, so a 400 or 404 is a property of
+ *    the request or the model and will be identical on the next key. Retrying
+ *    wastes a round trip and records a failure against a connection that is
+ *    fine, which damps its balancing weight.
+ *  - `distinct-models` is a combo. Each member is a different model, often on a
+ *    different provider, so a 404 on the first says nothing about the second —
+ *    it is exactly the situation fallback exists for. Only errors that are
+ *    plainly about the request itself (auth, a malformed body) still stop the
+ *    chain, because those repeat identically on every member.
+ */
+export type FallbackScope = "same-model" | "distinct-models";
+
+/**
  * Classify error and determine if should fallback + cooldown duration
  */
 export function classifyError(
   status: number,
   responseBody?: any,
-  headers?: Headers
+  headers?: Headers,
+  scope: FallbackScope = "same-model"
 ): ErrorClassification {
   // Retry-After header parsing
   let retryAfter: string | null = null;
@@ -35,7 +55,15 @@ export function classifyError(
     };
   }
 
-  // Auth errors → no fallback (credential issue)
+  /**
+   * Auth errors → no fallback, in either scope.
+   *
+   * A rejected credential is the same credential wherever the request goes, and
+   * in a combo every member would reject it identically. The one thing that
+   * could differ — a provider the key has no access to — is reported as 403 by
+   * some upstreams, but retrying that across a combo of unrelated providers
+   * would be guessing.
+   */
   if (status === 401 || status === 403) {
     return {
       shouldFallback: false,
@@ -44,8 +72,46 @@ export function classifyError(
     };
   }
 
-  // Bad request → no fallback (client error)
-  if (status === 400 || status === 404 || status === 422) {
+  /**
+   * A 404 is about the *model*, and that is scope-dependent.
+   *
+   * Against the next key of the same provider it is a dead end — the id does
+   * not exist there either. Across a combo, where the next member is a
+   * different model on a different provider, it is the single most valuable
+   * case to retry: this is precisely the "first model is unavailable, use the
+   * second" behaviour a combo implies, and stopping here instead is what made a
+   * combo with a stale first member look like a combo that ignored its
+   * fallbacks.
+   */
+  if (status === 404) {
+    return {
+      shouldFallback: scope === "distinct-models",
+      cooldownMs: 0,
+      retryAfter: null,
+    };
+  }
+
+  /**
+   * A 400 is the request, not the model — unless the body says otherwise.
+   *
+   * A malformed payload, an unsupported parameter or a tool_choice with no
+   * tools fails identically on every member, so a combo must not burn through
+   * all of them. But a 400 that names the model ("model not found", "not
+   * supported", "does not exist") is the same situation as a 404, just spelled
+   * differently by some gateways: the model is missing, and the next member may
+   * well have it.
+   */
+  if (status === 400) {
+    return {
+      shouldFallback:
+        scope === "distinct-models" && looksLikeMissingModel(responseBody, headers),
+      cooldownMs: 0,
+      retryAfter: null,
+    };
+  }
+
+  // 422 is a schema/validation failure on the body — identical everywhere.
+  if (status === 422) {
     return {
       shouldFallback: false,
       cooldownMs: 0,
@@ -86,6 +152,33 @@ export function classifyError(
     cooldownMs: 0,
     retryAfter: null,
   };
+}
+
+/**
+ * Whether a 400 is really "this model is not available here".
+ *
+ * Gateways disagree about how to report a model they do not serve — OpenAI
+ * answers 404, others fold it into a 400 with `model not supported`, `the model
+ * does not exist`, or `unknown model`. The distinction matters inside a combo:
+ * a body-shaped 400 repeats on every member, while a model-shaped one is worth
+ * the next member's chance.
+ *
+ * Both halves are required. "model" alone appears in plenty of request errors
+ * ("model is required", "model must be a string"), and treating those as a
+ * missing model would march a malformed request through every member.
+ */
+function looksLikeMissingModel(responseBody?: any, headers?: Headers): boolean {
+  const text =
+    typeof responseBody === "string"
+      ? responseBody
+      : responseBody
+        ? JSON.stringify(responseBody)
+        : "";
+  if (!text) return false;
+  if (!/model/i.test(text)) return false;
+  return /not\s*found|does\s*not\s*exist|no\s*such|not\s*supported|unsupported|unknown|not\s*available|does\s*not\s*have\s*access|invalid\s*model/i.test(
+    text
+  );
 }
 
 /**
