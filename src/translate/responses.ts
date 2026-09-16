@@ -156,8 +156,14 @@ export function toResponsesResponse(completion: any): any {
 
 /**
  * Canonical → Responses format
+ *
+ * `defaultReasoningEffort` comes from the provider's registry entry and is the
+ * level sent when the caller named none — see `ProviderTransport` for why a
+ * backend can need to be told. An explicit `reasoning_effort` or `reasoning`
+ * from the caller always wins, so this never overrides a client that has an
+ * opinion; it only fills the silence.
  */
-export function toResponses(canonical: CanonicalRequest): any {
+export function toResponses(canonical: CanonicalRequest, defaultReasoningEffort?: string): any {
   const extra = (canonical._passthrough ?? {}) as Record<string, any>;
   const input: any[] = [];
   const instructions: string[] = [];
@@ -264,6 +270,19 @@ export function toResponses(canonical: CanonicalRequest): any {
 
   for (const key of SAFE_PASSTHROUGH) {
     if (extra[key] !== undefined) result[key] = extra[key];
+  }
+
+  /**
+   * The provider's own default, applied last so it is unambiguously the
+   * fallback: both the caller's `reasoning_effort` and a literal `reasoning`
+   * object have already had their say above.
+   *
+   * Without this a backend that defaults to its heaviest level reasons the
+   * budget away before answering. `grokcli` is the documented case — see the
+   * registry entry.
+   */
+  if (result.reasoning === undefined && defaultReasoningEffort) {
+    result.reasoning = { effort: defaultReasoningEffort };
   }
 
   /**

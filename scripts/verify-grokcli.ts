@@ -24,6 +24,7 @@ import { getExecutor, GrokCliExecutor } from "../src/executors/index.js";
 import { testConnection, discoverModels } from "../src/services/connectionTest.js";
 import { getRegistryEntry } from "../src/providers/index.js";
 import { enabledModels } from "../src/services/models.js";
+import { translateRequest } from "../src/translate/index.js";
 import * as repos from "../src/store/repos.js";
 
 let pass = 0;
@@ -154,6 +155,55 @@ const strippedMetadata = grok.transformRequest(
   {} as any
 );
 check("unsupported metadata is removed", strippedMetadata.metadata === undefined, JSON.stringify(strippedMetadata));
+
+/**
+ * The reasoning default, which is the difference between a real answer and one
+ * short sentence.
+ *
+ * The proxy is a coding agent's backend and applies `reasoning_effort: "high"`
+ * of its own accord when the request says nothing, so the whole generation
+ * budget went on hidden thinking and the caller saw the leftovers. The registry
+ * entry now names a level, and the executor exposes it for the translate layer.
+ */
+check("the executor reports the reasoning default", grok.defaultReasoningEffort() === "low", String(grok.defaultReasoningEffort()));
+
+const reasoned = translateRequest(
+  { model: "grok-4.6", messages: [{ role: "user", content: "hi" }], stream: true },
+  "openai",
+  "openai-responses",
+  grok.defaultReasoningEffort()
+);
+check("a routed chat request is given a reasoning level", reasoned.reasoning?.effort === "low", JSON.stringify(reasoned.reasoning));
+
+/**
+ * And a caller with an opinion keeps it. The default exists to fill silence,
+ * not to overrule a client that asked for deep thinking on purpose.
+ */
+const overridden = translateRequest(
+  { model: "grok-4.6", messages: [{ role: "user", content: "hi" }], stream: true, reasoning_effort: "high" },
+  "openai",
+  "openai-responses",
+  grok.defaultReasoningEffort()
+);
+check("but a caller's own effort wins", overridden.reasoning?.effort === "high", JSON.stringify(overridden.reasoning));
+
+const explicit = translateRequest(
+  { model: "grok-4.6", messages: [{ role: "user", content: "hi" }], stream: true, reasoning: { effort: "xhigh" } },
+  "openai",
+  "openai-responses",
+  grok.defaultReasoningEffort()
+);
+check("including a literal reasoning object", explicit.reasoning?.effort === "xhigh", JSON.stringify(explicit.reasoning));
+
+/** Providers that name no default must not have one invented for them. */
+check("codex sends no reasoning field of its own", getExecutor("codex").defaultReasoningEffort() === undefined);
+const plain = translateRequest(
+  { model: "m", messages: [{ role: "user", content: "hi" }], stream: true },
+  "openai",
+  "openai-responses",
+  undefined
+);
+check("so an unset default leaves reasoning off the wire", plain.reasoning === undefined, JSON.stringify(plain.reasoning));
 
 /**
  * The advice on a 402, which is the whole reported bug in one string. It used to

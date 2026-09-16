@@ -36,6 +36,17 @@ export class BaseExecutor {
   }
 
   /**
+   * The reasoning level this provider wants when the caller named none.
+   *
+   * Read by the strategy layer and handed to the translate layer, which is
+   * where there is a body to put it in. `undefined` means the endpoint's own
+   * default is the right one — the ordinary case.
+   */
+  defaultReasoningEffort(): string | undefined {
+    return this.config.defaultReasoningEffort;
+  }
+
+  /**
    * Build full URL for request.
    *
    * `baseUrlOverride` lets one provider entry serve many endpoints, which is how
