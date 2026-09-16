@@ -41,6 +41,31 @@ export interface CanonicalTool {
   };
 }
 
+/**
+ * How one declared tool has to be answered.
+ *
+ * A Responses request can declare a tool that the other dialects have no shape
+ * for — a freeform `custom` tool, or a child of a `namespace` wrapper — so the
+ * declaration is flattened to a named function on the way out and the identity
+ * it came from is kept here, for the answer coming back. Without it a
+ * `custom_tool_call` is reported to the client as an ordinary `function_call`,
+ * which hands a freeform tool a JSON blob where its grammar expects raw text.
+ *
+ * Carried on the canonical request rather than derived at response time because
+ * the two halves are translated by different functions, and only the request
+ * knows what was declared.
+ */
+export interface ToolIdentity {
+  /** The name sent upstream, namespace-qualified when the tool was nested. */
+  wireName: string;
+  /** The name the client declared, without its namespace. */
+  localName: string;
+  /** The owning namespace, when the tool arrived inside one. */
+  namespace?: string;
+  /** Declared as a freeform tool, so its payload is a string rather than JSON. */
+  custom: boolean;
+}
+
 export interface CanonicalRequest {
   model: string;
   messages: CanonicalMessage[];
@@ -52,6 +77,14 @@ export interface CanonicalRequest {
   temperature?: number;
   top_p?: number;
   reasoning?: { type: "thinking"; effort?: string }; // Anthropic thinking
+  /**
+   * What each sent tool was declared as, so the reply can be answered in kind.
+   *
+   * Only the Responses surface fills this in, and only the Responses response
+   * translation reads it — every other dialect declares plain functions and has
+   * no second shape to report.
+   */
+  toolIdentities?: ToolIdentity[];
   _passthrough?: unknown; // preserve unknown fields when in-format == out-format
 }
 

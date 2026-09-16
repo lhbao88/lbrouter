@@ -1,5 +1,11 @@
-import type { CanonicalContentPart, CanonicalMessage, CanonicalRequest } from "../types.js";
+import type { CanonicalContentPart, CanonicalMessage, CanonicalRequest, ToolIdentity } from "../types.js";
 import { contentToText } from "./openai.js";
+import {
+  responsesTools,
+  resolveToolChoiceName,
+  identityFor,
+  unwrapCustomToolInput,
+} from "./responsesTools.js";
 
 /**
  * The OpenAI Responses API (`POST /responses`) — the only dialect the ChatGPT
@@ -86,13 +92,45 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
     messages.push({ role, content: parts.length === 1 && parts[0].type === "text" ? parts[0].text || "" : parts });
   }
 
-  const tools = Array.isArray(body?.tools)
-    ? body.tools.filter((tool: any) => tool?.type === "function" && tool.name).map((tool: any) => ({
-        type: "function" as const,
-        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-      }))
-    : undefined;
+  /**
+   * Every declared tool, not just the flat `function` ones.
+   *
+   * Codex declares most of its toolset as `custom` (freeform) tools or nested
+   * inside a `namespace`, and delivers a second batch as `additional_tools`
+   * input items. Filtering to `type === "function"` silently discarded all of
+   * them, which left the request carrying a `tool_choice` and no tools — see
+   * `responsesTools`.
+   */
+  const declared = responsesTools(body);
+  const tools = declared.tools.length > 0 ? declared.tools : undefined;
   const choice = body?.tool_choice;
+
+  /**
+   * Resolve the caller's choice onto a name that was actually sent.
+   *
+   * A choice naming a namespaced tool arrives as the bare local name, while the
+   * tool itself went out qualified — so `{name:"exec"}` has to become
+   * `functions__exec` or it points at a tool the upstream was never given.
+   */
+  const chosenName = choice?.type === "function" && typeof choice?.name === "string"
+    ? resolveToolChoiceName(choice.name, declared.identities)
+    : undefined;
+
+  /**
+   * A choice is only meaningful alongside tools.
+   *
+   * This is the reported failure: every declared tool was filtered out, and the
+   * `tool_choice` went anyway — "A tool_choice was set on the request but no
+   * tools were specified." A choice with nothing to choose from is dropped,
+   * because there is no reading of it the upstream would accept.
+   */
+  const resolvedChoice = tools
+    ? chosenName
+      ? { type: "function" as const, function: { name: chosenName } }
+      : choice === "auto" || choice === "required" || choice === "none"
+        ? choice
+        : undefined
+    : undefined;
 
   return {
     model: body?.model,
@@ -103,14 +141,13 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
     temperature: body?.temperature,
     top_p: body?.top_p,
     tools,
-    tool_choice: choice?.type === "function" && choice.name
-      ? { type: "function", function: { name: choice.name } }
-      : choice === "auto" || choice === "required" || choice === "none" ? choice : undefined,
+    tool_choice: resolvedChoice,
+    ...(tools ? { toolIdentities: declared.identities } : {}),
   };
 }
 
 /** Convert brouter's OpenAI-normalised result into a public Responses object. */
-export function toResponsesResponse(completion: any): any {
+export function toResponsesResponse(completion: any, identities?: ToolIdentity[]): any {
   const message = completion?.choices?.[0]?.message ?? {};
   const content: any[] = [];
   if (message.content) content.push({ type: "output_text", text: message.content, annotations: [] });
@@ -126,14 +163,7 @@ export function toResponsesResponse(completion: any): any {
     });
   }
   for (const call of message.tool_calls ?? []) {
-    output.push({
-      id: call.id,
-      type: "function_call",
-      status: "completed",
-      call_id: call.id,
-      name: call.function?.name ?? "",
-      arguments: call.function?.arguments ?? "{}",
-    });
+    output.push(toResponsesCallItem(call, identities));
   }
   const usage = completion?.usage ?? {};
   return {
@@ -151,6 +181,53 @@ export function toResponsesResponse(completion: any): any {
       output_tokens: usage.completion_tokens ?? 0,
       total_tokens: usage.total_tokens ?? (usage.prompt_tokens ?? 0) + (usage.completion_tokens ?? 0),
     },
+  };
+}
+
+/**
+ * One tool call as the output item Codex expects back.
+ *
+ * The shape is decided by how the tool was *declared*, not by how the answer
+ * looks:
+ *
+ *  - a freeform (`custom`) tool was flattened onto a single-string function on
+ *    the way out, so its payload is unwrapped back into the raw `input` string
+ *    Codex's `CustomToolCall` carries. Handing it `arguments` JSON instead
+ *    breaks the grammar it was declared with — an `apply_patch` that expects
+ *    `*** Begin Patch` is refused outright;
+ *  - a tool that arrived inside a `namespace` is reported with its local name
+ *    and its namespace restored, because that is how Codex names it in its own
+ *    dispatch table and a `functions__exec` it never declared is unroutable;
+ *  - everything else is an ordinary `function_call`, reported as-is.
+ *
+ * A call for a tool this request never declared — a hallucinated name, or a
+ * client that sent no tools at all — keeps the flat `function_call` shape, so
+ * the caller sees the call rather than a silently reshaped one.
+ */
+export function toResponsesCallItem(
+  call: { id?: string; function?: { name?: string; arguments?: string } },
+  identities: ToolIdentity[] | undefined
+): any {
+  const wireName = call?.function?.name ?? "";
+  const identity = identityFor(wireName, identities ?? []);
+  const shared = { id: call.id, status: "completed", call_id: call.id };
+
+  if (identity?.custom) {
+    return {
+      ...shared,
+      type: "custom_tool_call",
+      name: identity.localName,
+      ...(identity.namespace ? { namespace: identity.namespace } : {}),
+      input: unwrapCustomToolInput(call.function?.arguments),
+    };
+  }
+
+  return {
+    ...shared,
+    type: "function_call",
+    name: identity?.localName ?? wireName,
+    ...(identity?.namespace ? { namespace: identity.namespace } : {}),
+    arguments: call.function?.arguments ?? "{}",
   };
 }
 

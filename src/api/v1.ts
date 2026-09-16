@@ -319,13 +319,21 @@ v1.post("/responses", async (c) => {
   // Strategies intentionally operate on the canonical Chat Completions shape;
   // translate the public Responses request at the edge, then translate the
   // normalised result back to Responses before returning it to the caller.
-  const request = toOpenAI(fromResponsesRequest(body));
+  const canonical = fromResponsesRequest(body);
+  const request = toOpenAI(canonical);
+  /**
+   * How each tool was declared, which the reply has to be shaped by: a freeform
+   * tool answers with a raw string, a namespaced one with its namespace restored.
+   * The canonical request is the only place that survives both translations, and
+   * it is dropped here rather than carried into the strategies.
+   */
+  const identities = canonical.toolIdentities;
   const routed = await routeRequest(request, c.get("apiKey"), "openai");
   if (!routed.ok) return routed;
 
   if (!body.stream) {
     const completion = await routed.json();
-    return new Response(JSON.stringify(toResponsesResponse(completion)), {
+    return new Response(JSON.stringify(toResponsesResponse(completion, identities)), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
@@ -334,7 +342,7 @@ v1.post("/responses", async (c) => {
   const stream = new ReadableStream({
     async start(controller) {
       try {
-        for await (const event of transformOpenAIToResponsesStream(routed, body.model)) {
+        for await (const event of transformOpenAIToResponsesStream(routed, body.model, identities)) {
           controller.enqueue(new TextEncoder().encode(event));
         }
         controller.close();

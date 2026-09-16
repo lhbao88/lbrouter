@@ -11,9 +11,9 @@
  */
 import { createServer, type Server } from "node:http";
 import { translateRequest, translateResponse, parseUsage, getStreamTransformer } from "../src/translate/index.js";
-import { toResponses, fromResponses, parseResponsesUsage } from "../src/translate/responses.js";
-import { assembleCompletion } from "../src/translate/stream.js";
-import { fromOpenAI } from "../src/translate/openai.js";
+import { toResponses, fromResponses, parseResponsesUsage, fromResponsesRequest } from "../src/translate/responses.js";
+import { assembleCompletion, transformOpenAIToResponsesStream } from "../src/translate/stream.js";
+import { fromOpenAI, toOpenAI } from "../src/translate/openai.js";
 import { getExecutor } from "../src/executors/index.js";
 import { decodeJwtPayload } from "../src/executors/codex.js";
 import { getRegistryEntry, PROVIDERS } from "../src/providers/index.js";
@@ -123,6 +123,125 @@ const bareTool = R({
   tools: [{ type: "function", function: { name: "noop" } }],
 });
 check("a schemaless tool gets an empty object schema", bareTool.tools[0].parameters?.type === "object", JSON.stringify(bareTool.tools[0]));
+
+// ── Codex's own tool shapes ───────────────────────────────────────────────
+/**
+ * Codex declares nothing like a flat function list. From its Rust source
+ * (`codex-rs/tools/src/responses_api.rs`) the wire types are `function`,
+ * `custom` (freeform, with a grammar instead of a schema) and `namespace` (a
+ * wrapper), and it delivers a second batch as `additional_tools` input items.
+ * Filtering to `type === "function"` discarded all of the rest, and the request
+ * then went out with a `tool_choice` and an empty tool list — refused outright
+ * with "A tool_choice was set on the request but no tools were specified".
+ */
+const CODEX_TOOLS = [
+  { type: "function", name: "wait", description: "Wait for a command",
+    parameters: { type: "object", properties: { cell_id: { type: "string" } } } },
+  { type: "custom", name: "apply_patch", description: "The apply_patch tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.",
+    format: { type: "grammar", syntax: "lark", definition: "start: /.+/" } },
+];
+
+/**
+ * Inbound Responses parsing is `fromResponsesRequest` — not the `R` helper,
+ * which translates from *chat* shape and so never looks at these fields.
+ * `C` is the canonical request; `CX` is what a chat-dialect provider receives.
+ */
+const C = (body: any) => fromResponsesRequest(body);
+const CX = (body: any) => toOpenAI(fromResponsesRequest(body));
+
+const codexTools = CX({ model: "m", input: "hi", tools: CODEX_TOOLS, tool_choice: "auto" });
+check("a custom (freeform) tool survives", codexTools.tools?.some((t: any) => t.function.name === "apply_patch"), JSON.stringify(codexTools.tools?.map((t: any) => t.function.name)));
+check(
+  "with a single freeform input argument",
+  JSON.stringify(codexTools.tools?.find((t: any) => t.function.name === "apply_patch")?.function.parameters) ===
+    JSON.stringify({ type: "object", properties: { input: { type: "string" } }, required: ["input"] }),
+  JSON.stringify(codexTools.tools?.find((t: any) => t.function.name === "apply_patch")?.function.parameters)
+);
+check("the ordinary function tool is kept too", codexTools.tools?.some((t: any) => t.function.name === "wait"));
+check("so a choice still has tools to choose from", codexTools.tool_choice === "auto");
+
+// A namespace wrapper is flattened to `ns__child`, the same qualification
+// CLIProxyAPI applies before handing tools to a chat dialect.
+const namespaced = CX({
+  model: "m", input: "hi",
+  tools: [{ type: "namespace", name: "functions", tools: [
+    { type: "custom", name: "exec" },
+    { type: "function", name: "wait", parameters: { type: "object", properties: {} } },
+  ] }],
+  tool_choice: "auto",
+});
+check("namespace children are flattened", namespaced.tools?.map((t: any) => t.function.name).join(",") === "functions__exec,functions__wait", JSON.stringify(namespaced.tools?.map((t: any) => t.function.name)));
+
+// A choice names the tool the way the client declared it, so it has to be
+// resolved onto the qualified name that actually went upstream.
+const namespaceChoice = CX({ model: "m", input: "hi",
+  tools: [{ type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec" }] }],
+  tool_choice: { type: "function", name: "exec" } });
+check("a choice is resolved to the qualified name", namespaceChoice.tool_choice?.function?.name === "functions__exec", JSON.stringify(namespaceChoice.tool_choice));
+
+// Codex Desktop delivers a second batch through the input array.
+const additional = CX({ model: "m", input: "hi",
+  input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
+          { type: "additional_tools", tools: [{ type: "custom", name: "exec" }] }] } as any);
+check("additional_tools items are collected", additional.tools?.some((t: any) => t.function.name === "exec"), JSON.stringify(additional.tools?.map((t: any) => t.function.name)));
+
+/**
+ * The reported failure, in its two halves. A choice with nothing to choose from
+ * is refused by the upstream, so it must not be sent; and a request that
+ * declares no tools must not invent one.
+ */
+const orphanChoice = CX({ model: "m", input: "hi", tool_choice: "auto" });
+check("a choice with no tools is dropped", orphanChoice.tool_choice === undefined, JSON.stringify(orphanChoice.tool_choice));
+check("and no tools field is fabricated", orphanChoice.tools === undefined, JSON.stringify(orphanChoice.tools));
+const emptyTools = CX({ model: "m", input: "hi", tools: [], tool_choice: "auto" });
+check("an empty tools array is treated as none", emptyTools.tools === undefined && emptyTools.tool_choice === undefined);
+// Tools whose declarations are all unusable must not leave a dangling choice.
+const unusable = CX({ model: "m", input: "hi", tools: [{ type: "web_search" }], tool_choice: "auto" });
+check("an unrecognised tool type leaves no dangling choice", unusable.tool_choice === undefined, JSON.stringify(unusable.tool_choice));
+
+// The identities have to survive to the response layer, which is what shapes
+// the reply — they are carried on the canonical request for exactly that.
+check(
+  "the declaration identities are carried",
+  C({ model: "m", input: "hi", tools: CODEX_TOOLS }).toolIdentities?.length === 2,
+  JSON.stringify(C({ model: "m", input: "hi", tools: CODEX_TOOLS }).toolIdentities)
+);
+check("and say which tool was freeform", C({ model: "m", input: "hi", tools: CODEX_TOOLS }).toolIdentities?.find((i) => i.localName === "apply_patch")?.custom === true);
+
+// ── The reply, which depends on how the tool was declared ─────────────────
+const { toResponsesResponse, toResponsesCallItem } = await import("../src/translate/responses.js");
+
+const IDENT = [
+  { wireName: "functions__exec", localName: "exec", namespace: "functions", custom: true },
+  { wireName: "wait", localName: "wait", custom: false },
+];
+
+const customCall = toResponsesCallItem(
+  { id: "call_1", function: { name: "functions__exec", arguments: JSON.stringify({ input: "text(\"hi\");" }) } },
+  IDENT as any
+);
+check("a freeform call comes back as custom_tool_call", customCall.type === "custom_tool_call", customCall.type);
+check("with the namespace restored", customCall.namespace === "functions" && customCall.name === "exec", JSON.stringify(customCall));
+check("and its payload unwrapped to a raw string", customCall.input === "text(\"hi\");", JSON.stringify(customCall.input));
+check("with no JSON arguments left on it", customCall.arguments === undefined);
+
+const plainCall = toResponsesCallItem({ id: "call_2", function: { name: "wait", arguments: "{\"cell_id\":\"1\"}" } }, IDENT as any);
+check("an ordinary call stays a function_call", plainCall.type === "function_call" && plainCall.name === "wait", JSON.stringify(plainCall));
+check("with its arguments intact", plainCall.arguments === "{\"cell_id\":\"1\"}");
+
+// A call for a tool this request never declared is reported as-is rather than
+// guessed at — reshaping a hallucinated call would hide it from the client.
+const unknownCall = toResponsesCallItem({ id: "call_3", function: { name: "mystery", arguments: "{}" } }, IDENT as any);
+check("an undeclared call is passed through", unknownCall.type === "function_call" && unknownCall.name === "mystery", JSON.stringify(unknownCall));
+
+const noIdentities = toResponsesCallItem({ id: "call_4", function: { name: "exec", arguments: "{}" } }, undefined);
+check("with no declarations everything is a function_call", noIdentities.type === "function_call", noIdentities.type);
+
+// A model that already answered in freeform has nothing to unwrap.
+check(
+  "a bare string payload is not destroyed",
+  toResponsesCallItem({ id: "c", function: { name: "functions__exec", arguments: "*** Begin Patch" } }, IDENT as any).input === "*** Begin Patch"
+);
 
 /**
  * A full tool round trip. The assistant's own call and the result are separate
@@ -324,6 +443,12 @@ function sse(events: any[]): Response {
   return new Response(body, { headers: { "content-type": "text/event-stream" } });
 }
 
+/** Plain `data:` frames, which is how a chat-dialect upstream streams. */
+function chatSse(chunks: any[]): Response {
+  const body = chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("");
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
 async function collect(response: Response): Promise<{ text: string; usage: any }> {
   const transformer = getStreamTransformer("openai-responses");
   let usage: any = null;
@@ -348,6 +473,71 @@ check("the stream is chat.completion.chunk shaped", textStream.text.includes('"o
 check("no raw response.* event leaks through", !textStream.text.includes("response.output_text.delta"), textStream.text.slice(0, 80));
 check("the stream ends with [DONE]", textStream.text.trimEnd().endsWith("data: [DONE]"));
 check("streamed usage reaches the sink", textStream.usage?.promptTokens === 9 && textStream.usage?.completionTokens === 2, JSON.stringify(textStream.usage));
+
+/**
+ * The freeform half of the streaming path, which Codex cannot use otherwise.
+ *
+ * A `custom` tool has to come back as a `custom_tool_call` finished by a
+ * `custom_tool_call_input.*` event stream carrying a raw string. Sending the
+ * `function_call_arguments.*` pair instead leaves Codex waiting on payload
+ * events that never arrive, and the call hangs with no text and no result —
+ * which is what a streamed tool call did before this.
+ */
+/**
+ * `transformOpenAIToResponsesStream` reads *chat* chunks — the strategy layer
+ * normalises every upstream to them — so the fixture is `choices[].delta`, not
+ * `response.*` events.
+ */
+const chatChunk = (delta: any, finishReason: string | null = null) => ({
+  id: "c1",
+  object: "chat.completion.chunk",
+  model: "m",
+  choices: [{ index: 0, delta, finish_reason: finishReason }],
+});
+
+const customStream = await (async () => {
+  // The payload a freeform tool receives: a raw string, not JSON.
+  const partOne = '{"input":"text(';
+  const partTwo = '\\"hi\\");"}';
+  const response = chatSse([
+    chatChunk({ tool_calls: [{ index: 0, id: "call_x", function: { name: "functions__exec", arguments: partOne } }] }),
+    chatChunk({ tool_calls: [{ index: 0, function: { arguments: partTwo } }] }, "tool_calls"),
+  ]);
+  let text = "";
+  for await (const event of transformOpenAIToResponsesStream(response, "m", IDENT as any)) text += event;
+  return text;
+})();
+
+check("a freeform call opens as custom_tool_call", customStream.includes('"type":"custom_tool_call"'), customStream.slice(0, 200));
+check("with the namespace restored on the item", customStream.includes('"namespace":"functions"'));
+check(
+  "and its payload streamed as freeform input",
+  customStream.includes("response.custom_tool_call_input.delta") && customStream.includes("response.custom_tool_call_input.done")
+);
+check("not as function-call arguments", !customStream.includes("response.function_call_arguments."), customStream.slice(0, 300));
+// The completed item in response.completed must carry the unwrapped payload.
+const completedEvents = customStream
+  .split("\n")
+  .filter((l) => l.startsWith("data: ") && l.includes('"response.completed"'))
+  .map((l) => JSON.parse(l.slice(6)));
+check(
+  "the completed response carries the raw input",
+  completedEvents[0]?.response?.output?.[0]?.input === 'text("hi");',
+  JSON.stringify(completedEvents[0]?.response?.output?.[0])
+);
+check("and it is typed as a custom_tool_call", completedEvents[0]?.response?.output?.[0]?.type === "custom_tool_call");
+
+// An ordinary tool still streams as arguments, so the branch is not sticky.
+const plainStream = await (async () => {
+  const response = chatSse([
+    chatChunk({ tool_calls: [{ index: 0, id: "call_y", function: { name: "wait", arguments: '{"cell_id":"1"}' } }] }, "tool_calls"),
+  ]);
+  let text = "";
+  for await (const chunk of transformOpenAIToResponsesStream(response, "m", IDENT as any)) text += chunk;
+  return text;
+})();
+check("an ordinary call still streams arguments", plainStream.includes("response.function_call_arguments.delta"), plainStream.slice(0, 200));
+check("and never claims to be custom", !plainStream.includes("custom_tool_call"));
 
 const assembled = await assembleCompletion(
   (async function* () {

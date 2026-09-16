@@ -2,6 +2,9 @@
  * Stream transformation utilities for SSE (Server-Sent Events)
  */
 
+import type { ToolIdentity } from "../types.js";
+import { identityFor, unwrapCustomToolInput } from "./responsesTools.js";
+
 /**
  * Parse an SSE byte stream into events.
  *
@@ -565,10 +568,20 @@ export async function* transformResponsesStream(
   onUsage?.({ promptTokens, completionTokens });
 }
 
-/** Transform brouter's OpenAI-normalised chat SSE into Responses API events. */
+/**
+ * Transform brouter's OpenAI-normalised chat SSE into Responses API events.
+ *
+ * `identities` says how each tool was declared, and it changes the shape of the
+ * events for one of them: a freeform tool has to come back as a
+ * `custom_tool_call` whose payload is its own `custom_tool_call_input.*` event
+ * stream with a raw string, not as a `function_call` carrying JSON arguments.
+ * Codex dispatches on that distinction — a patch delivered as JSON arguments is
+ * refused by the grammar the tool was declared with.
+ */
 export async function* transformOpenAIToResponsesStream(
   response: Response,
-  requestedModel: string
+  requestedModel: string,
+  identities?: ToolIdentity[]
 ): AsyncGenerator<string> {
   const id = `resp_${Date.now()}`;
   const created = Math.floor(Date.now() / 1000);
@@ -577,7 +590,10 @@ export async function* transformOpenAIToResponsesStream(
   let text = "";
   let promptTokens = 0;
   let completionTokens = 0;
-  const tools = new Map<number, { id: string; name: string; arguments: string }>();
+  const tools = new Map<
+    number,
+    { id: string; name: string; arguments: string; custom: boolean; localName: string; namespace?: string }
+  >();
   const emit = (type: string, data: Record<string, unknown>) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
   const base = (status: string, output: any[] = []) => ({
@@ -611,12 +627,44 @@ export async function* transformOpenAIToResponsesStream(
       const index = call.index ?? tools.size;
       let tool = tools.get(index);
       if (!tool) {
-        tool = { id: call.id || `call_${index}`, name: call.function?.name || "", arguments: "" };
+        tool = {
+          id: call.id || `call_${index}`,
+          name: call.function?.name || "",
+          arguments: "",
+          custom: false,
+          localName: "",
+        };
         tools.set(index, tool);
+        // Whether this call is freeform is a property of how the tool was
+        // declared, looked up once when the call opens — the deltas that follow
+        // carry no type of their own.
+        const identity = identityFor(tool.name, identities ?? []);
+        tool.custom = identity?.custom === true;
+        tool.localName = identity?.localName ?? tool.name;
+        tool.namespace = identity?.namespace;
+
         yield emit("response.output_item.added", {
           response_id: id,
           output_index: openedMessage ? index + 1 : index,
-          item: { id: tool.id, type: "function_call", status: "in_progress", call_id: tool.id, name: tool.name, arguments: "" },
+          item: tool.custom
+            ? {
+                id: tool.id,
+                type: "custom_tool_call",
+                status: "in_progress",
+                call_id: tool.id,
+                name: tool.localName,
+                ...(tool.namespace ? { namespace: tool.namespace } : {}),
+                input: "",
+              }
+            : {
+                id: tool.id,
+                type: "function_call",
+                status: "in_progress",
+                call_id: tool.id,
+                name: tool.localName,
+                ...(tool.namespace ? { namespace: tool.namespace } : {}),
+                arguments: "",
+              },
         });
       }
       // OpenAI normally sends the function name in the first delta only. Some
@@ -625,7 +673,25 @@ export async function* transformOpenAIToResponsesStream(
       if (call.function?.name && !tool.name) tool.name = call.function.name;
       if (typeof call.function?.arguments === "string" && call.function.arguments) {
         tool.arguments += call.function.arguments;
-        yield emit("response.function_call_arguments.delta", { response_id: id, output_index: openedMessage ? index + 1 : index, delta: call.function.arguments, item_id: tool.id });
+        /**
+         * A freeform call streams raw input, not argument fragments. Codex
+         * listens for `response.custom_tool_call_input.delta`; sending the
+         * arguments-shaped event instead leaves it waiting for a payload that
+         * never arrives, and the call hangs with no text and no result.
+         */
+        yield tool.custom
+          ? emit("response.custom_tool_call_input.delta", {
+              response_id: id,
+              output_index: openedMessage ? index + 1 : index,
+              delta: call.function.arguments,
+              item_id: tool.id,
+            })
+          : emit("response.function_call_arguments.delta", {
+              response_id: id,
+              output_index: openedMessage ? index + 1 : index,
+              delta: call.function.arguments,
+              item_id: tool.id,
+            });
       }
     }
     const usage = chunk.usage;
@@ -642,7 +708,39 @@ export async function* transformOpenAIToResponsesStream(
     yield emit("response.output_item.done", { response_id: id, output_index: 0, item });
     output.push(item);
   }
-  for (const tool of tools.values()) output.push({ id: tool.id, type: "function_call", status: "completed", call_id: tool.id, name: tool.name, arguments: tool.arguments });
+  for (const tool of tools.values()) {
+    /**
+     * The call is closed the way it was opened, and a freeform call has one
+     * extra event: its payload is finished with `custom_tool_call_input.done`
+     * before the item itself completes. Codex reads the input from that event,
+     * so omitting it delivers a `custom_tool_call` with an empty payload and the
+     * tool runs on nothing.
+     */
+    const item: any = tool.custom
+      ? {
+          id: tool.id,
+          type: "custom_tool_call",
+          status: "completed",
+          call_id: tool.id,
+          name: tool.localName,
+          ...(tool.namespace ? { namespace: tool.namespace } : {}),
+          input: unwrapCustomToolInput(tool.arguments),
+        }
+      : {
+          id: tool.id,
+          type: "function_call",
+          status: "completed",
+          call_id: tool.id,
+          name: tool.localName,
+          ...(tool.namespace ? { namespace: tool.namespace } : {}),
+          arguments: tool.arguments,
+        };
+
+    if (tool.custom) {
+      yield emit("response.custom_tool_call_input.done", { response_id: id, item_id: tool.id, input: item.input });
+    }
+    output.push(item);
+  }
   yield emit("response.completed", { response: { ...base("completed", output), usage: { input_tokens: promptTokens, output_tokens: completionTokens, total_tokens: promptTokens + completionTokens } } });
 }
 
