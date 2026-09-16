@@ -439,6 +439,31 @@ check(
     String(repos.getConnectionById(created.id)?.endpointName)
   );
 
+  /**
+   * Re-pointing the URL moves the whole endpoint.
+   *
+   * The URL is the identity the dashboard groups by, so changing it on one key
+   * alone would leave its siblings answering at the old address and split one
+   * endpoint into two groups — with the name stranded on the half the user was
+   * not editing.
+   */
+  const moved = await (
+    await req(`/api/connections/${secondKey.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ baseUrl: "https://api.minimax.io/v1" }),
+    })
+  ).json();
+  check("re-pointing reaches the connection it was sent to", moved.baseUrl?.startsWith("https://api.minimax.io"), String(moved.baseUrl));
+  check(
+    "and carries the other keys on that endpoint with it",
+    repos.getConnectionById(created.id)?.baseUrl === moved.baseUrl,
+    `${repos.getConnectionById(created.id)?.baseUrl} vs ${moved.baseUrl}`
+  );
+  check(
+    "so the endpoint stays one group in the picker",
+    (await (await req("/api/combos/available-models")).json()).filter((g: any) => g.providerName === "MiniMax (prod)").length === 1
+  );
+
   // Clearing it is allowed and means "no name", not "keep the old one".
   const cleared = await (
     await req(`/api/connections/${created.id}`, {

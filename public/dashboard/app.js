@@ -372,6 +372,7 @@ function providerDetail(group) {
       ${isCompatibleProvider(head.provider) && head.baseUrl ? `<span class="conn-group-endpoint mono">${Modal.escape(head.baseUrl)}</span>` : ""}
       <span class="conn-group-count">${group.conns.length} connection${group.conns.length === 1 ? "" : "s"} &middot; ${Modal.escape(authSummary(group.conns))}</span>
       <span class="provider-detail-actions">
+        ${isCompatibleProvider(head.provider) ? `<button type="button" class="btn btn-ghost btn-sm" onclick="editEndpointForGroup(${index})">Edit endpoint</button>` : ""}
         ${provider?.authTypes?.includes("apikey") ? `<button type="button" class="btn btn-secondary btn-sm" onclick="addKeyForGroup(${index})">Add API key</button>` : ""}
         ${provider?.oauth ? `<button type="button" class="btn btn-ghost btn-sm" onclick="addAccountForGroup(${index})">Add account</button>` : ""}
       </span>
@@ -403,6 +404,69 @@ function addKeyForGroup(index) {
     isCompatibleProvider(group.head.provider) ? group.head.baseUrl : undefined,
     group.head.endpointName
   );
+}
+
+/**
+ * Rename an endpoint or re-point it, for every key that shares it.
+ *
+ * The endpoint is the URL plus the name attached to it, so this is deliberately
+ * not one key's business: editing either field through a single connection's
+ * card would leave its siblings on the old address or the old spelling, which
+ * splits one endpoint into two groups in the list. The change is applied to the
+ * whole group through the server, which owns that rule — see
+ * `PATCH /api/connections/:id`.
+ *
+ * Opened from the group header rather than a card because the card is a key.
+ */
+async function editEndpointForGroup(index) {
+  const group = renderedGroups[index];
+  if (!group) return;
+  const head = group.head;
+
+  const values = await Modal.form(
+    "Edit endpoint",
+    [
+      {
+        name: "endpointName",
+        label: "Endpoint name",
+        value: head.endpointName || "",
+        placeholder: "e.g. MiniMax, NVIDIA, Lab gateway",
+        hint: "Shown as this endpoint's title in the list. Without one it reads &ldquo;OpenAI-compatible&rdquo;, and the only way to tell two gateways apart is the URL.",
+      },
+      {
+        name: "baseUrl",
+        label: "Endpoint URL",
+        value: head.baseUrl,
+        hint: "Where this server lives. brouter appends <span class='mono'>/chat/completions</span> for you.",
+      },
+    ],
+    {
+      submitLabel: "Save endpoint",
+      validate: (v) => {
+        if (!v.baseUrl) return "Enter the endpoint URL.";
+        if (!/^https?:\/\//i.test(v.baseUrl)) return "The endpoint must start with http:// or https://";
+        return null;
+      },
+    }
+  );
+
+  if (!values) return;
+
+  try {
+    await apiPatch(`/connections/${head.id}`, {
+      endpointName: values.endpointName || "",
+      baseUrl: values.baseUrl,
+    });
+    const keys = group.conns.length;
+    Toast.ok(
+      keys > 1
+        ? `Endpoint saved — moved all ${keys} keys on it.`
+        : "Endpoint saved."
+    );
+    await refreshAll();
+  } catch (error) {
+    Modal.alert("Could not save the endpoint", error.message);
+  }
 }
 
 function addAccountForGroup(index) {
@@ -738,20 +802,25 @@ async function editConnection(id) {
     "Edit connection",
     [
       { name: "label", label: "Label", value: conn.label },
+      /**
+       * The endpoint's name and URL are not offered here.
+       *
+       * Both describe the server rather than this key, and both are shared with
+       * every other key on it — editing them from one card would move or rename
+       * that key alone and split the endpoint in two. They live on the group
+       * header's "Edit endpoint" instead, where the change applies to all of
+       * them at once. Pointed at rather than silently omitted, because a field
+       * that is simply absent reads as a missing feature.
+       */
       ...(isCompatibleProvider(conn.provider)
         ? [
             {
-              name: "endpointName",
-              label: "Endpoint name (optional)",
-              value: conn.endpointName || "",
-              placeholder: "e.g. MiniMax, NVIDIA, Lab gateway",
-              hint: "The name shown for this endpoint everywhere in the dashboard. Renaming also renames every other key pointing at the same URL.",
-            },
-            {
-              name: "baseUrl",
-              label: "Endpoint URL",
-              value: conn.baseUrl,
-              hint: "Where this server lives. Changing it re-points every request on this connection.",
+              type: "info",
+              name: "endpointNote",
+              html: `<p class="field-hint">This connection points at
+                <span class="mono">${Modal.escape(conn.baseUrl || "—")}</span>${conn.endpointName ? ` (<span class="mono">${Modal.escape(conn.endpointName)}</span>)` : ""}.
+                Its name and URL are shared with every key on this endpoint — edit them from
+                <strong>Edit endpoint</strong> on the endpoint's header.</p>`,
             },
           ]
         : []),
@@ -823,10 +892,8 @@ async function editConnection(id) {
       weight: values.weight,
       priority: values.priority,
       ...(values.apiKey ? { credentials: { apiKey: values.apiKey } } : {}),
-      ...(values.baseUrl ? { baseUrl: values.baseUrl } : {}),
-      // Sent whenever the field exists, including empty: clearing the name is a
-      // deliberate act and must be able to reach the server.
-      ...("endpointName" in values ? { endpointName: values.endpointName || "" } : {}),
+      // No baseUrl or endpointName here: both belong to the endpoint, which is
+      // edited through the group header. See the note in the form above.
       ...(values.proxyIds ? { proxyIds: values.proxyIds, proxyStrategy: values.proxyStrategy } : {}),
     });
     Toast.ok("Saved.");

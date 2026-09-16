@@ -402,6 +402,24 @@ admin.patch("/connections/:id", async (c) => {
       );
       if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
       patch.baseUrl = normalised;
+
+      /**
+       * A URL change moves the whole endpoint, not one key out of it.
+       *
+       * The endpoint *is* the URL — that is the key the dashboard groups by and
+       * the thing a name is attached to. Re-pointing one connection alone left
+       * its siblings behind at the old address, which silently split one
+       * endpoint into two groups and stranded the name on the half the user was
+       * not editing. Moving one key to a different server is instead a new
+       * connection, which is what the endpoint list is for.
+       */
+      if (existing.baseUrl && normalised !== existing.baseUrl) {
+        for (const sibling of getAllConnections()) {
+          if (sibling.id !== id && sibling.baseUrl === existing.baseUrl) {
+            updateConnection(sibling.id, { baseUrl: normalised });
+          }
+        }
+      }
     }
     if (data.weight !== undefined) patch.weight = clampNumber(data.weight, 1, 0.01, 1000);
     if (data.priority !== undefined) patch.priority = clampNumber(data.priority, 0, 0, 100);
