@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>brouter — LLM router</title>
+<link rel="stylesheet" href="../public/dashboard/style.css">
+</head>
+<body>
+
+<div id="login" class="login-screen hidden">
+  <form class="login-card" id="loginForm">
+    <h1>brouter</h1>
+    <p class="login-sub">Enter the admin password to continue.</p>
+    <input type="password" id="loginPassword" placeholder="Admin password" autocomplete="current-password" autofocus>
+    <div class="login-error" id="loginError"></div>
+    <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+  </form>
+</div>
+
+<div id="app" class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">br</span>
+      <span class="brand-name">brouter</span>
+    </div>
+    <div class="topbar-stats" id="topbarStats"></div>
+    <div class="topbar-actions">
+      <button class="btn btn-ghost theme-toggle" id="themeToggle" title="Theme">◐</button>
+      <button class="btn btn-ghost" onclick="refreshAll()" title="Reload everything">Refresh</button>
+      <button class="btn btn-ghost" onclick="showEndpointInfo()">Connect an app</button>
+      <button class="btn btn-ghost" onclick="showSettings()">Settings</button>
+      <button class="btn btn-ghost" onclick="logout()">Sign out</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="connections">Connections</button>
+    <button class="tab" data-tab="combos">Combos</button>
+    <button class="tab" data-tab="keys">API Keys</button>
+    <button class="tab" data-tab="proxies">Proxies</button>
+    <button class="tab" data-tab="usage">Usage</button>
+  </nav>
+
+  <main class="content">
+    <section id="tab-connections" class="panel active">
+      <div class="panel-head">
+        <div>
+          <h2>Connections</h2>
+          <p class="panel-sub">Each connection is one account or API key. Pick a provider to open its keys, and add several for one provider to have brouter balance across them.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-primary" onclick="showAddApiKeyConnection()">Add API key</button>
+          <button class="btn btn-secondary" onclick="showOAuthLogin()">Sign in with account</button>
+        </div>
+      </div>
+      <div id="connectionsList">
+    <div class="conn-group-head provider-detail-head">
+      <button type="button" class="btn btn-ghost btn-sm" onclick="closeProviderGroup()">&lsaquo; All providers</button>
+      <span class="provider-dot" style="background:#6B7280"></span>
+      <span class="conn-group-name">OpenAI-compatible</span>
+      <span class="conn-group-endpoint mono">https://api-cdn.thehive.ai/api/v3</span>
+      <span class="conn-group-count">2 connections &middot; 2 API keys</span>
+      <span class="provider-detail-actions">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="addKeyForGroup(4)">Add API key</button>
+        
+      </span>
+    </div>
+    <div class="cards">
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">
+              TheHive backup
+              <span class="badge badge-warn">Cooling down</span>
+              <span class="badge badge-info">API key</span>
+            </div>
+            <div class="card-meta">
+              
+              <span>1 model</span>
+              <span>weight 1 · priority 0</span>
+              <span>never used</span>
+              
+              
+              <span>key …ckup</span>
+            </div>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-secondary btn-sm" onclick="testConnection('0e4d574fdefe5a1e', this)">Test</button>
+            <button class="btn btn-ghost btn-sm" onclick="manageModels('0e4d574fdefe5a1e')">Models</button>
+            <button class="btn btn-ghost btn-sm" onclick="editConnection('0e4d574fdefe5a1e')">Edit</button>
+            
+            <button class="btn btn-ghost btn-sm" onclick="toggleConnection('0e4d574fdefe5a1e', false)">Disable</button>
+            <button class="btn btn-danger btn-sm" onclick="removeConnection('0e4d574fdefe5a1e')">Delete</button>
+          </div>
+        </div>
+        
+        
+        <div class="card-note">In cooldown until 10:38:43 PM — it will be skipped until then. <a href="#" onclick="clearCooldown('0e4d574fdefe5a1e');return false">Clear now</a></div>
+        <div class="card-error">429 rate limited by upstream</div>
+        <div class="chips"><span class="chip" title="not tested individually">deepseek-ai/deepseek-v4.1-flash</span></div>
+      </div>
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">
+              TheHive main
+              <span class="badge badge-ok">Ready</span>
+              <span class="badge badge-info">API key</span>
+            </div>
+            <div class="card-meta">
+              
+              <span>3 models</span>
+              <span>weight 1 · priority 0</span>
+              <span>never used</span>
+              
+              
+              <span>key …main</span>
+            </div>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-secondary btn-sm" onclick="testConnection('d7904d4c6b85c81e', this)">Test</button>
+            <button class="btn btn-ghost btn-sm" onclick="manageModels('d7904d4c6b85c81e')">Models</button>
+            <button class="btn btn-ghost btn-sm" onclick="editConnection('d7904d4c6b85c81e')">Edit</button>
+            
+            <button class="btn btn-ghost btn-sm" onclick="toggleConnection('d7904d4c6b85c81e', false)">Disable</button>
+            <button class="btn btn-danger btn-sm" onclick="removeConnection('d7904d4c6b85c81e')">Delete</button>
+          </div>
+        </div>
+        
+        
+        
+        
+        <div class="chips"><span class="chip" title="not tested individually">deepseek-ai/deepseek-v4.1-flash</span><span class="chip" title="not tested individually">deepseek-ai/deepseek-v4.1-pro</span><span class="chip" title="not tested individually">qwen/qwen3-max</span></div>
+      </div></div></div>
+    </section>
+
+    <section id="tab-combos" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Combos</h2>
+          <p class="panel-sub">A combo is a virtual model. Call it as <code>@name</code> and brouter routes across the models inside it.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-primary" onclick="showAddCombo()">New combo</button>
+        </div>
+      </div>
+      <div id="combosList" class="cards"></div>
+    </section>
+
+    <section id="tab-keys" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>API Keys</h2>
+          <p class="panel-sub">Keys your own apps use to call brouter. They are stored hashed, so a key is shown only once.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-primary" onclick="showAddApiKey()">Create key</button>
+        </div>
+      </div>
+      <div class="endpoint-box" id="endpointBox"></div>
+      <div id="keysList" class="cards"></div>
+    </section>
+
+    <section id="tab-proxies" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Proxies</h2>
+          <p class="panel-sub">Optional. Assign a proxy to a connection to route that account's traffic through it.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-primary" onclick="showAddProxy()">Add proxy</button>
+        </div>
+      </div>
+      <div id="proxiesList" class="cards"></div>
+    </section>
+
+    <section id="tab-usage" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Usage</h2>
+          <p class="panel-sub">Requests routed through brouter, newest first.</p>
+        </div>
+        <div class="panel-actions">
+          <select id="usageRange" onchange="loadUsage()">
+            <option value="24">Last 24 hours</option>
+            <option value="168" selected>Last 7 days</option>
+            <option value="720">Last 30 days</option>
+          </select>
+          <button class="btn btn-ghost" onclick="clearUsage()">Clear log</button>
+        </div>
+      </div>
+      <div id="usageSummary" class="usage-summary"></div>
+      <div id="usageBreakdown" class="usage-breakdown"></div>
+      <div id="usageList"></div>
+    </section>
+  </main>
+</div>
+
+<div id="toasts" class="toasts"></div>
+
+</body>
+</html>

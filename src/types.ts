@@ -101,6 +101,22 @@ export interface ProviderTransport {
   };
   executor?: string;
   forceStream?: boolean;
+  /**
+   * Reasoning effort to send when the caller named none.
+   *
+   * Some backends pick the *heaviest* reasoning level on their own when the
+   * request says nothing, and a reasoning model spends that budget before it
+   * emits a single visible token — so a request carrying a normal `max_tokens`
+   * comes back as one short sentence. Those are CLI backends being asked to
+   * serve a plain API client they were never told about, and they have no way
+   * to know the caller did not want agent-grade thinking.
+   *
+   * A caller that sent `reasoning_effort` or `reasoning` always wins; this only
+   * speaks for the requests that left the choice open. Absent means "let the
+   * endpoint decide", which is right for every provider whose default is
+   * already sane.
+   */
+  defaultReasoningEffort?: string;
   /** Absolute URL used to list models (model discovery). */
   modelsUrl?: string;
 }

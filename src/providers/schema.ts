@@ -9,6 +9,7 @@ export const PROVIDER_DEFAULTS = {
   },
   executor: "default",
   forceStream: false,
+  defaultReasoningEffort: undefined as string | undefined,
 };
 
 export const ENDPOINT_DEFAULTS = {
@@ -27,8 +28,14 @@ export const ENDPOINT_DEFAULTS = {
 };
 
 /** Transport config plus the registry metadata the executors need at runtime. */
-export interface ResolvedTransport extends Required<Omit<ProviderTransport, "modelsUrl">> {
+export interface ResolvedTransport
+  // `defaultReasoningEffort` is optional in the registry and stays optional here:
+  // "unset" is a meaningful value — it means the endpoint's own default is the
+  // right one — so `Required` must not turn it into a field that has to be filled.
+  // Same reason `modelsUrl` is excepted below.
+  extends Required<Omit<ProviderTransport, "modelsUrl" | "defaultReasoningEffort">> {
   modelsUrl?: string;
+  defaultReasoningEffort?: string;
   /** Registry id, kept so executors can look themselves up. */
   id: string;
   alias: string;
@@ -54,6 +61,8 @@ export function buildTransport(entry: RegistryEntry): ResolvedTransport {
     auth: entry.transport.auth ?? { ...PROVIDER_DEFAULTS.auth },
     executor: entry.transport.executor ?? PROVIDER_DEFAULTS.executor,
     forceStream: entry.transport.forceStream ?? PROVIDER_DEFAULTS.forceStream,
+    defaultReasoningEffort:
+      entry.transport.defaultReasoningEffort ?? PROVIDER_DEFAULTS.defaultReasoningEffort,
     modelsUrl: entry.transport.modelsUrl,
   };
 }

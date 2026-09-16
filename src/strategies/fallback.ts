@@ -91,7 +91,12 @@ export async function executeFallback(
       const proxyConfig = resolveProxyConfig(connection);
       const outboundFormat = executor.getFormat();
 
-      const translatedBody = translateRequest(body, inboundFormat, outboundFormat);
+      const translatedBody = translateRequest(
+        body,
+        inboundFormat,
+        outboundFormat,
+        executor.defaultReasoningEffort()
+      );
 
       let response = await executor.execute(
         target.model,
@@ -112,7 +117,8 @@ export async function executeFallback(
           const streamingBody = translateRequest(
             { ...body, stream: true },
             inboundFormat,
-            outboundFormat
+            outboundFormat,
+            executor.defaultReasoningEffort()
           );
           response = await executor.execute(
             target.model,
