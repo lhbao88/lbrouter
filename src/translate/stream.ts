@@ -569,6 +569,25 @@ export async function* transformResponsesStream(
 }
 
 /**
+ * Resolve a call's declaration against the request that announced it.
+ *
+ * Separate from the call site because the answer is needed twice: once for the
+ * opening event, and again if the function name only arrived in a later delta —
+ * a gateway that sends the name after the id would otherwise open the call with
+ * no identity, and every event describing it would be shaped as a plain
+ * `function_call`.
+ */
+function applyIdentity(
+  tool: { name: string; custom: boolean; localName: string; namespace?: string },
+  identities: ToolIdentity[] | undefined
+): void {
+  const identity = identityFor(tool.name, identities ?? []);
+  tool.custom = identity?.custom === true;
+  tool.localName = identity?.localName ?? tool.name;
+  tool.namespace = identity?.namespace;
+}
+
+/**
  * Transform brouter's OpenAI-normalised chat SSE into Responses API events.
  *
  * `identities` says how each tool was declared, and it changes the shape of the
@@ -592,7 +611,16 @@ export async function* transformOpenAIToResponsesStream(
   let completionTokens = 0;
   const tools = new Map<
     number,
-    { id: string; name: string; arguments: string; custom: boolean; localName: string; namespace?: string }
+    {
+      id: string;
+      name: string;
+      arguments: string;
+      custom: boolean;
+      localName: string;
+      namespace?: string;
+      /** The `output_index` the call was announced with, so its close matches. */
+      index: number;
+    }
   >();
   const emit = (type: string, data: Record<string, unknown>) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
@@ -633,19 +661,20 @@ export async function* transformOpenAIToResponsesStream(
           arguments: "",
           custom: false,
           localName: "",
+          index: openedMessage ? index + 1 : index,
         };
         tools.set(index, tool);
-        // Whether this call is freeform is a property of how the tool was
-        // declared, looked up once when the call opens — the deltas that follow
-        // carry no type of their own.
-        const identity = identityFor(tool.name, identities ?? []);
-        tool.custom = identity?.custom === true;
-        tool.localName = identity?.localName ?? tool.name;
-        tool.namespace = identity?.namespace;
+        /**
+         * How the tool was declared is looked up here for the opening event, and
+         * again when the name arrives if it had not yet — the name is often only
+         * in the first delta's `function.name`, and a gateway that omits it would
+         * otherwise open the call with no identity at all.
+         */
+        applyIdentity(tool, identities);
 
         yield emit("response.output_item.added", {
           response_id: id,
-          output_index: openedMessage ? index + 1 : index,
+          output_index: tool.index,
           item: tool.custom
             ? {
                 id: tool.id,
@@ -670,7 +699,12 @@ export async function* transformOpenAIToResponsesStream(
       // OpenAI normally sends the function name in the first delta only. Some
       // gateways repeat it, so retain the original rather than concatenating
       // `lookuplookup` into an unusable tool name.
-      if (call.function?.name && !tool.name) tool.name = call.function.name;
+      if (call.function?.name && !tool.name) {
+        tool.name = call.function.name;
+        // A late name means the opening event carried no identity, so the
+        // payload events that follow it need one resolved now.
+        applyIdentity(tool, identities);
+      }
       if (typeof call.function?.arguments === "string" && call.function.arguments) {
         tool.arguments += call.function.arguments;
         /**
@@ -682,13 +716,13 @@ export async function* transformOpenAIToResponsesStream(
         yield tool.custom
           ? emit("response.custom_tool_call_input.delta", {
               response_id: id,
-              output_index: openedMessage ? index + 1 : index,
+              output_index: tool.index,
               delta: call.function.arguments,
               item_id: tool.id,
             })
           : emit("response.function_call_arguments.delta", {
               response_id: id,
-              output_index: openedMessage ? index + 1 : index,
+              output_index: tool.index,
               delta: call.function.arguments,
               item_id: tool.id,
             });
@@ -736,9 +770,26 @@ export async function* transformOpenAIToResponsesStream(
           arguments: tool.arguments,
         };
 
+    /**
+     * The payload completes before the item does, and the item has to be closed
+     * explicitly.
+     *
+     * A client that waits for `response.output_item.done` — which is the event
+     * that says an item is finished — never sees the call end without this, and
+     * hangs on a stream that has already delivered its arguments. That is not
+     * theoretical: the reference implementation asserts exactly one
+     * `output_item.done` per call, and Codex reads the freeform payload from
+     * `custom_tool_call_input.done`, which is emitted first.
+     */
     if (tool.custom) {
-      yield emit("response.custom_tool_call_input.done", { response_id: id, item_id: tool.id, input: item.input });
+      yield emit("response.custom_tool_call_input.done", {
+        response_id: id,
+        output_index: tool.index,
+        item_id: tool.id,
+        input: item.input,
+      });
     }
+    yield emit("response.output_item.done", { response_id: id, output_index: tool.index, item });
     output.push(item);
   }
   yield emit("response.completed", { response: { ...base("completed", output), usage: { input_tokens: promptTokens, output_tokens: completionTokens, total_tokens: promptTokens + completionTokens } } });

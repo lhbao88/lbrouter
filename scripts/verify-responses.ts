@@ -510,6 +510,35 @@ const customStream = await (async () => {
 
 check("a freeform call opens as custom_tool_call", customStream.includes('"type":"custom_tool_call"'), customStream.slice(0, 200));
 check("with the namespace restored on the item", customStream.includes('"namespace":"functions"'));
+
+/**
+ * Every call has to be closed with `response.output_item.done`, and this is the
+ * assertion that matters most: Codex's own SSE parser
+ * (`codex-rs/codex-api/src/sse/responses.rs`) learns about a call *only* from
+ * that event — it reads the item out of it and nothing else. The
+ * `custom_tool_call_input.done` event it also sends is in Codex's "unhandled"
+ * list, so emitting the payload without closing the item delivers a call the
+ * client never sees: the turn's text is shown and then the turn just ends.
+ */
+const doneEvents = customStream
+  .split("\n")
+  .filter((l) => l.startsWith("data: ") && l.includes('"response.output_item.done"'))
+  .map((l) => JSON.parse(l.slice(6)));
+check("the call is closed with output_item.done", doneEvents.length === 1, `${doneEvents.length} done event(s)`);
+check(
+  "and that item carries the whole call",
+  doneEvents[0]?.item?.type === "custom_tool_call" &&
+    doneEvents[0]?.item?.input === 'text("hi");' &&
+    doneEvents[0]?.item?.name === "exec",
+  JSON.stringify(doneEvents[0]?.item)
+);
+// The index has to agree with the one the item was announced under, or a
+// client that pairs added/done by index drops the close.
+const addedIndex = customStream
+  .split("\n")
+  .filter((l) => l.startsWith("data: ") && l.includes('"response.output_item.added"'))
+  .map((l) => JSON.parse(l.slice(6)).output_index)[0];
+check("its index matches the added event", doneEvents[0]?.output_index === addedIndex, `${doneEvents[0]?.output_index} vs ${addedIndex}`);
 check(
   "and its payload streamed as freeform input",
   customStream.includes("response.custom_tool_call_input.delta") && customStream.includes("response.custom_tool_call_input.done")
@@ -538,6 +567,8 @@ const plainStream = await (async () => {
 })();
 check("an ordinary call still streams arguments", plainStream.includes("response.function_call_arguments.delta"), plainStream.slice(0, 200));
 check("and never claims to be custom", !plainStream.includes("custom_tool_call"));
+check("it is closed with output_item.done too", plainStream.includes('"response.output_item.done"') && plainStream.includes('"type":"function_call"'));
+check("and carries its arguments as a JSON string", plainStream.includes('"arguments":"{\\"cell_id\\":\\"1\\"}"') || plainStream.includes('\\"cell_id\\"'));
 
 const assembled = await assembleCompletion(
   (async function* () {
