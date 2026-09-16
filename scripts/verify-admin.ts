@@ -26,6 +26,8 @@ const { getRegistryEntry } = await import("../src/providers/index.js");
 // The same rule the router and the connection test apply to a model list, so
 // assertions about "what a fresh connection would test" cannot drift from it.
 const { enabledModels } = await import("../src/services/models.js");
+// What models are addressed by, for the endpoints below that carry no prefix.
+const { prefixFor } = await import("../src/providers/prefix.js");
 
 let pass = 0;
 let fail = 0;
@@ -550,6 +552,33 @@ check(
   const alphaSecond = await make("Alpha", "https://alpha.example.com/v1", ["deepseek-v4.1-flash"]);
   check("a second key on a known endpoint inherits its prefix", alphaSecond.modelPrefix === "alpha", String(alphaSecond.modelPrefix));
 
+  /**
+   * And a second key cannot *pick* a different one.
+   *
+   * The prefix belongs to the endpoint, so a key added to one that exists has
+   * nothing to choose. Accepting the value and storing the endpoint's own would
+   * be worse than refusing it: the caller would believe their models answer at
+   * an address they do not.
+   */
+  const conflicting = await req("/api/connections", {
+    method: "POST",
+    body: JSON.stringify({
+      provider: "custom", baseUrl: "https://alpha.example.com/v1",
+      modelPrefix: "something-else", credentials: { apiKey: "k" },
+    }),
+  });
+  check("a second key may not give the endpoint a different prefix", conflicting.status === 400, `got ${conflicting.status}`);
+  check(
+    "and the refusal names the prefix actually in use",
+    /already uses the prefix "alpha"/.test((await conflicting.json()).error ?? ""),
+    String((await req("/api/connections", { method: "POST", body: JSON.stringify({ provider: "custom", baseUrl: "https://alpha.example.com/v1", modelPrefix: "x", credentials: { apiKey: "k" } }) })).status)
+  );
+
+  // Sending the endpoint's own prefix again is not a conflict — that is what the
+  // dashboard does when it has the field in hand.
+  const repeated = await make("Alpha", "https://alpha.example.com/v1", ["deepseek-v4.1-flash"]);
+  check("re-sending the endpoint's own prefix is accepted", repeated.modelPrefix === "alpha", String(repeated.modelPrefix));
+
   // A hand-picked prefix is honoured when it is free.
   const chosen = await (
     await req("/api/connections", {
@@ -650,7 +679,132 @@ check(
   check("a model the endpoint lacks does not resolve", mismatch?.status === 404, String(mismatch?.message).slice(0, 80));
   check("and the message names the endpoint", /alpha/.test(mismatch?.message ?? ""), String(mismatch?.message).slice(0, 80));
 
-  for (const c of [alpha, beta, alphaSecond, chosen]) repos.deleteConnection(c.id);
+  /**
+   * A target reached through a prefix reports itself under that prefix.
+   *
+   * The registry id for every compatible endpoint is `custom`, so an upstream
+   * error built from it would not say which gateway failed — and it is not what
+   * the caller typed either.
+   */
+  const addressed = resolveTargets("alpha/deepseek-v4.1-flash").targets;
+  check("a prefixed target carries the address the caller used", addressed.every((t) => t.address === "alpha/deepseek-v4.1-flash"), addressed.map((t) => t.address).join(", "));
+  const viaAlias = resolveTargets("oai/gpt-4o").targets;
+  check("a registry target needs no such label", viaAlias.every((t) => t.address === undefined), String(viaAlias[0]?.address));
+
+  /**
+   * A prefixed endpoint is a valid combo member.
+   *
+   * The picker offers `alpha/deepseek-v4.1-flash`, so accepting it is the whole
+   * point — validation only consulted the registry and refused every prefixed
+   * member as an "Unknown provider", which made a combo unable to name the
+   * models the UI had just listed.
+   */
+  const prefixedCombo = await (
+    await req("/api/combos", {
+      method: "POST",
+      body: JSON.stringify({ name: "prefixed-members", strategy: "fallback", models: ["alpha/deepseek-v4.1-flash", "oai/gpt-4o"] }),
+    })
+  ).json();
+  check("a prefixed endpoint can be a combo member", prefixedCombo.models?.includes("alpha/deepseek-v4.1-flash"), JSON.stringify(prefixedCombo.error ?? prefixedCombo.models));
+
+  // A prefix that does not exist is still a mistake worth reporting.
+  const bogusPrefix = await (await req("/api/combos", {
+    method: "POST",
+    body: JSON.stringify({ name: "bogus-prefix", strategy: "fallback", models: ["nope/gpt-4o"] }),
+  })).json();
+  check("an unknown prefix is still refused", /Unknown provider/.test(bogusPrefix.error ?? ""), String(bogusPrefix.error));
+
+  // And a model the endpoint does not serve is caught while the combo is built,
+  // rather than at the first request that routes through it.
+  const unserved = await (await req("/api/combos", {
+    method: "POST",
+    body: JSON.stringify({ name: "unserved", strategy: "fallback", models: ["alpha/not-on-alpha"] }),
+  })).json();
+  check("a model the endpoint lacks is refused at combo time", /does not serve/.test(unserved.error ?? ""), String(unserved.error));
+
+  await req("/api/combos/prefixed-members", { method: "DELETE" });
+
+  // ── The endpoint as a whole, addressed by its URL ─────────────────────
+  // The prefix and the name describe the endpoint, not the key, so they are
+  // written through a route that takes the URL and reaches every key on it.
+  {
+    const read = await (await req(`/api/endpoints?baseUrl=${encodeURIComponent(alpha.baseUrl)}`)).json();
+    /**
+     * Counted from the database rather than hard-coded: the number of keys on
+     * Alpha is whatever the checks above left there, and pinning it would make
+     * this assertion a record of the test's own run order instead of a fact
+     * about the route.
+     */
+    const alphaKeys = repos.getAllConnections().filter((c) => c.baseUrl === alpha.baseUrl).length;
+    check("an endpoint can be read by its URL", read.modelPrefix === "alpha" && read.keys === alphaKeys && alphaKeys > 1, `${read.modelPrefix} / ${read.keys} vs ${alphaKeys}`);
+
+    const missing = await req("/api/endpoints?baseUrl=https%3A%2F%2Fnope.example.com%2Fv1");
+    check("an unknown endpoint URL is a 404", missing.status === 404, `got ${missing.status}`);
+
+    // Renaming through the endpoint route reaches every key on it, and must not
+    // disturb the address — the display name is free to change, the prefix is not.
+    const renamedEndpoint = await (
+      await req("/api/endpoints", {
+        method: "PATCH",
+        body: JSON.stringify({ baseUrl: alpha.baseUrl, endpointName: "Alpha Group" }),
+      })
+    ).json();
+    check("renaming an endpoint reaches the endpoint", renamedEndpoint.endpointName === "Alpha Group", String(renamedEndpoint.endpointName));
+    check(
+      "and every key on it",
+      repos.getAllConnections().filter((c) => c.baseUrl === alpha.baseUrl).every((c) => c.endpointName === "Alpha Group")
+    );
+    check(
+      "the prefix is untouched by a rename",
+      repos.getAllConnections().filter((c) => c.baseUrl === alpha.baseUrl).every((c) => c.modelPrefix === "alpha")
+    );
+
+    // One group in the picker, still addressed under the same prefix.
+    const after = await (await req("/api/combos/available-models")).json();
+    const group = after.find((g: any) => g.connectionId === alpha.id);
+    check("the renamed endpoint stays one group", after.filter((g: any) => g.providerName === "Alpha Group").length === 1);
+    check("and its models keep their prefix", group?.models?.[0]?.value === "alpha/deepseek-v4.1-flash", String(group?.models?.[0]?.value));
+
+    // An endpoint with a prefix refuses a different one through this route too.
+    const refuseRename = await req("/api/endpoints", {
+      method: "PATCH",
+      body: JSON.stringify({ baseUrl: alpha.baseUrl, modelPrefix: "renamed" }),
+    });
+    check("the endpoint route also refuses a prefix change", refuseRename.status === 400, `got ${refuseRename.status}`);
+
+    /**
+     * An endpoint created before prefixes existed has none, and falls back to
+     * the registry alias. Giving it one is a fix, so it is allowed — once.
+     */
+    const legacy = repos.createConnection({
+      provider: "custom", label: "legacy", authType: "apikey",
+      credentials: { apiKey: "k" }, baseUrl: "https://legacy.example.com/v1",
+      endpointName: "Legacy", modelPrefix: "",
+      proxyIds: [], proxyStrategy: "none", enabled: true, cooldownUntil: null,
+      lastError: null, weight: 1, priority: 0,
+      models: [{ id: "deepseek-v4.1-flash", name: "deepseek-v4.1-flash" }],
+    });
+    check("an endpoint with no prefix falls back to the alias", prefixFor(legacy) === "custom", prefixFor(legacy));
+
+    const adopted = await (
+      await req("/api/endpoints", {
+        method: "PATCH",
+        body: JSON.stringify({ baseUrl: "https://legacy.example.com/v1", modelPrefix: "legacy-gw" }),
+      })
+    ).json();
+    check("a prefix can be given to an endpoint that predates them", adopted.modelPrefix === "legacy-gw", String(adopted.modelPrefix));
+    check("and it applies to every key on it", repos.getConnectionById(legacy.id)?.modelPrefix === "legacy-gw", String(repos.getConnectionById(legacy.id)?.modelPrefix));
+
+    const secondAdopt = await req("/api/endpoints", {
+      method: "PATCH",
+      body: JSON.stringify({ baseUrl: "https://legacy.example.com/v1", modelPrefix: "different" }),
+    });
+    check("but not a second time", secondAdopt.status === 400, `got ${secondAdopt.status}`);
+
+    repos.deleteConnection(legacy.id);
+  }
+
+  for (const c of [alpha, beta, alphaSecond, chosen, repeated]) repos.deleteConnection(c.id);
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

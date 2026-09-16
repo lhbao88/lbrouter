@@ -280,7 +280,14 @@ export interface Connection {
    * `custom/<id>` address and nothing downstream could tell them apart — not a
    * combo member, not a client's `model` field, not the `/v1/models` listing.
    *
-   * Assigned once, when the connection is created, and never rewritten: a combo
+   * It belongs to the *endpoint*, not to the key, and is stored on every
+   * connection pointing at that URL for the same reason `endpointName` is: the
+   * two describe the server, and the dashboard groups by URL. Adding a key to a
+   * gateway inherits its prefix rather than choosing a new one, so one server's
+   * models never answer to two addresses. Written through `PATCH /api/endpoints`,
+   * which resolves the URL to all its connections.
+   *
+   * Assigned once, when the endpoint is created, and never rewritten: a combo
    * stores `prefix/model-id`, so changing it later would break every combo and
    * every client config that named one. Renaming the endpoint does not touch it
    * for the same reason — the display name is free to change, the address is not.
@@ -479,6 +486,16 @@ export interface ResolvedTarget {
   proxy: Proxy | null;
   /** Weight carried from the combo/connection, used by the weighted strategy. */
   weight?: number;
+  /**
+   * How this target is addressed, as the caller would write it.
+   *
+   * `provider` is the registry id, which for every compatible endpoint is the
+   * same word — `custom` — so an error line built from it cannot tell two
+   * gateways apart, and it is not what the caller typed either. Set when the
+   * request arrived as `prefix/model` so a failure names the address that
+   * failed; absent for registry aliases, where the two already agree.
+   */
+  address?: string;
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

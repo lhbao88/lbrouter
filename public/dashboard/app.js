@@ -451,8 +451,9 @@ async function editEndpointForGroup(index) {
         name: "prefixNote",
         html: `<p class="field-hint">Models from this endpoint are addressed
           <span class="mono">${Modal.escape(head.modelPrefixInUse || "")}/&lt;model-id&gt;</span>.
-          The prefix is fixed — combos and client configs store it — so changing it means
-          adding this endpoint again under the prefix you want.</p>`,
+          The prefix belongs to the endpoint and is shared by every API key on it; it is set
+          when the endpoint is created and fixed from then on — combos and client configs store
+          it — so changing it means adding this endpoint again under the prefix you want.</p>`,
       },
     ],
     {
@@ -468,9 +469,17 @@ async function editEndpointForGroup(index) {
   if (!values) return;
 
   try {
-    await apiPatch(`/connections/${head.id}`, {
+    /**
+     * Saved through the endpoint route, not the connection's.
+     *
+     * The name and URL describe the whole endpoint, so addressing the change at
+     * the endpoint says what it is — and it cannot depend on the one key the
+     * group happened to head with, which is an accident of sort order.
+     */
+    await apiPatch("/endpoints", {
+      baseUrl: head.baseUrl,
       endpointName: values.endpointName || "",
-      baseUrl: values.baseUrl,
+      newBaseUrl: values.baseUrl,
     });
     const keys = group.conns.length;
     Toast.ok(
@@ -618,6 +627,23 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
     endpointOptions.push({ value: presetEndpoint, label: presetEndpoint });
   }
   const presetSavedEndpoint = isCompatibleProvider(current?.id) && Boolean(presetEndpoint);
+
+  /**
+   * This modal does two jobs, and the endpoint-related fields differ by which
+   * one it is doing.
+   *
+   *   - A **new** endpoint is created here: its name and its model prefix are
+   *     asked for, because there is nothing to inherit yet.
+   *   - A key added to an **existing** endpoint inherits both. The prefix in
+   *     particular must not be offered: it is the address this server's models
+   *     answer to, shared by every key on it, so a second value would give one
+   *     server two addresses — exactly the collision the prefix exists to fix.
+   *     The field is replaced by a line stating what the address is, which is
+   *     the question the user actually has when wiring up a client.
+   */
+  const endpointFor = (url) =>
+    url ? state.connections.find((c) => c.baseUrl === url) : undefined;
+
   /** Set once the user edits the prefix, so the derived suggestion stops. */
   let prefixTouched = false;
   /**
@@ -628,8 +654,29 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
    */
   const knownEndpointName =
     presetEndpointName ||
-    (presetEndpoint ? state.connections.find((c) => c.baseUrl === presetEndpoint)?.endpointName : null) ||
+    (presetEndpoint ? endpointFor(presetEndpoint)?.endpointName : null) ||
     "";
+
+  /**
+   * Whether the endpoint the form is currently pointed at already exists.
+   *
+   * Read live rather than once, because the user can switch between "a saved
+   * endpoint" and "a new one" (the URL select) without the modal closing.
+   */
+  function hasKnownEndpoint() {
+    const body = document.querySelector(".modal-body");
+    const select = body?.querySelector('[data-field="savedEndpoint"] select');
+    return Boolean(select?.value);
+  }
+
+  /** The prefix an inherited endpoint's models are addressed under. */
+  function inheritedPrefix() {
+    const body = document.querySelector(".modal-body");
+    const select = body?.querySelector('[data-field="savedEndpoint"] select');
+    const field = body?.querySelector('[data-field="baseUrl"] input');
+    const url = select?.value || field?.value || "";
+    return prefixSlug(endpointFor(url)?.modelPrefixInUse || "");
+  }
 
   const values = await Modal.form(
     "Add an API key",
@@ -656,7 +703,7 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
         value: knownEndpointName,
         hidden: !isCompatibleProvider(current?.id),
         placeholder: "e.g. MiniMax, NVIDIA, Lab gateway",
-        hint: "Names this endpoint in the list, so several compatible servers are not all called \"OpenAI-compatible\". Reused automatically when you add another key to the same URL.",
+        hint: "Names this endpoint in the list, so several compatible servers are not all called \"OpenAI-compatible\". It belongs to the endpoint: every key on this URL shares it, and later keys inherit it automatically.",
         /**
          * The prefix follows the name until the user edits the prefix itself,
          * so typing "MiniMax" is enough to get `minimax/...` without visiting
@@ -665,6 +712,7 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
         onMount: (input) => {
           input.addEventListener("input", () => {
             if (prefixTouched) return;
+            if (hasKnownEndpoint()) return;
             const root = input.closest(".modal-body") || document;
             const field = root.querySelector('[data-field="modelPrefix"] input');
             if (field) field.value = prefixSlug(input.value);
@@ -679,7 +727,13 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
           // A keypress here means the suggested value is no longer wanted.
           input.addEventListener("input", () => (prefixTouched = true));
         },
-        hint: "How models from this endpoint are addressed, as in <span class='mono'>minimax/deepseek-v4.1-flash</span>. Lowercase letters, numbers and dashes. <strong>Fixed once saved</strong> — combos and client configs store it.",
+        hint: "How models from this endpoint are addressed, as in <span class='mono'>minimax/deepseek-v4.1-flash</span>. Lowercase letters, numbers and dashes. Shared by every API key on the endpoint, and <strong>fixed once saved</strong> — combos and client configs store it.",
+      },
+      {
+        name: "prefixInherited",
+        type: "info",
+        hidden: true,
+        html: '<p class="field-hint" data-prefix-note></p>',
       },
       {
         name: "savedEndpoint",
@@ -699,6 +753,9 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
         placeholder: "http://localhost:11434/v1",
         value: presetEndpoint || "",
         hidden: !isCompatibleProvider(current?.id) || presetSavedEndpoint,
+        onMount: (input) => {
+          input.addEventListener("input", () => syncPrefixField());
+        },
         hint: "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.",
       },
       {
@@ -725,6 +782,12 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
     ],
     {
       submitLabel: "Add connection",
+      /**
+       * Opened on an existing endpoint — by far the common case, since that is
+       * how a second key gets added — the prefix field must be hidden from the
+       * first paint, not only after the user touches a control.
+       */
+      onMount: (body) => syncPrefixField(body),
       validate: (v) => {
         if (!v.provider) return "Pick a provider.";
         if (isCompatibleProvider(v.provider)) {
@@ -743,6 +806,15 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
 
   try {
     const endpointUrl = values.savedEndpoint || values.baseUrl;
+    /**
+     * A prefix is sent only for an endpoint being created.
+     *
+     * One that already exists has its prefix, shared by all its keys, and the
+     * server refuses a conflicting value rather than quietly ignoring it — so
+     * sending the field anyway would turn a hidden, disabled input into a
+     * failed submit. The inherited address is not a choice being made here.
+     */
+    const creatingEndpoint = !state.connections.some((c) => c.baseUrl === endpointUrl);
     const conn = await apiPost("/connections", {
       provider: values.provider,
       label: values.label || undefined,
@@ -752,7 +824,7 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
         ? {
             baseUrl: endpointUrl,
             endpointName: values.endpointName || undefined,
-            modelPrefix: values.modelPrefix || undefined,
+            ...(creatingEndpoint ? { modelPrefix: values.modelPrefix || undefined } : {}),
           }
         : {}),
       weight: values.weight,
@@ -816,6 +888,16 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
     endpoint.style.display = compatible && !useSavedEndpoint ? "" : "none";
     const input = endpoint.querySelector("input");
     if (input) input.placeholder = providerId === "custom-anthropic" ? "https://gateway.example.com/v1" : "http://localhost:11434/v1";
+    /**
+     * Choosing "Enter a new endpoint" empties the URL box.
+     *
+     * Otherwise it keeps showing the endpoint that was selected a moment ago,
+     * and because a typed URL is what decides whether the endpoint already
+     * exists, that stale value made the form keep behaving as if a saved
+     * endpoint were still chosen — the prefix field stayed hidden for the new
+     * endpoint the user was in the middle of creating.
+     */
+    if (input && savedSelect && !useSavedEndpoint) input.value = "";
     const endpointHint = endpoint.querySelector(".field-hint");
     if (endpointHint) endpointHint.innerHTML = providerId === "custom-anthropic"
       ? "Your server's Anthropic-compatible base URL. brouter appends <span class='mono'>/messages</span> for you."
@@ -824,6 +906,42 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
 
   const keyLabel = root.querySelector('[data-field="apiKey"] label');
   if (keyLabel) keyLabel.textContent = compatible ? "API key (optional)" : "API key";
+
+  syncPrefixField(root);
+}
+
+/**
+ * Show the prefix field only when the endpoint is new, and state the address
+ * when it is not.
+ *
+ * The prefix belongs to the endpoint, so a key added to one that exists has
+ * nothing to choose: its models already answer at a known address, and offering
+ * a second value would produce the very collision prefixes were introduced to
+ * fix. What the user needs instead is the address itself — it is what goes into
+ * a client config — so the editable field is swapped for a line naming it.
+ *
+ * Driven by the URL rather than by which control supplied it: the user can reach
+ * an existing endpoint either by picking one from the saved list or by typing its
+ * URL, and both must land in the same state.
+ */
+function syncPrefixField(root = document.querySelector(".modal-body") || document) {
+  const savedSelect = root.querySelector('[data-field="savedEndpoint"] select');
+  const urlInput = root.querySelector('[data-field="baseUrl"] input');
+  const url = (savedSelect?.value || urlInput?.value || "").trim();
+  const existing = url ? state.connections.find((c) => c.baseUrl === url) : undefined;
+
+  const prefixField = root.querySelector('[data-field="modelPrefix"]');
+  const noteField = root.querySelector('[data-field="prefixInherited"]');
+
+  if (prefixField) prefixField.style.display = existing ? "none" : "";
+  if (noteField) {
+    noteField.style.display = existing ? "" : "none";
+    const note = noteField.querySelector("[data-prefix-note]");
+    if (note) {
+      const prefix = existing?.modelPrefixInUse || "";
+      note.innerHTML = `This endpoint already exists. Its models are addressed <span class="mono">${Modal.escape(prefix)}/&lt;model-id&gt;</span>, and every API key on it shares that prefix — the name above is reused too.`;
+    }
+  }
 }
 
 function keyHint(provider) {

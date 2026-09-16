@@ -386,6 +386,49 @@ check("a request outside a key's model scope is a 403", outOfScope.status === 40
 const scopeBody = await outOfScope.clone().json().catch(() => null);
 check("the 403 is a permission_error", scopeBody?.error?.type === "permission_error", String(scopeBody?.error?.type));
 
+/**
+ * A key scoped to a model on a *prefixed* endpoint keeps that access.
+ *
+ * The scope picker offers `gw-prefixed/totally-different-model` — the address
+ * the endpoint's own prefix produces — while the scope check built its
+ * comparison from the registry alias, which for every compatible endpoint is
+ * the bare word `custom`. So the two never matched and a key was refused
+ * exactly the models it had been granted.
+ */
+{
+  const prefixed = repos.createConnection({
+    provider: "custom", label: "gw-prefixed", authType: "apikey",
+    credentials: { apiKey: "no-auth" },
+    baseUrl: "http://127.0.0.1:1/v1/chat/completions", // never reached
+    endpointName: "Prefixed", modelPrefix: "gw-prefixed",
+    proxyIds: [], proxyStrategy: "none", enabled: true,
+    cooldownUntil: null, lastError: null, weight: 1, priority: 0,
+    models: [
+      { id: "totally-different-model", name: "totally-different-model" },
+      { id: "ungranted-model", name: "ungranted-model" },
+    ],
+  });
+
+  const { key: prefixedKey, apiKey: prefixedRow } = repos.createApiKey("gw-prefixed-scoped", {
+    allowedModels: ["gw-prefixed/totally-different-model"],
+  });
+  const viaPrefix = await chatWith(prefixedKey, "gw-prefixed/totally-different-model");
+  check("a key scoped to a prefixed address is allowed it", viaPrefix.status !== 403, `status ${viaPrefix.status}`);
+
+  /**
+   * And the scope still excludes the rest.
+   *
+   * The second model is one the endpoint *does* serve, so resolution succeeds
+   * and the scope gate is what answers — a model it does not serve would be a
+   * 404 from resolution instead, which tests a different rule.
+   */
+  const otherModel = await chatWith(prefixedKey, "gw-prefixed/ungranted-model");
+  check("but not a model it was not granted", otherModel.status === 403, `status ${otherModel.status}`);
+
+  repos.deleteApiKey(prefixedRow.id);
+  repos.deleteConnection(prefixed.id);
+}
+
 // The same key reaching a model it is scoped to still works.
 const inScope = await chatWith(scopedKey, "custom/totally-different-model");
 // gw-other-box serves that model but points at an unreachable box, so any

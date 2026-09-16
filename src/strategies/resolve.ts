@@ -177,7 +177,18 @@ export function resolveDirectAll(
      * priority is for.
      */
     const ordered = [...usable].sort((a, b) => a.priority - b.priority);
-    return ordered.map((conn) => buildTarget(conn.provider, modelId, conn));
+    /**
+     * Addressed as the caller wrote it, not as the registry spells it.
+     *
+     * The registry id for every compatible endpoint is `custom`, so a failure
+     * reported against it would not say which gateway was meant — and the
+     * caller never typed it anyway. `providerAlias` here is the endpoint's own
+     * prefix, which is exactly the address they used.
+     */
+    return ordered.map((conn) => ({
+      ...buildTarget(conn.provider, modelId, conn),
+      address: `${providerAlias}/${modelId}`,
+    }));
   }
 
   const ordered = orderConnections(entry.id, mode);

@@ -96,7 +96,12 @@ const REJECTION_RESPONSES: Record<
  */
 function scopeViolation(
   apiKey: ApiKey,
-  resolved: { type: "direct" | "combo"; comboName?: string; targets: Array<{ provider: string; model: string }> }
+  resolved: {
+    type: "direct" | "combo";
+    comboName?: string;
+    /** `address` is the prefixed form, present only for compatible endpoints. */
+    targets: Array<{ provider: string; model: string; address?: string }>;
+  }
 ): string | null {
   const hasScope = apiKey.allowedModels.length > 0 || apiKey.allowedCombos.length > 0;
   if (!hasScope) return null;
@@ -106,13 +111,27 @@ function scopeViolation(
     return `This API key is not allowed to use combo '@${resolved.comboName}'.`;
   }
 
-  // Direct/bare: allow if any resolved target matches an allowed model, by
-  // either its canonical alias form or the bare id the client may have sent.
+  /**
+   * Direct/bare: allow if any resolved target matches an allowed model.
+   *
+   * Three spellings are compared, because any of them is what the caller or the
+   * picker could have written: the address the request arrived under
+   * (`layerx1/lx1-glm-5.3-flash`, which is what the scope picker stores for a
+   * compatible endpoint), the registry form (`openai/gpt-4o`), and the bare id
+   * an OpenAI SDK sends. Only the registry form was checked at first, so a key
+   * scoped to a prefixed endpoint was refused everything it had been granted.
+   */
   const allowed = new Set(apiKey.allowedModels);
   for (const target of resolved.targets) {
     const entry = getRegistryEntry(target.provider);
-    const aliasForm = `${entry?.alias ?? target.provider}/${target.model}`;
-    if (allowed.has(aliasForm) || allowed.has(target.model)) return null;
+    const registryForm = `${entry?.alias ?? target.provider}/${target.model}`;
+    if (
+      allowed.has(registryForm) ||
+      (target.address && allowed.has(target.address)) ||
+      allowed.has(target.model)
+    ) {
+      return null;
+    }
   }
   return "This API key is not allowed to use this model.";
 }

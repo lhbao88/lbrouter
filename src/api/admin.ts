@@ -38,7 +38,7 @@ import { resetRotation } from "../net/resolveProxy.js";
 import { closeDispatcher } from "../net/dispatchers.js";
 import { callbackPage } from "../oauth/callbackPage.js";
 import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy } from "../types.js";
-import { enabledModels, isModelEnabled, mergeScannedModels } from "../services/models.js";
+import { enabledModels, isModelEnabled, mergeScannedModels, servesModel } from "../services/models.js";
 import { decodeJwtPayload } from "../executors/codex.js";
 import {
   needsOwnPrefix,
@@ -187,13 +187,16 @@ function existingEndpointName(baseUrl: string): string {
  *
  * Three cases, in order:
  *
- *  1. The endpoint already exists (same URL) and has a prefix — reuse it. Two
- *     keys against one gateway must address the same models the same way, or a
- *     combo naming one would not reach the other.
+ *  1. The endpoint already exists (same URL) and has a prefix — reuse it, and
+ *     refuse a *different* value rather than silently substituting the stored
+ *     one. The prefix belongs to the endpoint, not to the key being added: one
+ *     server addresses its models one way, so a request naming another prefix
+ *     for it is a misunderstanding worth reporting. Accepting it and storing
+ *     something else would leave the caller believing they had chosen an
+ *     address their models do not actually answer to.
  *  2. The caller supplied one — validate it, and reject a collision rather than
- *     silently picking something else. A prefix is an address the caller may
- *     already have written into a client config, so quietly substituting a
- *     different one would leave them with an id that resolves elsewhere.
+ *     silently picking something else, for the same reason: a prefix is an
+ *     address they may already have written into a client config.
  *  3. Otherwise suggest one from the endpoint's name, made unique.
  *
  * Returns the prefix, or `{ error }` for a request that cannot be honoured.
@@ -207,12 +210,30 @@ function resolveModelPrefix(
   const siblings = getAllConnections();
   const used = assignedPrefixes(siblings);
 
+  const supplied = String(requested ?? "").trim().toLowerCase();
+
+  /**
+   * An endpoint that already exists keeps the prefix it was created with, and
+   * says so when asked to take a different one.
+   *
+   * This is what makes the prefix an endpoint property in practice rather than
+   * only in the UI: the second, third and tenth key added to a gateway inherit
+   * its address, and cannot drift from it.
+   */
   if (baseUrl) {
     const existing = siblings.find((c) => c.baseUrl === baseUrl && c.modelPrefix);
-    if (existing) return existing.modelPrefix;
+    if (existing) {
+      if (supplied && supplied !== existing.modelPrefix) {
+        return {
+          error:
+            `This endpoint already uses the prefix "${existing.modelPrefix}", which every API key on it shares. ` +
+            `Models from it are addressed "${existing.modelPrefix}/<model-id>" — remove the endpoint and add it again to change that.`,
+        };
+      }
+      return existing.modelPrefix;
+    }
   }
 
-  const supplied = String(requested ?? "").trim().toLowerCase();
   if (supplied) {
     const invalid = validatePrefix(supplied);
     if (invalid) return { error: invalid };
@@ -560,6 +581,140 @@ admin.delete("/connections/:id", (c) => {
   const id = c.req.param("id");
   if (!deleteConnection(id)) return c.json({ error: "Connection not found" }, 404);
   return c.json({ success: true });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Endpoints
+// ────────────────────────────────────────────────────────────────────────────────
+/**
+ * A compatible endpoint's shared properties, addressed by URL.
+ *
+ * There is no `endpoints` table: an endpoint *is* its URL, and the name and model
+ * prefix that describe it are copied onto every connection pointing at it. That
+ * is what makes them shared — the dashboard groups by URL, so a key carrying a
+ * different name or prefix from its siblings would split one server into two
+ * groups, and (for a prefix) give one server's models two addresses.
+ *
+ * So the operations that concern the endpoint as a whole live here rather than on
+ * `PATCH /connections/:id`, which is about one key. Both routes resolve the same
+ * `baseUrl` to every connection on it and apply the change to all of them.
+ */
+
+/** Every connection pointing at this endpoint's URL. */
+function endpointConnections(baseUrl: string): Connection[] {
+  if (!baseUrl) return [];
+  return getAllConnections().filter((conn) => conn.baseUrl === baseUrl);
+}
+
+/**
+ * The endpoint a request means, or an explanation.
+ *
+ * The URL is matched exactly: it is the identity the dashboard groups by, and
+ * normalising it here would let a typo silently address a *different* endpoint
+ * than the one the caller had in mind.
+ */
+function findEndpoint(baseUrl: unknown): Connection[] | { error: string; status: 400 | 404 } {
+  const url = String(baseUrl ?? "").trim();
+  if (!url) return { error: "An endpoint URL is required.", status: 400 };
+
+  const conns = endpointConnections(url);
+  if (conns.length === 0) {
+    return { error: `No endpoint is configured at "${url}".`, status: 404 };
+  }
+  if (!needsOwnPrefix(conns[0].provider)) {
+    return { error: `${conns[0].provider} has a fixed endpoint and no name or prefix of its own.`, status: 400 };
+  }
+  return conns;
+}
+
+admin.get("/endpoints", (c) => {
+  const conns = findEndpoint(c.req.query("baseUrl"));
+  if (!Array.isArray(conns)) return c.json({ error: conns.error }, conns.status);
+
+  return c.json({
+    baseUrl: conns[0].baseUrl,
+    provider: conns[0].provider,
+    endpointName: conns[0].endpointName || null,
+    modelPrefix: conns[0].modelPrefix || null,
+    /** What models are actually addressed by, prefix or fallback alias. */
+    modelPrefixInUse: prefixFor(conns[0]),
+    keys: conns.length,
+  });
+});
+
+/**
+ * Rename an endpoint, re-point it, and give a prefix to one that predates
+ * prefixes.
+ *
+ * The prefix may be set only when the endpoint has none: every connection made
+ * before migration 007 has an empty one, and falls back to the registry alias
+ * (`custom/…`) — so filling it in once, on purpose, is a fix rather than a
+ * change of address. Anything already carrying a prefix is refused, because a
+ * combo and every client config store `prefix/model-id` and rewriting it would
+ * break all of them at once with no record of what they used to say.
+ */
+admin.patch("/endpoints", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const conns = findEndpoint(data.baseUrl);
+  if (!Array.isArray(conns)) return c.json({ error: conns.error }, conns.status);
+
+  const patch: Partial<Connection> = {};
+
+  /**
+   * Re-pointing the URL moves the whole endpoint.
+   *
+   * The URL is the identity a name and prefix are attached to and the key the
+   * dashboard groups by, so this has always been a change to all of its keys
+   * rather than to one — keeping only the one key behind at the old address
+   * would split the endpoint in two, with its name stranded on the half the user
+   * was not editing.
+   */
+  if (typeof data.newBaseUrl === "string") {
+    const provider = conns[0].provider;
+    const normalised = normaliseEndpointUrl(
+      data.newBaseUrl,
+      provider === "custom-anthropic" ? "claude" : "openai"
+    );
+    if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
+    patch.baseUrl = normalised;
+  }
+
+  if (typeof data.endpointName === "string") {
+    patch.endpointName = data.endpointName.trim();
+  }
+
+  if (data.modelPrefix !== undefined) {
+    const current = conns.find((conn) => conn.modelPrefix)?.modelPrefix ?? "";
+    const supplied = String(data.modelPrefix ?? "").trim().toLowerCase();
+
+    if (current && supplied !== current) {
+      return c.json(
+        {
+          error:
+            `The model prefix cannot be changed — combos and client configs address models by it. ` +
+            `This endpoint uses "${current}"; add it again under the prefix you want instead.`,
+        },
+        400
+      );
+    }
+
+    if (!current && supplied) {
+      const invalid = validatePrefix(supplied);
+      if (invalid) return c.json({ error: invalid }, 400);
+      if (assignedPrefixes(getAllConnections()).has(supplied)) {
+        return c.json(
+          { error: `The prefix "${supplied}" is already used by another provider or endpoint. Pick a different one.` },
+          400
+        );
+      }
+      patch.modelPrefix = supplied;
+    }
+  }
+
+  for (const conn of conns) updateConnection(conn.id, patch);
+  return c.json(publicConnection(getConnectionById(conns[0].id)!));
 });
 
 admin.post("/connections/:id/test", async (c) => {
@@ -1061,6 +1216,12 @@ admin.get("/combos/available-models", (c) => {
 /**
  * A combo member must name a provider that actually exists — otherwise the
  * mistake only surfaces as a runtime error on the first request that uses it.
+ *
+ * The first segment is a registry alias (`oai/gpt-4o`), a registry id
+ * (`openai/gpt-4o`), or — since compatible endpoints were given prefixes of
+ * their own — that endpoint's prefix (`layerx1/lx1-glm-5.3-flash`). Only the
+ * registry was consulted at first, so every prefixed member was refused as an
+ * "Unknown provider" even though the picker had just offered it.
  */
 function validateComboMember(model: unknown): string | null {
   if (typeof model !== "string" || !model.includes("/")) {
@@ -1073,8 +1234,26 @@ function validateComboMember(model: unknown): string | null {
 
   if (!modelId) return `Missing model id in "${model}".`;
   // Combos are written with the alias ("oai/gpt-4o"), but the id is valid too.
-  if (!resolveProviderKey(alias)) {
+  if (resolveProviderKey(alias)) return null;
+
+  /**
+   * Not a registry name — then it has to be one of the endpoint prefixes.
+   *
+   * And the model has to be one that endpoint serves, when it advertises a
+   * catalogue at all. A prefix narrows the request to a single server, so a
+   * model it does not list can only fail at request time; saying so while the
+   * combo is being built is the point of validating here. An unscanned
+   * endpoint stays acceptable, since nothing can prove it lacks the model.
+   */
+  const matches = getAllConnections().filter((conn) => prefixFor(conn) === alias);
+  if (matches.length === 0) {
     return `Unknown provider "${alias}" in "${model}".`;
+  }
+  const served = matches.some(
+    (conn) => conn.models.length === 0 || servesModel(conn.models, modelId)
+  );
+  if (!served) {
+    return `Endpoint "${alias}" does not serve "${modelId}". Check its model list, or rescan this endpoint.`;
   }
   return null;
 }

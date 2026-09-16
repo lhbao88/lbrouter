@@ -56,6 +56,20 @@ function inferScope(targets: ResolvedTarget[]): FallbackScope {
 }
 
 /**
+ * How to name a target in an error the caller will read.
+ *
+ * `address` is the form the request actually used — `test-gateway/gpt-4o` — set
+ * when a compatible endpoint's own prefix was the way in. Falling back to
+ * `provider/model` is right everywhere the two agree, which is every registry
+ * provider; for a compatible endpoint they do not, since all of them share the
+ * registry id `custom`, and an error naming that tells the caller nothing about
+ * which of their gateways failed.
+ */
+function targetLabel(target: ResolvedTarget): string {
+  return target.address ?? `${target.provider}/${target.model}`;
+}
+
+/**
  * Fallback strategy: try targets sequentially until one succeeds
  */
 export async function executeFallback(
@@ -181,7 +195,7 @@ export async function executeFallback(
         });
 
         record(response.status, latencyMs, errorText);
-        errors.push(`${target.provider}/${target.model}: ${errorText}`);
+        errors.push(`${targetLabel(target)}: ${errorText}`);
 
         if (classification.shouldFallback && i < targets.length - 1) {
           console.warn(
@@ -216,7 +230,10 @@ export async function executeFallback(
                 message,
                 type: "upstream_error",
                 code: response.status,
-                provider: target.provider,
+                // The address the caller used, not the registry id: for a
+                // compatible endpoint those differ, and only theirs identifies
+                // which gateway is being reported.
+                provider: (target.address ?? target.provider).split("/")[0],
                 // Structured alongside the message, so a client can read the
                 // per-target verdicts without parsing the prose.
                 ...(tried > 1 ? { attempts: errors } : {}),
@@ -359,7 +376,7 @@ export async function executeFallback(
     } catch (error: any) {
       const latencyMs = Date.now() - startTime;
       const message = error?.name === "TimeoutError" ? "Request timed out" : error.message;
-      errors.push(`${target.provider}/${target.model}: ${message}`);
+      errors.push(`${targetLabel(target)}: ${message}`);
 
       updateConnection(target.connection.id, {
         lastError: message,
