@@ -440,6 +440,81 @@ for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// Ordering is stable across writes
+// ────────────────────────────────────────────────────────────────────────────────
+/**
+ * A list must not reshuffle itself when an item is edited, tested, or merely
+ * used.
+ *
+ * Every write stamps `updatedAt` — a rename, a cooldown, a model scan, and the
+ * usage counter on each request — so ordering the listing by it made the
+ * dashboard jump under the operator: the connection they just tested leapt to
+ * the top, and real traffic reshuffled the list continuously. The order is now
+ * keyed on what nothing rewrites.
+ */
+{
+  const ordered = [
+    repos.createConnection({
+      provider: "groq", label: "order-a", authType: "apikey",
+      credentials: { apiKey: "a" }, models: [{ id: "m", name: "M" }],
+    }),
+    repos.createConnection({
+      provider: "groq", label: "order-b", authType: "apikey",
+      credentials: { apiKey: "b" }, models: [{ id: "m", name: "M" }],
+    }),
+    repos.createConnection({
+      provider: "groq", label: "order-c", authType: "apikey",
+      credentials: { apiKey: "c" }, models: [{ id: "m", name: "M" }],
+    }),
+  ];
+
+  const idsOf = () =>
+    repos.getAllConnections().filter((c) => c.label.startsWith("order-")).map((c) => c.id);
+
+  check("connections come back in their creation order", idsOf().join(",") === ordered.map((c) => c.id).join(","), idsOf().join(","));
+
+  /**
+   * Touch the middle one the way the dashboard does — a rename, and the usage
+   * counter that every request writes. Both used to move it to the front.
+   */
+  repos.updateConnection(ordered[1].id, { label: "order-b" });
+  repos.recordConnectionResult(ordered[1].id, { ok: true, latencyMs: 42 });
+  repos.recordConnectionResult(ordered[2].id, { ok: false, latencyMs: 10 });
+
+  check(
+    "and keep it after an edit and recorded traffic",
+    idsOf().join(",") === ordered.map((c) => c.id).join(","),
+    idsOf().join(",")
+  );
+
+  // The same rule for the other lists the dashboard renders.
+  const proxies = [
+    repos.createProxy({ name: "order-p1", url: "http://127.0.0.1:1", type: "http" }),
+    repos.createProxy({ name: "order-p2", url: "http://127.0.0.1:2", type: "http" }),
+  ];
+  const proxyIds = () =>
+    repos.getAllProxies().filter((p) => p.name.startsWith("order-p")).map((p) => p.id);
+  check("proxies come back in creation order", proxyIds().join(",") === proxies.map((p) => p.id).join(","), proxyIds().join(","));
+  repos.updateProxy(proxies[0].id, { testStatus: "fail", lastTestedAt: new Date().toISOString() });
+  check("and keep it after a test result is written", proxyIds().join(",") === proxies.map((p) => p.id).join(","), proxyIds().join(","));
+
+  for (const name of ["order-c1", "order-c2"]) {
+    repos.createCombo({
+      name, strategy: "fallback", models: ["custom/m1"], judgeModel: undefined,
+      stickyLimit: 1, tuning: undefined, weights: undefined, description: undefined,
+    });
+  }
+  const comboNames = () => repos.getAllCombos().filter((c) => c.name.startsWith("order-c")).map((c) => c.name);
+  check("combos come back in creation order", comboNames().join(",") === "order-c1,order-c2", comboNames().join(","));
+  repos.updateCombo("order-c1", { description: "edited" });
+  check("and keep it after an edit", comboNames().join(",") === "order-c1,order-c2", comboNames().join(","));
+
+  for (const c of ordered) repos.deleteConnection(c.id);
+  for (const p of proxies) repos.deleteProxy(p.id);
+  for (const name of ["order-c1", "order-c2"]) repos.deleteCombo(name);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 
 repos.deleteConnection(c1.id);
 repos.deleteProxy(p1.id);

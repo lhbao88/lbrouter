@@ -103,7 +103,7 @@ function rowToProxy(row: any): Proxy {
 
 export function getAllProxies(): Proxy[] {
   const db = getDb();
-  const rows = db.prepare("SELECT * FROM proxies ORDER BY updatedAt DESC").all();
+  const rows = db.prepare("SELECT * FROM proxies ORDER BY rowid ASC").all();
   return rows.map(rowToProxy);
 }
 
@@ -283,10 +283,30 @@ function rowToConnection(row: any): Connection {
   };
 }
 
+/**
+ * Every connection, in a stable order.
+ *
+ * Sorted by `createdAt`, not `updatedAt`. Every write stamps `updatedAt` — a
+ * test, a cooldown, a rename, a model scan, and the usage counter on every
+ * single request — so ordering by it made the list reshuffle itself: a
+ * connection jumped to the top the moment it was tested or merely used, and the
+ * dashboard reshuffled under the operator's cursor. The order a person reads is
+ * a property of when things were added, which nothing rewrites.
+ *
+ * `priority` still leads, because that is a real routing decision the user made
+ * and the list should reflect it.
+ *
+ * `rowid` breaks the tie, not `createdAt` alone: several connections added in
+ * one go share a millisecond, and a timestamp cannot order them. `rowid` is
+ * SQLite's own insertion counter — monotonic, never rewritten by an UPDATE, and
+ * never renumbered when a row is deleted, so it reports the order things were
+ * actually added in. `createdAt` is kept as the leading term because it is what
+ * survives a database restored from a dump, where rowids are reassigned.
+ */
 export function getAllConnections(): Connection[] {
   const db = getDb();
   const rows = db
-    .prepare("SELECT * FROM connections ORDER BY priority ASC, updatedAt DESC")
+    .prepare("SELECT * FROM connections ORDER BY priority ASC, createdAt ASC, rowid ASC")
     .all();
   return rows.map(rowToConnection);
 }
@@ -543,7 +563,7 @@ function rowToCombo(row: any): Combo {
 
 export function getAllCombos(): Combo[] {
   const db = getDb();
-  const rows = db.prepare("SELECT * FROM combos ORDER BY updatedAt DESC").all();
+  const rows = db.prepare("SELECT * FROM combos ORDER BY rowid ASC").all();
   return rows.map(rowToCombo);
 }
 
