@@ -321,6 +321,47 @@ select { cursor: pointer; appearance: none;
 .badge-err { background: rgba(239, 68, 68, 0.12); color: #f87171; border-color: rgba(239, 68, 68, 0.3); }
 .badge-info { background: rgba(99, 102, 241, 0.14); color: #a5b4fc; border-color: rgba(99, 102, 241, 0.32); }
 
+/**
+ * The Usage tab's live toggle.
+ *
+ * Reads as a badge until it is on, then as a running indicator: the dot fills
+ * in and pulses, so "am I being refreshed" is answerable at a glance rather
+ * than by remembering which way the checkbox was left.
+ */
+.live-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border-radius: 20px;
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.live-toggle:hover { border-color: var(--accent); }
+.live-toggle input { width: auto; margin: 0; accent-color: var(--ok); cursor: pointer; }
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  opacity: 0.5;
+}
+.live-toggle:has(input:checked) { color: #4ade80; border-color: rgba(34, 197, 94, 0.3); background: rgba(34, 197, 94, 0.12); }
+.live-toggle input:checked ~ .live-dot { background: var(--ok); opacity: 1; animation: live-pulse 2s ease-in-out infinite; }
+.live-toggle:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-toggle input:checked ~ .live-dot { animation: none; }
+}
+
 .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
 .chip {
   background: var(--bg);

@@ -148,7 +148,11 @@ document.querySelectorAll(".tab").forEach((tab) => {
     document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
     tab.classList.add("active");
     document.getElementById(`tab-${tab.dataset.tab}`).classList.add("active");
-    if (tab.dataset.tab === "usage") loadUsage();
+    if (tab.dataset.tab === "usage") {
+      loadUsage();
+      // The ticker only runs while the tab is on screen; see `syncUsageTicker`.
+      syncUsageTicker();
+    }
   });
 });
 
@@ -2403,7 +2407,61 @@ async function removeProxy(id) {
 
 // ── Usage ──────────────────────────────────────────────────────────────────
 
-async function loadUsage() {
+/**
+ * Live refresh for the Usage tab.
+ *
+ * The tab is where someone watches traffic arrive — during a rollout, or while
+ * chasing a model that keeps failing — and until now it was a snapshot taken
+ * when the tab was opened, so a request that had just been made was invisible
+ * until a manual reload.
+ *
+ * The timer is keyed to *visibility*, not to the checkbox alone: a page in a
+ * background tab, or with the Usage tab closed, stops polling. That matters
+ * because each tick is two admin requests, and a forgotten tab left open
+ * overnight would spend the night asking for data nobody is reading. Coming
+ * back refreshes immediately, so the pause is never visible.
+ */
+const USAGE_LIVE_MS = 5000;
+let usageTimer = null;
+
+function usageIsLive() {
+  return document.getElementById("usageLive")?.checked === true;
+}
+
+function usageTabIsOpen() {
+  return document.getElementById("tab-usage")?.classList.contains("active") === true;
+}
+
+/** Start or stop the ticker, and refresh at once when starting from a pause. */
+function syncUsageTicker({ immediate = false } = {}) {
+  const shouldRun = usageIsLive() && usageTabIsOpen() && !document.hidden;
+
+  clearInterval(usageTimer);
+  usageTimer = null;
+
+  if (!shouldRun) return;
+  if (immediate) loadUsage({ silent: true });
+  usageTimer = setInterval(() => {
+    // Re-checked every tick: the tab can be closed or hidden mid-run.
+    if (!usageIsLive() || !usageTabIsOpen() || document.hidden) return syncUsageTicker();
+    loadUsage({ silent: true });
+  }, USAGE_LIVE_MS);
+}
+
+function setUsageLive(on) {
+  if (on) Toast.show("Live updates on — this tab reloads every 5s.", "info", 2500);
+  syncUsageTicker({ immediate: on });
+}
+
+/**
+ * Coming back to the tab shows current data straight away, rather than the
+ * figures that were true when it was last looked at.
+ */
+document.addEventListener("visibilitychange", () => {
+  syncUsageTicker({ immediate: !document.hidden });
+});
+
+async function loadUsage({ silent = false } = {}) {
   const hours = document.getElementById("usageRange").value;
 
   try {
@@ -2464,7 +2522,23 @@ async function loadUsage() {
         </tbody>
       </table></div>`;
   } catch (error) {
-    if (error.message !== "Unauthorized") Toast.err(error.message);
+    /**
+     * A background tick that fails stays quiet, and stops.
+     *
+     * A refresh nobody asked for must not interrupt with an error — and the
+     * usual cause (server restarted, session expired) will not fix itself on
+     * the next tick either, so retrying forever would only train the operator
+     * to ignore these toasts. Switching the toggle back on is the retry.
+     */
+    if (error.message === "Unauthorized") return;
+    if (silent) {
+      const toggle = document.getElementById("usageLive");
+      if (toggle) toggle.checked = false;
+      syncUsageTicker();
+      Toast.err(`Live updates stopped: ${error.message}`);
+      return;
+    }
+    Toast.err(error.message);
   }
 }
 
