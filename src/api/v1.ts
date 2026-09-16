@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
+import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
 import type { ApiKey } from "../types.js";
 import { toClaudeMessage } from "../translate/claude.js";
@@ -486,8 +487,14 @@ function listModels(): ModelEntry[] {
     // Models discovered/entered on the connection win; the registry list is the
     // fallback for connections that have never been scanned.
     const list = conn.models.length > 0 ? conn.models : PROVIDER_MODELS[entry.alias] || [];
+    /**
+     * Addressed under the connection's own prefix where it has one, so two
+     * compatible endpoints serving the same model id list as two distinct ids
+     * instead of one id twice. See `src/providers/prefix.ts`.
+     */
+    const prefix = prefixFor(conn);
     for (const model of list) {
-      add(`${entry.alias}/${model.id}`, entry.display.name);
+      add(`${prefix}/${model.id}`, conn.endpointName || entry.display.name);
     }
   }
 

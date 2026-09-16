@@ -439,6 +439,21 @@ async function editEndpointForGroup(index) {
         value: head.baseUrl,
         hint: "Where this server lives. brouter appends <span class='mono'>/chat/completions</span> for you.",
       },
+      /**
+       * Shown, but not editable. A combo stores `prefix/model-id` and so does
+       * every client config, so rewriting it would break all of them at once —
+       * the server refuses the change. Displaying it answers the question the
+       * user actually has ("what do I type in my client?"), while leaving it out
+       * would look like a missing feature.
+       */
+      {
+        type: "info",
+        name: "prefixNote",
+        html: `<p class="field-hint">Models from this endpoint are addressed
+          <span class="mono">${Modal.escape(head.modelPrefixInUse || "")}/&lt;model-id&gt;</span>.
+          The prefix is fixed — combos and client configs store it — so changing it means
+          adding this endpoint again under the prefix you want.</p>`,
+      },
     ],
     {
       submitLabel: "Save endpoint",
@@ -476,6 +491,23 @@ function addAccountForGroup(index) {
 
 function isCompatibleProvider(id) {
   return id === "custom" || id === "custom-anthropic";
+}
+
+/**
+ * A model prefix derived from an endpoint's name, mirroring the server.
+ *
+ * Kept in step with `slugifyPrefix` so the value the form suggests is the value
+ * the API would have produced — otherwise the field would show one thing and the
+ * server store another. A name that reduces to nothing yields an empty string,
+ * and the server then falls back to the provider's name.
+ */
+function prefixSlug(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/-{2,}/g, "-")
+    .slice(0, 24);
 }
 
 function connectionCard(conn) {
@@ -560,7 +592,11 @@ function chipRow(conn) {
     const title = m.lastTest
       ? `${m.lastTest.ok ? "tested ok" : "test failed"} — ${new Date(m.lastTest.at).toLocaleString()}`
       : "not tested individually";
-    return `<span class="chip" title="${Modal.escape(title)}">${Modal.escape(m.id)}${mark}</span>`;
+    // Prefixed the way a client must spell it, not with the bare id: the card is
+    // what an operator copies from when wiring up an app.
+    const prefix = conn.modelPrefixInUse || "";
+    const shown = prefix ? `${prefix}/${m.id}` : m.id;
+    return `<span class="chip" title="${Modal.escape(title)}">${Modal.escape(shown)}${mark}</span>`;
   });
 
   const rest = live.length - shown.length;
@@ -582,6 +618,8 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
     endpointOptions.push({ value: presetEndpoint, label: presetEndpoint });
   }
   const presetSavedEndpoint = isCompatibleProvider(current?.id) && Boolean(presetEndpoint);
+  /** Set once the user edits the prefix, so the derived suggestion stops. */
+  let prefixTouched = false;
   /**
    * Adding a key to an endpoint that already has a name reuses it, and one the
    * user types here is inherited by later keys on the same URL — see
@@ -619,6 +657,29 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
         hidden: !isCompatibleProvider(current?.id),
         placeholder: "e.g. MiniMax, NVIDIA, Lab gateway",
         hint: "Names this endpoint in the list, so several compatible servers are not all called \"OpenAI-compatible\". Reused automatically when you add another key to the same URL.",
+        /**
+         * The prefix follows the name until the user edits the prefix itself,
+         * so typing "MiniMax" is enough to get `minimax/...` without visiting
+         * the second field. Once touched, the prefix is theirs and this stops.
+         */
+        onMount: (input) => {
+          input.addEventListener("input", () => {
+            if (prefixTouched) return;
+            const root = input.closest(".modal-body") || document;
+            const field = root.querySelector('[data-field="modelPrefix"] input');
+            if (field) field.value = prefixSlug(input.value);
+          });
+        },
+      },
+      {
+        name: "modelPrefix",
+        label: "Model prefix",
+        hidden: !isCompatibleProvider(current?.id),
+        onMount: (input) => {
+          // A keypress here means the suggested value is no longer wanted.
+          input.addEventListener("input", () => (prefixTouched = true));
+        },
+        hint: "How models from this endpoint are addressed, as in <span class='mono'>minimax/deepseek-v4.1-flash</span>. Lowercase letters, numbers and dashes. <strong>Fixed once saved</strong> — combos and client configs store it.",
       },
       {
         name: "savedEndpoint",
@@ -688,7 +749,11 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
       authType: "apikey",
       credentials: { apiKey: values.apiKey },
       ...(isCompatibleProvider(values.provider)
-        ? { baseUrl: endpointUrl, endpointName: values.endpointName || undefined }
+        ? {
+            baseUrl: endpointUrl,
+            endpointName: values.endpointName || undefined,
+            modelPrefix: values.modelPrefix || undefined,
+          }
         : {}),
       weight: values.weight,
     });

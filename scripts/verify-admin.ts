@@ -501,6 +501,159 @@ check(
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 2c. Two compatible endpoints must not share a model address
+// ────────────────────────────────────────────────────────────────────────────────
+/**
+ * The reported bug: every openai-compatible endpoint shares the registry alias
+ * `custom`, so two gateways both serving `deepseek-v4.1-flash` both produced
+ * `custom/deepseek-v4.1-flash`. A combo member or a client's `model` field could
+ * not say which server was meant, and the request went to whichever the balancer
+ * happened to pick.
+ */
+{
+  const make = async (name: string, url: string, models: string[]) =>
+    await (
+      await req("/api/connections", {
+        method: "POST",
+        body: JSON.stringify({
+          provider: "custom", endpointName: name, baseUrl: url,
+          credentials: { apiKey: "k" }, models: models.map((id) => ({ id, name: id })),
+        }),
+      })
+    ).json();
+
+  const alpha = await make("Alpha", "https://alpha.example.com/v1", ["deepseek-v4.1-flash"]);
+  const beta = await make("Beta", "https://beta.example.com/v1", ["deepseek-v4.1-flash"]);
+
+  check("an endpoint is given a prefix of its own", alpha.modelPrefix === "alpha", String(alpha.modelPrefix));
+  check("and a second one gets a different prefix", beta.modelPrefix === "beta", String(beta.modelPrefix));
+
+  // The same model id on two servers must resolve to two distinct addresses.
+  const listing = await (await req("/api/combos/available-models")).json();
+  const alphaGroup = listing.find((g: any) => g.connectionId === alpha.id);
+  const betaGroup = listing.find((g: any) => g.connectionId === beta.id);
+  check("each endpoint's models carry its own prefix", alphaGroup?.models?.[0]?.value === "alpha/deepseek-v4.1-flash" && betaGroup?.models?.[0]?.value === "beta/deepseek-v4.1-flash", `${alphaGroup?.models?.[0]?.value} | ${betaGroup?.models?.[0]?.value}`);
+  check("so the same model id is two distinct entries", alphaGroup?.models?.[0]?.value !== betaGroup?.models?.[0]?.value);
+
+  // A prefix may not steal a registry alias, or `groq/llama-…` becomes ambiguous.
+  const clash = await req("/api/connections", {
+    method: "POST",
+    body: JSON.stringify({
+      provider: "custom", endpointName: "Impostor", baseUrl: "https://impostor.example.com/v1",
+      modelPrefix: "groq", credentials: { apiKey: "k" },
+    }),
+  });
+  check("a prefix that collides with a real provider is refused", clash.status === 400, `got ${clash.status}`);
+  check("and the refusal explains why", /already used/i.test((await clash.json()).error ?? ""));
+
+  // Two keys on one endpoint share the prefix, so a combo reaches both.
+  const alphaSecond = await make("Alpha", "https://alpha.example.com/v1", ["deepseek-v4.1-flash"]);
+  check("a second key on a known endpoint inherits its prefix", alphaSecond.modelPrefix === "alpha", String(alphaSecond.modelPrefix));
+
+  // A hand-picked prefix is honoured when it is free.
+  const chosen = await (
+    await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({
+        provider: "custom", endpointName: "Whatever", baseUrl: "https://gamma.example.com/v1",
+        modelPrefix: "gamma-x", credentials: { apiKey: "k" },
+      }),
+    })
+  ).json();
+  check("a supplied prefix is used as given", chosen.modelPrefix === "gamma-x", String(chosen.modelPrefix));
+
+  // An unusable one is rejected rather than silently replaced.
+  const bad = await req("/api/connections", {
+    method: "POST",
+    body: JSON.stringify({
+      provider: "custom", endpointName: "Bad", baseUrl: "https://bad.example.com/v1",
+      modelPrefix: "Not Valid!", credentials: { apiKey: "k" },
+    }),
+  });
+  check("an unusable prefix is refused", bad.status === 400, `got ${bad.status}`);
+
+  /**
+   * The prefix is an address: a combo stores it and so does every client
+   * config, so it must not be rewritable after the fact.
+   */
+  const rename = await req(`/api/connections/${alpha.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ modelPrefix: "renamed" }),
+  });
+  check("the prefix cannot be edited", rename.status === 400, `got ${rename.status}`);
+  check("and the attempt explains the consequence", /cannot be changed/i.test((await rename.json()).error ?? ""));
+
+  // Renaming the *display* name must not move the address.
+  const displayRename = await (
+    await req(`/api/connections/${alpha.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ endpointName: "Alpha renamed" }),
+    })
+  ).json();
+  check("renaming the endpoint leaves the prefix alone", displayRename.modelPrefix === "alpha" && displayRename.endpointName === "Alpha renamed", `${displayRename.modelPrefix} / ${displayRename.endpointName}`);
+
+  // The suggested value is free and derived from the name.
+  const suggestion = await (await req("/api/endpoint-prefix?name=MiniMax%20Gateway&provider=custom")).json();
+  check("the suggestion is derived from the name", suggestion.suggested === "minimax-gateway", String(suggestion.suggested));
+  check("and it lists what is already taken", Array.isArray(suggestion.taken) && suggestion.taken.includes("alpha"), JSON.stringify(suggestion.taken?.slice(0, 5)));
+
+  const clashing = await (await req("/api/endpoint-prefix?name=Alpha&provider=custom")).json();
+  check("a name whose suffix is taken gets a numbered suggestion", clashing.suggested === "alpha-2", String(clashing.suggested));
+
+  // /v1/models publishes both addresses, which is what a client reads. It is a
+  // client-facing endpoint, so it authenticates with an API key rather than the
+  // admin password.
+  const madeKey = await (await req("/api/keys", { method: "POST", body: JSON.stringify({ label: "prefix-check" }) })).json();
+  const listed = await (
+    await app.request("/v1/models", { headers: { Authorization: `Bearer ${madeKey.key}` } })
+  ).json();
+  const ids = listed.data.map((m: any) => m.id);
+  repos.deleteApiKey(madeKey.apiKey.id);
+  check("both endpoints are listed under their own prefix", ids.includes("alpha/deepseek-v4.1-flash") && ids.includes("beta/deepseek-v4.1-flash"), ids.filter((i: string) => /deepseek/.test(i)).join(","));
+
+  /**
+   * And the prefix has to actually route, not merely be displayed.
+   *
+   * This is the point of the whole change: naming `alpha/…` must reach Alpha
+   * and nothing else. Before it, both endpoints answered to `custom` and the
+   * request went to whichever the balancer picked.
+   */
+  const { resolveTargets } = await import("../src/strategies/resolve.js");
+  const alphaTargets = resolveTargets("alpha/deepseek-v4.1-flash").targets;
+  const betaTargets = resolveTargets("beta/deepseek-v4.1-flash").targets;
+  /**
+   * Every target must be on Alpha's URL. Two keys on one endpoint share its
+   * prefix by design — they are the same server — so the count is not the
+   * assertion; which *endpoints* appear is.
+   */
+  const onAlpha = alphaTargets.every((t) => t.connection.baseUrl === alpha.baseUrl);
+  check("a prefix routes only to its own endpoint", onAlpha && alphaTargets.length > 0, alphaTargets.map((t) => t.connection.baseUrl).join(", "));
+  check("and never to the sibling endpoint", !alphaTargets.some((t) => t.connection.baseUrl === beta.baseUrl));
+  check("so the same model id reaches two different servers", betaTargets.length > 0 && !betaTargets.some((t) => t.connection.baseUrl === alpha.baseUrl), betaTargets.map((t) => t.connection.baseUrl).join(", "));
+
+  // The shared alias still reaches both, so nothing written before this broke.
+  const legacyTargets = resolveTargets("custom/deepseek-v4.1-flash").targets;
+  const endpoints = new Set(legacyTargets.map((t) => t.connection.baseUrl));
+  check(
+    "the shared alias still reaches every compatible endpoint",
+    endpoints.has(alpha.baseUrl) && endpoints.has(beta.baseUrl) && endpoints.size === 3,
+    [...endpoints].join(", ")
+  );
+
+  // A model the endpoint does not list is a clear error, not a wrong server.
+  let mismatch: any = null;
+  try {
+    resolveTargets("alpha/no-such-model");
+  } catch (error: any) {
+    mismatch = error;
+  }
+  check("a model the endpoint lacks does not resolve", mismatch?.status === 404, String(mismatch?.message).slice(0, 80));
+  check("and the message names the endpoint", /alpha/.test(mismatch?.message ?? ""), String(mismatch?.message).slice(0, 80));
+
+  for (const c of [alpha, beta, alphaSecond, chosen]) repos.deleteConnection(c.id);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 // 3. A connection's model list can be pruned and probed, not just replaced
 // ────────────────────────────────────────────────────────────────────────────────
 

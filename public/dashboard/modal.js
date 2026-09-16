@@ -238,6 +238,13 @@ const Modal = (() => {
       if (field.max !== undefined) input.max = field.max;
       if (field.step !== undefined) input.step = field.step;
       wrap.appendChild(input);
+      /**
+       * A per-field hook, for wiring one control to another — a text input that
+       * suggests a value for a sibling field, say. The form-level `onMount` runs
+       * once for the whole body and knows the fields by name; this runs for the
+       * one control that needs to listen to itself.
+       */
+      if (field.onMount) field.onMount(input, wrap);
       read = () =>
         field.type === "number"
           ? (input.value === "" ? undefined : Number(input.value))

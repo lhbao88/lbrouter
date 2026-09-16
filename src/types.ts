@@ -271,6 +271,24 @@ export interface Connection {
    * Empty for every other provider, whose display name already identifies it.
    */
   endpointName: string;
+  /**
+   * The prefix this endpoint's models are addressed under, as in
+   * `minimax/deepseek-v4.1-flash`.
+   *
+   * Needed because the registry alias is `custom` for every compatible endpoint,
+   * so two gateways serving the same model id produced the same
+   * `custom/<id>` address and nothing downstream could tell them apart — not a
+   * combo member, not a client's `model` field, not the `/v1/models` listing.
+   *
+   * Assigned once, when the connection is created, and never rewritten: a combo
+   * stores `prefix/model-id`, so changing it later would break every combo and
+   * every client config that named one. Renaming the endpoint does not touch it
+   * for the same reason — the display name is free to change, the address is not.
+   *
+   * Empty means "fall back to the registry alias", which is what every
+   * connection created before this existed does, so their combos keep working.
+   */
+  modelPrefix: string;
   proxyIds: string[]; // assigned proxy IDs
   proxyStrategy: "none" | "round-robin" | "random";
   enabled: boolean;

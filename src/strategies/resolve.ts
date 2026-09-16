@@ -5,6 +5,7 @@ import { orderConnections, type BalanceMode } from "./connectionPool.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { getProxyById } from "../store/repos.js";
 import { servesModel } from "../services/models.js";
+import { prefixFor } from "../providers/prefix.js";
 
 /**
  * A model string the caller got wrong, as distinct from something broken here.
@@ -91,6 +92,18 @@ function buildTarget(
 }
 
 /**
+ * Connections whose assigned prefix is `prefix`.
+ *
+ * A per-endpoint prefix is not a registry alias, so it cannot be resolved
+ * through `resolveProviderKey` — the connection has to be found by looking for
+ * the prefix itself. {@link resolveDirectAll} tries the registry first and this
+ * second, which keeps every existing alias working untouched.
+ */
+function connectionsByPrefix(prefix: string): Connection[] {
+  return getAllConnections().filter((conn) => prefixFor(conn) === prefix);
+}
+
+/**
  * Resolve provider/model into one target per healthy connection, ordered by the
  * balance mode. Returning every connection is what lets a 429 on one API key
  * fall through to the next key of the same provider.
@@ -109,11 +122,62 @@ export function resolveDirectAll(
    * reported as a 500.
    */
   const entry = resolveProviderKey(providerAlias);
+
+  /**
+   * An endpoint's own prefix, when the registry does not know the word.
+   *
+   * This is what makes `minimax/deepseek-v4.1-flash` addressable at all: it is
+   * not a registry alias, so only the connection carrying that prefix can
+   * answer for it. Narrowed to the one endpoint, which is the whole point —
+   * before this, every compatible endpoint answered to `custom` and the request
+   * went to whichever the balancer picked.
+   */
   if (!entry) {
-    throw new ModelResolutionError(
-      `Unknown provider '${providerAlias}'. Known providers: ${REGISTRY.map((e) => e.id).join(", ")}.`,
-      404
+    const matches = connectionsByPrefix(providerAlias);
+    if (matches.length === 0) {
+      throw new ModelResolutionError(
+        `Unknown provider '${providerAlias}'. Known providers: ${REGISTRY.map((e) => e.id).join(", ")}.`,
+        404
+      );
+    }
+
+    /**
+     * Only the connections under this prefix, and only if one of them really
+     * serves the model.
+     *
+     * The check is direct rather than through `selectByModel`, whose "keep
+     * everything when nothing matches" fallback exists so an unscanned
+     * connection still gets a real upstream error. That reasoning does not hold
+     * here: naming a prefix already picks the one endpoint, so a model it does
+     * not list is a mistake the caller can fix — and routing it anyway would
+     * send the request to a server that certainly does not have it, while
+     * recording a failure against a connection that is fine.
+     *
+     * A connection with no catalogue at all has simply never been scanned, so
+     * it stays a candidate; we cannot prove it lacks the model.
+     */
+    const usable = matches.filter(
+      (conn) => conn.models.length === 0 || servesModel(conn.models, modelId)
     );
+    if (usable.length === 0) {
+      throw new ModelResolutionError(
+        `Endpoint '${providerAlias}' does not serve '${modelId}'. Check its model list, or rescan this endpoint.`,
+        404
+      );
+    }
+
+    /**
+     * Ordered among themselves, not through `orderConnections`.
+     *
+     * That helper takes a *provider* and returns every connection of it, which
+     * for a prefix is the wrong set — it would put the sibling endpoint's keys
+     * back into the list this branch exists to narrow. The few connections here
+     * are the same server, so priority decides, and the balancer's rotation is
+     * not wanted: a prefix names one endpoint, and spreading its keys is what
+     * priority is for.
+     */
+    const ordered = [...usable].sort((a, b) => a.priority - b.priority);
+    return ordered.map((conn) => buildTarget(conn.provider, modelId, conn));
   }
 
   const ordered = orderConnections(entry.id, mode);

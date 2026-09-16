@@ -40,6 +40,13 @@ import { callbackPage } from "../oauth/callbackPage.js";
 import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy } from "../types.js";
 import { enabledModels, isModelEnabled, mergeScannedModels } from "../services/models.js";
 import { decodeJwtPayload } from "../executors/codex.js";
+import {
+  needsOwnPrefix,
+  assignedPrefixes,
+  suggestPrefix,
+  validatePrefix,
+  prefixFor,
+} from "../providers/prefix.js";
 
 const admin = new Hono();
 
@@ -134,6 +141,13 @@ function publicConnection(conn: Connection) {
      * being called "OpenAI-compatible".
      */
     endpointName: conn.endpointName || null,
+    /**
+     * The prefix this endpoint's models are addressed under. Null for a provider
+     * the registry already names, whose alias is the prefix.
+     */
+    modelPrefix: conn.modelPrefix || null,
+    /** What a model id from this connection actually looks like. */
+    modelPrefixInUse: prefixFor(conn),
     hasCredentials: secret.length > 0,
     credentialPreview: secret ? `…${secret.slice(-4)}` : null,
     tokenExpiresAt: conn.credentials?.expiresAt ?? null,
@@ -166,6 +180,53 @@ function existingEndpointName(baseUrl: string): string {
     if (conn.baseUrl === baseUrl && conn.endpointName) return conn.endpointName;
   }
   return "";
+}
+
+/**
+ * The prefix a new compatible connection should use.
+ *
+ * Three cases, in order:
+ *
+ *  1. The endpoint already exists (same URL) and has a prefix — reuse it. Two
+ *     keys against one gateway must address the same models the same way, or a
+ *     combo naming one would not reach the other.
+ *  2. The caller supplied one — validate it, and reject a collision rather than
+ *     silently picking something else. A prefix is an address the caller may
+ *     already have written into a client config, so quietly substituting a
+ *     different one would leave them with an id that resolves elsewhere.
+ *  3. Otherwise suggest one from the endpoint's name, made unique.
+ *
+ * Returns the prefix, or `{ error }` for a request that cannot be honoured.
+ */
+function resolveModelPrefix(
+  requested: unknown,
+  endpointName: string,
+  baseUrl: string,
+  providerId: string
+): string | { error: string } {
+  const siblings = getAllConnections();
+  const used = assignedPrefixes(siblings);
+
+  if (baseUrl) {
+    const existing = siblings.find((c) => c.baseUrl === baseUrl && c.modelPrefix);
+    if (existing) return existing.modelPrefix;
+  }
+
+  const supplied = String(requested ?? "").trim().toLowerCase();
+  if (supplied) {
+    const invalid = validatePrefix(supplied);
+    if (invalid) return { error: invalid };
+    // `used` already carries every registry alias and the caller's own
+    // current connections, so this catches both kinds of collision.
+    if (used.has(supplied)) {
+      return {
+        error: `The prefix "${supplied}" is already used by another provider or endpoint. Pick a different one.`,
+      };
+    }
+    return supplied;
+  }
+
+  return suggestPrefix(endpointName, providerId, used);
 }
 
 /**
@@ -333,10 +394,24 @@ admin.post("/connections", async (c) => {
       String(data.endpointName ?? "").trim() ||
       (wantsCustomEndpoint ? existingEndpointName(baseUrl) : "");
 
+    /**
+     * The endpoint's model prefix, chosen here and never changed afterwards.
+     *
+     * A second key on a known URL inherits the endpoint's existing prefix, the
+     * same way it inherits the name — otherwise the two keys would address the
+     * same models under two different prefixes. A genuinely new endpoint gets
+     * the caller's value if it supplied one, else one suggested from the name.
+     */
+    const modelPrefix = wantsCustomEndpoint
+      ? resolveModelPrefix(data.modelPrefix, endpointName, baseUrl, entry.id)
+      : "";
+    if (typeof modelPrefix === "object") return c.json({ error: modelPrefix.error }, 400);
+
     const connection = createConnection({
       provider: entry.id,
       label: data.label?.trim() || `${entry.display.name} key`,
       endpointName,
+      modelPrefix,
       authType,
       credentials: { apiKey: apiKey || "no-auth" },
       baseUrl,
@@ -377,8 +452,27 @@ admin.patch("/connections/:id", async (c) => {
      * the other connections on the old spelling would split one endpoint into
      * two groups. Renaming is therefore a statement about the endpoint.
      */
+    /**
+     * The model prefix is deliberately not editable.
+     *
+     * It is an address, not a label: a combo stores `prefix/model-id` and so
+     * does every client config, so rewriting it would break all of them at once
+     * with no way to find out what they used to say. Re-pointing an endpoint is
+     * a new connection, which is what the endpoint list is for. Refused with the
+     * reason rather than ignored, so a caller is not left believing it changed.
+     */
+    if (data.modelPrefix !== undefined) {
+      return c.json(
+        {
+          error:
+            "The model prefix cannot be changed — combos and client configs address models by it. Remove this connection and add it again under the prefix you want.",
+        },
+        400
+      );
+    }
+
     if (typeof data.endpointName === "string") {
-      if (existing.provider !== "custom" && existing.provider !== "custom-anthropic") {
+      if (!needsOwnPrefix(existing.provider)) {
         return c.json({ error: "Only compatible connections have a named endpoint." }, 400);
       }
       const name = data.endpointName.trim();
@@ -867,6 +961,24 @@ admin.post("/proxies/:id/test", async (c) => {
 admin.get("/combos", (c) => c.json(getAllCombos()));
 
 /**
+ * A free model prefix for a new endpoint, and the prefixes already taken.
+ *
+ * The suggestion is only a starting point — the form shows it in an editable
+ * field — but it saves the user inventing one and, more usefully, it cannot
+ * collide. The taken list is returned too so the form can say *why* a typed
+ * value is rejected instead of only failing at submit.
+ */
+admin.get("/endpoint-prefix", (c) => {
+  const name = c.req.query("name") ?? "";
+  const providerId = c.req.query("provider") === "custom-anthropic" ? "custom-anthropic" : "custom";
+  const used = assignedPrefixes(getAllConnections());
+  return c.json({
+    suggested: suggestPrefix(name, providerId, used),
+    taken: [...used].sort(),
+  });
+});
+
+/**
  * Every model id that can go into a combo, grouped by provider.
  *
  * Grouped by *provider*, not by connection. A combo member is written
@@ -907,11 +1019,13 @@ admin.get("/combos/available-models", (c) => {
 
     // The endpoint is part of the identity only where the endpoint *is* the
     // provider — see the doc comment above.
-    const endpointScoped = conn.provider === "custom" || conn.provider === "custom-anthropic";
+    const endpointScoped = needsOwnPrefix(conn.provider);
     const key = `${entry.id} ${endpointScoped ? conn.baseUrl || "" : ""}`;
+    /** The prefix these models are addressed under, per endpoint. */
+    const prefix = prefixFor(conn);
     const group = groups.get(key) ?? {
       provider: entry.id,
-      providerAlias: entry.alias,
+      providerAlias: prefix,
       /**
        * A named endpoint is its own heading; otherwise the provider's name is.
        * That is the whole point of the name — several compatible endpoints under
@@ -924,7 +1038,7 @@ admin.get("/combos/available-models", (c) => {
     };
 
     for (const model of models) {
-      const value = `${entry.alias}/${model.id}`;
+      const value = `${prefix}/${model.id}`;
       // First account wins, so a model two accounts both serve appears once.
       if (group.models.has(value)) continue;
       group.models.set(value, { value, id: model.id, name: model.name, ok: model.lastTest?.ok });

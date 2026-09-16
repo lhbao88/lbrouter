@@ -62,6 +62,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 6");
   }
 
+  if (version < 7) {
+    console.log("Running migration 007...");
+    migration007(db);
+    db.pragma("user_version = 7");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -71,6 +77,22 @@ function addColumn(db: Database.Database, table: string, column: string, definit
   if (!cols.some((c) => c.name === column)) {
     db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+}
+
+/**
+ * A prefix for the models of a self-hosted endpoint.
+ *
+ * Model ids are addressed `prefix/model-id`, and the prefix came from the
+ * registry alias — which is `custom` for *every* compatible endpoint. Two
+ * gateways that both serve `deepseek-v4.1-flash` therefore produced the same
+ * address twice, and a combo or a client key naming it could not say which
+ * server was meant. The column gives each endpoint a prefix of its own.
+ *
+ * Empty means "use the registry alias", which is what every row written before
+ * this migration does, so existing combos keep resolving exactly as they did.
+ */
+function migration007(db: Database.Database) {
+  addColumn(db, "connections", "modelPrefix", "TEXT NOT NULL DEFAULT ''");
 }
 
 /**
