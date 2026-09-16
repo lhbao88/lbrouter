@@ -293,7 +293,14 @@ function buildJudgePrompt(
       // Reasoning models can return an empty `content` alongside their thinking;
       // grading "(empty)" against a real answer would throw the pick.
       const text = textOf(message?.content) || textOf(message?.reasoning_content) || "(empty)";
-      return `ANSWER_${i + 1} (from ${result.target.provider}/${result.target.model}, ${result.latencyMs}ms):\n${text}`;
+      /**
+       * The address the member was reached by, not the registry id. Every
+       * compatible endpoint shares the id `custom`, so a judge shown that
+       * cannot tell two gateway members apart — and the label would not match
+       * the combo member the user actually wrote.
+       */
+      const label = result.target.address ?? `${result.target.provider}/${result.target.model}`;
+      return `ANSWER_${i + 1} (from ${label}, ${result.latencyMs}ms):\n${text}`;
     })
     .join("\n\n---\n\n");
 

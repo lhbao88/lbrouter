@@ -138,6 +138,41 @@ try {
   check("only one upstream call", hits.length === 1, `${hits.length} calls`);
   check("usage row has tokens", getUsageLogs(1)[0]?.promptTokens === 9);
 
+  /**
+   * 1b. A prefixed endpoint's request is logged under its own address.
+   *
+   * Every compatible endpoint shares the registry id `custom`, so a log built
+   * from `target.provider` recorded `custom/deepseek-ai/deepseek-v4.1-flash`
+   * for a model the caller had asked for as
+   * `thehive/deepseek-ai/deepseek-v4.1-flash` — and the Usage tab's "By
+   * provider" and "By model" panels merged every gateway into one row.
+   */
+  {
+    hits.length = 0;
+    clearUsageLogs();
+    mode = "ok";
+
+    const hive = createConnection({
+      provider: "custom", label: "thehive", authType: "apikey",
+      credentials: { apiKey: "hive-key" },
+      baseUrl: `http://127.0.0.1:${port}/v1/chat/completions`,
+      endpointName: "TheHive", modelPrefix: "thehive",
+      proxyIds: [], proxyStrategy: "none", enabled: true,
+      cooldownUntil: null, lastError: null, weight: 1, priority: 0,
+      models: [{ id: "deepseek-ai/deepseek-v4.1-flash", name: "deepseek-ai/deepseek-v4.1-flash" }],
+    });
+
+    const hiveTargets = resolveDirectAll("thehive", "deepseek-ai/deepseek-v4.1-flash", "priority");
+    await executeFallback(hiveTargets, { ...body, model: "deepseek-ai/deepseek-v4.1-flash" });
+
+    const row = getUsageLogs(1)[0];
+    check("a prefixed request logs the address it used", row?.model === "thehive/deepseek-ai/deepseek-v4.1-flash", String(row?.model));
+    check("and groups under the prefix, not the registry id", row?.provider === "thehive", String(row?.provider));
+
+    deleteConnection(hive.id);
+    clearUsageLogs();
+  }
+
   // 2. 429 on the first key must fall through to the second.
   hits.length = 0;
   clearUsageLogs();

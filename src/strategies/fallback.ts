@@ -109,8 +109,16 @@ export async function executeFallback(
       logUsage({
         ts: new Date().toISOString(),
         combo,
-        model: `${target.provider}/${target.model}`,
-        provider: target.provider,
+        /**
+         * Logged under the address the request was made with, not the registry
+         * id. For a compatible endpoint those differ — every one of them has the
+         * registry id `custom` — so a log built from `provider` showed
+         * `custom/deepseek-v4.1-flash` for a model the caller had asked for as
+         * `thehive/deepseek-ai/deepseek-v4.1-flash`, and the Usage tab's "By
+         * provider" and "By model" panels merged every gateway into one row.
+         */
+        model: targetLabel(target),
+        provider: target.address ? target.address.split("/")[0] : target.provider,
         connectionId: target.connection.id,
         proxyId: target.proxy?.id || null,
         apiKeyId,
