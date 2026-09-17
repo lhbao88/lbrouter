@@ -177,8 +177,47 @@ check("claude code warns before sign-in", /api key/i.test(claudecode?.note ?? ""
 check(
   "providers that just work carry no caveat",
   registry.find((p: any) => p.id === "openai")?.note === null &&
-    registry.find((p: any) => p.id === "copilot")?.note === null
+    registry.find((p: any) => p.id === "groq")?.note === null
 );
+
+/**
+ * Signing in as another application is disclosed, on its own field.
+ *
+ * These four logins reach a subscription by presenting the identity of the app
+ * that subscription was sold for — a User-Agent, an editor version, another
+ * product's OAuth client id. That is worth telling the user before they connect
+ * an account, and worth keeping apart from `note`, which is operational advice
+ * and is read at a different moment.
+ *
+ * The pairs matter as much as the membership: a provider carrying a warning
+ * must actually impersonate something, and one that does not must carry none, or
+ * the warning becomes noise users learn to skip.
+ */
+{
+  const impersonating = ["geminicli", "grokcli", "codex", "copilot"];
+  for (const id of impersonating) {
+    const entry = registry.find((p: any) => p.id === id);
+    check(`${id} discloses that it signs in as another client`, /terms|breach|may be/i.test(entry?.tosWarning ?? ""), String(entry?.tosWarning).slice(0, 70));
+    // Each has to name the alternative, or the warning states a risk with no
+    // way to avoid it.
+    check(`${id} names the risk to the account`, /suspend|limit|withdraw|revoke|block|breach|cut off/i.test(entry?.tosWarning ?? ""), String(entry?.tosWarning).slice(0, 70));
+  }
+
+  /**
+   * `claudecode` is the exception, and deliberately so: brouter refuses to
+   * impersonate Claude Code, so there is nothing to disclose — its `note`
+   * already says the login will not serve traffic.
+   */
+  check("a provider that does not impersonate carries no warning", claudecode?.tosWarning === null, String(claudecode?.tosWarning));
+
+  // An ordinary API-key provider has nothing to disclose either.
+  check(
+    "api-key providers carry no terms warning",
+    registry.every((p: any) => p.oauth !== null || p.tosWarning === null),
+    registry.filter((p: any) => p.oauth === null && p.tosWarning !== null).map((p: any) => p.id).join(", ")
+  );
+}
+
 
 // ── the account logins beyond an API key ────────────────────────────────────
 {

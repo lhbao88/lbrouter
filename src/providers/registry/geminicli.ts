@@ -41,6 +41,16 @@ export default {
    * the dashboard; see `publicDeployment: "manual"` below.
    */
   note: "Signs in with your Google account (via the Antigravity client) and uses its Gemini Code Assist quota. On a server, approve the sign-in in your own browser and paste the URL you land on back into the dashboard.",
+  /**
+   * The honest version of what this connection does.
+   *
+   * It is worth being plain about it rather than filing it under "how the login
+   * works": the account is being spent through an entitlement Google grants to
+   * its own product, while presenting that product's identity. A user agreeing
+   * to that should know they are, not discover it from a suspension email.
+   */
+  tosWarning:
+    "brouter signs in with Antigravity's own OAuth client and presents that app's identity on every request, because Gemini Code Assist quota is only served to it. Impersonating a client to reach an entitlement is against Google's terms, and using a subscription from outside its app may be too. Realistic risk: your own account used at personal volume is unlikely to be pursued, but Google can suspend the account or revoke this client at any time — and a revoked client breaks every user of this login at once. Prefer the 'gemini' provider with an AI Studio key if you want no such risk.",
   transport: {
     /**
      * The `daily-` host, not the plain one, and this is not a preference.

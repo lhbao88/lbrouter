@@ -290,6 +290,7 @@ admin.get("/registry", (c) => {
     format: entry.transport.format,
     apiKeyUrl: entry.apiKeyUrl ?? null,
     note: entry.note ?? null,
+    tosWarning: entry.tosWarning ?? null,
     canScanModels: Boolean(entry.transport.modelsUrl),
     models: entry.models,
     authTypes: [

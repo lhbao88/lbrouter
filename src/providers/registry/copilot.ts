@@ -10,6 +10,17 @@ export default {
     color: "#24292F",
     website: "https://github.com/features/copilot",
   },
+  /**
+   * Copilot's API is served to the editor extension, and the headers say so.
+   *
+   * The sign-in itself is an ordinary GitHub device grant, so there is nothing
+   * hidden about the credential. What the *request* does is claim to be VS Code
+   * with the Copilot Chat extension installed — the client id is that
+   * extension's, and the editor headers name it — and that is the part worth
+   * stating.
+   */
+  tosWarning:
+    "brouter signs in with the Copilot Chat extension's OAuth client and sends that extension's headers (Editor-Version, Copilot-Integration-Id) so Copilot's API serves it. Using a Copilot subscription from outside a supported editor may breach GitHub's terms, and access can be withdrawn without notice.",
   transport: {
     baseUrl: "https://api.githubcopilot.com/chat/completions",
     format: "openai",

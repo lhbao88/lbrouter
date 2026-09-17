@@ -583,6 +583,7 @@ function connectionCard(conn) {
         </div>
         ${!conn.hasCredentials ? '<div class="card-note">No usable credential stored. Edit this connection and enter the key again.</div>' : ""}
         ${providerOf(conn.provider)?.note ? `<div class="card-note">${Modal.escape(providerOf(conn.provider).note)}</div>` : ""}
+        ${providerOf(conn.provider)?.tosWarning ? tosBlock(providerOf(conn.provider)) : ""}
         ${cooling ? `<div class="card-note">In cooldown until ${new Date(conn.cooldownUntil).toLocaleTimeString()} — it will be skipped until then. <a href="#" onclick="clearCooldown('${conn.id}');return false">Clear now</a></div>` : ""}
         ${conn.lastError ? `<div class="card-error">${Modal.escape(conn.lastError)}</div>` : ""}
         ${chipRow(conn)}
@@ -974,6 +975,27 @@ function loginHint(provider) {
   return provider.oauth?.flow === "device"
     ? "You will get a short code to type into the provider's own site — no password passes through brouter."
     : "The provider's sign-in page opens in a new tab, and sends you back here when you approve.";
+}
+
+/**
+ * The terms warning, rendered as a block rather than a hint.
+ *
+ * It is deliberately not folded into `loginHint`: that is a line of small grey
+ * text above a button, which is where operational advice belongs. This is a
+ * statement about the user's account and what they stand to lose, and it is
+ * only useful if it is actually read — so it gets its own bordered block, and a
+ * provider carrying one is flagged in the picker itself, before the choice is
+ * made rather than after.
+ *
+ * Only the providers that present another app's identity have one. A provider
+ * that takes a plain API key carries none, and shows nothing extra.
+ */
+function tosBlock(provider) {
+  if (!provider?.tosWarning) return "";
+  return `<div class="tos-warning">
+    <strong>Terms of service</strong>
+    <p>${Modal.escape(provider.tosWarning)}</p>
+  </div>`;
 }
 
 async function editConnection(id) {
@@ -1430,17 +1452,34 @@ async function showOAuthLogin(presetProvider) {
         value: current.id,
         options: oauthProviders.map((p) => ({
           value: p.id,
-          label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})`,
+          // A provider that signs in as another application is marked here, so
+          // the choice is informed before it is made rather than after.
+          label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})${p.tosWarning ? " — impersonates its CLI" : ""}`,
         })),
         // A provider whose tokens will not actually serve traffic has to say so
         // here, not after the user has signed in and hit a 401.
         onChange: (value, select) => {
-          const hint = select.closest(".field").querySelector(".field-hint");
+          const field = select.closest(".field");
+          const hint = field.querySelector(".field-hint");
           if (hint) hint.innerHTML = loginHint(providerOf(value));
+
+          // The warning belongs to the selected provider, so the block is
+          // replaced rather than appended — otherwise switching between two
+          // providers that both carry one stacks them.
+          const host = select.closest(".modal-body")?.querySelector('[data-field="tosNote"]');
+          if (host) host.innerHTML = tosBlock(providerOf(value));
         },
         hint: loginHint(current),
       },
       { name: "label", label: "Label (optional)", placeholder: "e.g. Personal ChatGPT" },
+      /**
+       * The terms warning, under the picker and above the button.
+       *
+       * A field of its own so `onChange` has a stable element to refill, and so
+       * it reads as a block rather than as another line of hint text. Empty for
+       * a provider that takes a plain API key.
+       */
+      { type: "info", name: "tosNote", html: tosBlock(current) },
     ],
     { submitLabel: "Start sign-in" }
   );

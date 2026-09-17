@@ -24,6 +24,16 @@ export default {
     website: "https://x.ai",
   },
   note: "Signs in with your Grok account and uses its subscription quota instead of a pay-per-token API key. Approve the code in a browser — it does not have to be on this machine.",
+  /**
+   * The same trade as the other CLI logins, stated the same way.
+   *
+   * This one is arguably the mildest of them — xAI publishes the client for its
+   * own CLI, and the quota is the account's own — but the request still claims
+   * to be `grok-shell`, so the user is owed the same warning rather than a
+   * judgement call made on their behalf.
+   */
+  tosWarning:
+    "brouter signs in with the Grok CLI's OAuth client and identifies itself as that CLI (User-Agent, client-version and client-identifier headers) so the subscription quota is served. A subscription used outside its own app may breach xAI's terms, and access can be cut off without notice. Prefer the 'xai' provider with an API key if that matters to you.",
   transport: {
     /**
      * The Responses API, not chat completions.

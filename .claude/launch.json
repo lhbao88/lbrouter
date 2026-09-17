@@ -23,7 +23,11 @@
       "runtimeArgs": ["tsx", "src/index.ts"],
       "port": 20181,
       "autoPort": false,
-      "url": "http://127.0.0.1:20181"
+      "url": "http://127.0.0.1:20181",
+      "env": {
+        "PORT": "20181",
+        "PUBLIC_URL": "https://api.trolygv.com"
+      }
     }
   ]
 }

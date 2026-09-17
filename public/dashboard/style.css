@@ -757,6 +757,36 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
   margin-bottom: 12px;
 }
 
+/**
+ * The terms-of-service warning.
+ *
+ * Reads as a caution rather than as an error: the sign-in does work and the
+ * user is not doing anything broken yet, they are being told what the
+ * connection actually presents and what could follow. A red panel would
+ * overstate it and train people to dismiss it; this amber block is the same
+ * weight as the operational notice above it, which is the honest register.
+ */
+.tos-warning {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #fcd34d;
+  background: rgba(252, 211, 77, 0.07);
+  border: 1px solid rgba(252, 211, 77, 0.26);
+  border-left: 3px solid #f59e0b;
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-top: 10px;
+}
+.tos-warning strong {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: #fbbf24;
+}
+.tos-warning p { margin: 0; }
+
 .spinner {
   width: 15px; height: 15px;
   border: 2px solid var(--border-strong);
@@ -838,6 +868,14 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
   border-color: rgba(217, 119, 6, 0.24);
   color: #92400e;
 }
+
+[data-theme="light"] .tos-warning {
+  background: rgba(217, 119, 6, 0.07);
+  border-color: rgba(217, 119, 6, 0.24);
+  border-left-color: #d97706;
+  color: #92400e;
+}
+[data-theme="light"] .tos-warning strong { color: #b45309; }
 
 [data-theme="light"] .badge-ok { background: rgba(22, 163, 74, 0.1); border-color: rgba(22, 163, 74, 0.28); color: #15803d; }
 [data-theme="light"] .badge-warn { background: rgba(217, 119, 6, 0.1); border-color: rgba(217, 119, 6, 0.28); color: #b45309; }

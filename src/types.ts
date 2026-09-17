@@ -256,6 +256,24 @@ export interface RegistryEntry {
    * honest thing to show instead of an unexplained 401.
    */
   note?: string;
+  /**
+   * That signing in here means presenting another application's identity, and
+   * that the provider's terms may not permit it.
+   *
+   * Kept apart from `note` because the two answer different questions and are
+   * read at different moments. `note` is operational — "this login will not
+   * reach the models you expect", "you will have to paste a URL back" — and
+   * belongs next to the button that starts the sign-in. This is a statement
+   * about the account itself: what the connection is technically doing, which
+   * terms govern it, and what the user stands to lose. Mixing the two produced
+   * a paragraph that was too long to read and too vague to act on, and it left
+   * the operational half buried.
+   *
+   * Set only where brouter really does present another client's credentials —
+   * a User-Agent, an editor version, another product's OAuth client id. A
+   * provider that accepts a plain API key needs none of this.
+   */
+  tosWarning?: string;
   transport: ProviderTransport;
   oauth?: ProviderOAuthConfig;
   models: ModelInfo[];

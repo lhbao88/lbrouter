@@ -10,6 +10,15 @@ export default {
     color: "#000000",
     website: "https://openai.com/codex",
   },
+  /**
+   * The ChatGPT-plan login, and what it costs to use outside the CLI.
+   *
+   * Codex's terms are the clearest of these cases in one respect: the plan is
+   * sold as access through Codex, and the backend enforces that by serving only
+   * the ids Codex itself offers and only to a client that says it is Codex.
+   */
+  tosWarning:
+    "brouter signs in with the Codex CLI's OAuth client and sends its headers (originator: codex_cli_rs) so the ChatGPT plan's quota is served. Using a ChatGPT plan from a client other than Codex may breach OpenAI's terms, and the account can be limited or the client blocked without notice. Prefer the 'openai' provider with an API key if you want no such risk.",
   transport: {
     baseUrl: "https://chatgpt.com/backend-api/codex/responses",
     format: "openai-responses",
