@@ -1484,8 +1484,25 @@ async function runOAuthSession(session) {
     ? `<p class="notice">${Modal.escape(session.notice)}</p>`
     : "";
 
-  const body =
-    session.flow === "device"
+  /**
+   * Three ways a login can finish, and the body has to match the one running.
+   *
+   * `manualCompletion` is the server saying it will never receive the redirect:
+   * the provider's client only accepts a loopback address, which resolves on the
+   * *user's* machine, so they approve there and paste the URL back. Polling would
+   * wait forever, so this branch swaps the spinner for an input.
+   */
+  const body = session.manualCompletion
+    ? `${notice}
+       <p>${article(provider?.name || "provider")} ${Modal.escape(provider?.name || "provider")} sign-in has opened in a new tab. Approve access there.</p>
+       <p>Your browser will then try to open a <span class="mono">localhost</span> address and show an error — <strong>that is expected</strong>, because nothing is listening on your machine. Copy the full URL from the address bar and paste it here.</p>
+       <p class="field-hint">If nothing opened, <a href="${session.authUrl}" target="_blank" rel="noopener">open the sign-in page</a>.</p>
+       <div class="field">
+         <label for="oauthPasted">Redirected URL</label>
+         <input type="text" id="oauthPasted" placeholder="http://localhost:51121/callback?code=…" autocomplete="off" spellcheck="false">
+       </div>
+       <p class="field-hint" id="oauthStatus"></p>`
+    : session.flow === "device"
       ? `${notice}
          <p>Open <a href="${session.verificationUri}" target="_blank" rel="noopener">${new URL(session.verificationUri).host}</a> and enter this code:</p>
          <div class="big-code">${Modal.escape(session.userCode)}</div>
@@ -1501,8 +1518,45 @@ async function runOAuthSession(session) {
     title: `Sign in to ${provider?.name || session.provider}`,
     body,
     dismissable: false,
-    buttons: [{ label: "Cancel", variant: "ghost", value: null }],
+    buttons: session.manualCompletion
+      ? [
+          { label: "Cancel", variant: "ghost", value: null },
+          {
+            label: "Finish sign-in",
+            variant: "primary",
+            async onClick(bodyEl) {
+              const input = bodyEl.querySelector("#oauthPasted");
+              const status = bodyEl.querySelector("#oauthStatus");
+              const pasted = input?.value.trim();
+              if (!pasted) {
+                Toast.show("Paste the URL you were redirected to.", "err");
+                return Modal.KEEP_OPEN;
+              }
+              status.innerHTML = '<span class="spinner"></span> Completing sign-in…';
+              try {
+                await apiPost(`/oauth/session/${session.id}/complete`, { url: pasted });
+              } catch (error) {
+                // Left open on purpose: the code may be a partial paste, and
+                // retyping it is the whole fix.
+                status.textContent = "";
+                Toast.err(error.message);
+                return Modal.KEEP_OPEN;
+              }
+              stopped = true;
+              Toast.ok("Signed in — connection created.");
+              await refreshAll();
+              return true;
+            },
+          },
+        ]
+      : [{ label: "Cancel", variant: "ghost", value: null }],
     onMount: (bodyEl, { close }) => {
+      // Nothing will arrive on its own, so there is nothing to poll for.
+      if (session.manualCompletion) {
+        setTimeout(() => bodyEl.querySelector("#oauthPasted")?.focus(), 60);
+        return;
+      }
+
       const interval = Math.max(2, session.interval || 3) * 1000;
 
       const poll = async () => {

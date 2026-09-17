@@ -24,6 +24,7 @@ import {
   startReauth,
   pollLogin,
   completeCallback,
+  completeManualLogin,
   cancelLogin,
   publicSession,
 } from "../src/services/oauthService.js";
@@ -665,20 +666,103 @@ try {
     check("the redirect is the callback the browser can open", (authUrl.searchParams.get("redirect_uri") ?? "").endsWith("/api/oauth/callback"), authUrl.searchParams.get("redirect_uri") ?? "");
   }
 
-  // Gemini CLI's installed-app client is not registered as a Google TV/device
-  // client, so /device/code returns "Invalid client type". A public VPS must
-  // fail clearly instead of showing a device code that cannot work.
+  /**
+   * On a public URL the login is finished by hand.
+   *
+   * This client is not registered as a Google TV/device client — `/device/code`
+   * answers "Invalid client type" — so there is no fallback grant, and the
+   * redirect can only be a loopback address that resolves on the *user's*
+   * machine. The code is therefore pasted back, and what matters here is that
+   * the URL actually offered to Google is that loopback one rather than
+   * brouter's own public callback (which Google would reject outright).
+   */
   {
-    const gcli = getRegistryEntry("geminicli")!;
     const originalPublic = config.PUBLIC_URL;
     try {
       (config as any).PUBLIC_URL = "https://router.example.test";
-      let error: any;
-      try { await startLogin("geminicli", "gcli-public-device-test"); } catch (cause) { error = cause; }
-      check("Gemini CLI refuses public account login clearly", /cannot run on a public server/i.test(error?.message ?? ""), error?.message ?? "");
+
+      const session = await startLogin("geminicli", "gcli-public-manual-test");
+      const authUrl = new URL(session.authUrl!);
+      const redirectUri = authUrl.searchParams.get("redirect_uri") ?? "";
+
+      check("a public deployment starts the login instead of refusing", session.status === "pending", session.status);
+      check("it asks for a manual completion", session.manualCompletion === true, String(session.manualCompletion));
+      check("the redirect it quotes is the loopback one", /^http:\/\/localhost:51121\/callback$/.test(redirectUri), redirectUri);
+      check("not brouter's own public callback", !redirectUri.includes("router.example.test"), redirectUri);
+      check("and it says why the user has to paste", /paste/i.test(session.notice ?? ""), session.notice ?? "");
+
+      cancelLogin(session.id);
     } finally {
       (config as any).PUBLIC_URL = originalPublic;
     }
+  }
+
+  // Locally the same provider uses brouter's own callback, so the manual step
+  // must not appear where the redirect can actually be received.
+  {
+    const local = await startLogin("geminicli", "gcli-local-test");
+    check("a local deployment does not ask for a paste", !local.manualCompletion, String(local.manualCompletion));
+    check("it quotes a redirect ending at our callback", new URL(local.authUrl!).searchParams.get("redirect_uri")?.endsWith("/api/oauth/callback") === true);
+    cancelLogin(local.id);
+  }
+
+  /**
+   * What the user pastes is read leniently, and a miscopy says so.
+   *
+   * A redirect to a dead loopback port leaves the browser on an error page, so
+   * people copy whatever is visible: sometimes the whole URL, sometimes just the
+   * code. Both have to work. A wrong paste has to be distinguishable from a
+   * right one, or the only feedback is a token-endpoint error that names none of
+   * it.
+   */
+  {
+    const originalPublic = config.PUBLIC_URL;
+    (config as any).PUBLIC_URL = "https://router.example.test";
+    try {
+      /** A session that is pending but whose exchange will fail — no real code. */
+      const session = await startLogin("geminicli", "gcli-paste-test");
+
+      const rejected = async (pasted: string) => {
+        try {
+          await completeManualLogin(session.id, pasted);
+          return "";
+        } catch (error: any) {
+          return error.message;
+        }
+      };
+
+      check("an empty paste is refused", /no authorization code found/i.test(await rejected("   ")), "empty");
+      check("a URL with no code is refused", /no authorization code found/i.test(await rejected("http://localhost:51121/callback")), "no code");
+      check("a URL from another login is refused", /different sign-in/i.test(await rejected("http://localhost:51121/callback?code=abc&state=someone-elses")), "wrong state");
+
+      // A bare code has no state to check and must reach the exchange, which is
+      // where it fails against a provider that is not reachable — proof it got
+      // that far rather than being rejected on the way in.
+      const bareCodeError = await rejected("a-bare-code-value");
+      check("a bare code is attempted, not rejected up front", !/no authorization code|cannot reach|different sign-in/i.test(bareCodeError), bareCodeError.slice(0, 90));
+
+      // The full URL, state and all, is the paste that should get furthest.
+      const goodUrlError = await rejected(`http://localhost:51121/callback?code=abc&state=${session.state}`);
+      check("a well-formed paste is attempted too", !/no authorization code|different sign-in/i.test(goodUrlError), goodUrlError.slice(0, 90));
+
+      cancelLogin(session.id);
+    } finally {
+      (config as any).PUBLIC_URL = originalPublic;
+    }
+  }
+
+  // A login that is not waiting on a paste must not accept one — this is the
+  // local case, where the redirect is received normally.
+  {
+    const local = await startLogin("geminicli", "gcli-no-paste");
+    let notManual = "";
+    try {
+      await completeManualLogin(local.id, `http://localhost:51121/callback?code=x&state=${local.state}`);
+    } catch (error: any) {
+      notManual = error.message;
+    }
+    check("a login that does not take a paste refuses it", /does not take a pasted code/i.test(notManual), notManual.slice(0, 90));
+    cancelLogin(local.id);
   }
 
   // ── a redirect the provider pins to one port ──────────────────────────────

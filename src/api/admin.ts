@@ -877,6 +877,39 @@ admin.delete("/oauth/session/:id", async (c) => {
   return c.json({ success: true });
 });
 
+/**
+ * Finish a login whose redirect could not reach this server.
+ *
+ * Used when brouter runs behind a public domain and the provider's client only
+ * accepts a loopback redirect, so the browser lands on the user's own machine.
+ * The dashboard shows a paste box and posts whatever they copied here.
+ *
+ * The pasted value is never logged: it carries an authorization code, and a code
+ * is a short-lived credential even though PKCE means it is useless on its own.
+ */
+admin.post("/oauth/session/:id/complete", async (c) => {
+  const svc = await import("../services/oauthService.js");
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const pasted = String(data.url ?? data.code ?? "").trim();
+  if (!pasted) {
+    return c.json({ error: "Paste the URL you were redirected to." }, 400);
+  }
+
+  try {
+    const session = await svc.completeManualLogin(c.req.param("id"), pasted);
+    // A failed exchange is a session state, not a transport error — the
+    // dashboard renders it the same way it renders a failed poll.
+    if (session.status === "error") {
+      return c.json({ error: session.error || "Sign-in failed" }, 400);
+    }
+    return c.json(svc.publicSession(session));
+  } catch (error: any) {
+    return c.json({ error: error.message }, 400);
+  }
+});
+
 /** Browser redirect target for PKCE logins. Returns a small HTML page. */
 admin.get("/oauth/callback", async (c) => {
   const svc = await import("../services/oauthService.js");

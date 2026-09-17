@@ -30,13 +30,17 @@ export default {
     website: "https://antigravity.google",
   },
   /**
-   * Loopback redirect only works when the browser can reach brouter on localhost.
-   * On a VPS with PUBLIC_URL set to a domain, Google would reject the redirect, so
-   * prefer the device flow fallback immediately rather than opening a consent page
-   * that will error. The fallback client and scopes are identical to the PKCE flow,
-   * so either route yields the same credential.
+   * Two ways in, depending on where brouter runs.
+   *
+   * Locally the loopback listener catches Google's redirect directly. Behind a
+   * public domain it cannot — the client is registered as an installed app, so
+   * Google only accepts `http://localhost:PORT`, and that resolves on the
+   * *user's* machine. There is no device grant to fall back to either: this
+   * client type answers `/device/code` with `401 Invalid client type`. So the
+   * user approves in their own browser and pastes the URL they land on back into
+   * the dashboard; see `publicDeployment: "manual"` below.
    */
-  note: "Signs in with your Google account (via the Antigravity client) and uses its Gemini Code Assist quota. This installed-app login requires a localhost callback and is unavailable when brouter runs behind a public domain; use a Gemini API key on a server.",
+  note: "Signs in with your Google account (via the Antigravity client) and uses its Gemini Code Assist quota. On a server, approve the sign-in in your own browser and paste the URL you land on back into the dashboard.",
   transport: {
     /**
      * The `daily-` host, not the plain one, and this is not a preference.
@@ -65,9 +69,23 @@ export default {
     executor: "geminicli",
   },
   oauth: {
-    // This is a desktop installed-app client, not Google's special TV/device
-    // client. Sending it to /device/code yields 401 "Invalid client type".
-    publicDeployment: "unsupported",
+    /**
+     * A desktop installed-app client, not Google's special TV/device client.
+     * Sending it to /device/code yields `401 Invalid client type`, so there is
+     * no device grant to fall back on and the pasted-URL flow is the only way in
+     * from a server.
+     */
+    publicDeployment: "manual",
+    /**
+     * The URI quoted to Google. Port 51121 is the one Antigravity's own CLI
+     * listens on, and a Google desktop client accepts any loopback port
+     * (RFC 8252 §7.3), so this is the value known to work.
+     *
+     * Nothing listens here on a server, and that is fine — the browser fails to
+     * open the page and the user copies the URL out of the address bar, which is
+     * what `completeManualLogin` expects.
+     */
+    manualRedirect: { port: 51121, path: "/callback", host: "localhost" },
     flow: "pkce",
     authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
     tokenUrl: "https://oauth2.googleapis.com/token",
@@ -98,12 +116,13 @@ export default {
       prompt: "consent",
     },
     /**
-     * A device flow fallback for when brouter runs on a VPS or behind a public
-     * domain (PUBLIC_URL is not localhost). The PKCE flow above only works when
-     * the browser can reach brouter on 127.0.0.1 or localhost — Google rejects
-     * any other redirect for this installed-app client. Device flow shows a code
-     * in the dashboard; you visit google.com/device from any browser, paste it,
-     * and authorize. The same Antigravity client supports both flows.
+     * No `fallback` here, deliberately.
+     *
+     * One used to be described in this spot but was never written: this client
+     * type has no device grant to fall back to (`/device/code` answers `401
+     * Invalid client type`), so a device fallback could only have produced a
+     * login that failed one step later with a more confusing message. The
+     * server case is handled by `publicDeployment: "manual"` instead.
      */
   },
   /**

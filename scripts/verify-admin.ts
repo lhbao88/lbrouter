@@ -187,7 +187,14 @@ check(
   // Pasting a raw Google access token would work for an hour and then die with
   // no way to refresh it, so the key field is deliberately not offered.
   check("and only as a login", JSON.stringify(gcli?.authTypes) === '["oauth"]', JSON.stringify(gcli?.authTypes));
-  check("with the loopback caveat spelled out", /127\.0\.0\.1|localhost/.test(gcli?.note ?? ""), gcli?.note);
+  /**
+   * The note has to tell the user what to do about the loopback redirect.
+   *
+   * It used to say the login was impossible on a server, which is no longer
+   * true: the redirect still cannot be received there, but the URL can be
+   * pasted back, so the note names that step instead.
+   */
+  check("with the extra step spelled out", /paste/i.test(gcli?.note ?? ""), gcli?.note);
   /**
    * Code Assist has no `GET /models`, so this was false for a long time and the
    * UI hid the scan button. It has a catalogue — `:fetchAvailableModels`, a POST

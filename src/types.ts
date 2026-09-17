@@ -198,8 +198,28 @@ export interface ProviderOAuthConfig {
    * How a login behaves when brouter is hosted at a public URL. Some installed
    * app clients are pinned to localhost; only choose a device fallback when the
    * provider's client is actually registered for that grant.
+   *
+   * "manual" is for the client that is pinned to localhost *and* has no device
+   * grant: the consent page is opened on the user's own machine, the redirect
+   * lands on their loopback (where nothing is listening, which is expected), and
+   * they paste the URL they landed on back into the dashboard. Requires
+   * `manualRedirect` to say which URI that will be. See `completeManualLogin`.
    */
-  publicDeployment?: "device" | "unsupported";
+  publicDeployment?: "device" | "unsupported" | "manual";
+  /**
+   * The redirect URI used by a "manual" public deployment.
+   *
+   * It has to be a loopback address even though nothing listens on it: the
+   * client was registered as an installed app, and Google only accepts
+   * `http://localhost:PORT` for those — a port the browser on the user's own
+   * machine will fail to reach, which is exactly why the URL is pasted back by
+   * hand rather than delivered to a listener here.
+   *
+   * The port must be one the client's registration accepts. For GCIS/Google
+   * desktop clients any loopback port is allowed (RFC 8252 §7.3), so matching
+   * the port the provider's own CLI uses is the safe choice.
+   */
+  manualRedirect?: { port: number; path: string; host?: string };
   /**
    * A second grant to try when this one cannot even be started.
    *
@@ -463,6 +483,12 @@ export interface OAuthSession {
   state?: string;
   redirectUri?: string;
   authUrl?: string;
+  /**
+   * True when the user has to hand back the redirect URL themselves because
+   * nothing here can receive it. The dashboard shows a paste box instead of a
+   * spinner, and `completeManualLogin` finishes the session.
+   */
+  manualCompletion?: boolean;
   // device
   deviceCode?: string;
   userCode?: string;

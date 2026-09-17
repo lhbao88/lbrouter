@@ -111,6 +111,19 @@ export async function startLogin(
     );
   }
 
+  /**
+   * A client pinned to localhost with no device grant is finished by hand.
+   *
+   * The consent page opens on the user's own machine, so Google's redirect goes
+   * to *their* loopback and never reaches this server. Nothing can catch it —
+   * but the URL it lands on carries the code, and the user can copy that back.
+   * PKCE is what makes this safe to accept: the `code_verifier` never leaves
+   * here, so a code that leaks into a browser history is still useless to
+   * anyone else.
+   */
+  session.manualCompletion =
+    isPublicDeployment() && entry.oauth.publicDeployment === "manual";
+
   try {
     /**
      * Installed-app OAuth clients used by Gemini CLI and Codex only allow a
@@ -208,6 +221,20 @@ async function beginGrant(
       ({ code, state }) => finishLoopback(session.id, code, state),
       (error: Error) => failSession(session.id, error.message)
     );
+  } else if (session.manualCompletion && oauth.manualRedirect) {
+    /**
+     * Quoted to the provider, never listened on.
+     *
+     * It has to be a loopback URI because the client is registered as an
+     * installed app and Google allows it nothing else — but it resolves on the
+     * *user's* machine, where nothing is waiting. That is the point rather than a
+     * shortcoming: the resulting URL is what they paste back.
+     */
+    const { port, path, host } = oauth.manualRedirect;
+    const normalisedPath = path.startsWith("/") ? path : `/${path}`;
+    session.redirectUri = `http://${host ?? "localhost"}:${port}${normalisedPath}`;
+    session.notice =
+      "Approve the sign-in in your browser, then paste the URL you land on back here — this server cannot receive it directly.";
   } else {
     session.redirectUri = redirectUriFor();
   }
@@ -362,6 +389,95 @@ export async function completeCallback(
 }
 
 /**
+ * Finish a PKCE login from a URL the user copied out of their browser.
+ *
+ * Used when brouter runs behind a public domain and the provider's client only
+ * accepts a loopback redirect, so the code lands on the user's own machine. They
+ * paste either the whole redirect URL or just the code; both are accepted,
+ * because a redirect to a dead loopback port shows a browser error page and
+ * some people copy only the visible part.
+ *
+ * The state is checked whenever the paste carries one — it is what ties the code
+ * to this session, and a mismatched state is the signature of a response meant
+ * for a different login. A bare code has no state to check, which is safe here
+ * because the code is only exchangeable with the `code_verifier` held by the
+ * session it belongs to.
+ */
+export async function completeManualLogin(
+  id: string,
+  pasted: string
+): Promise<OAuthSession> {
+  const session = getSession(id);
+  if (!session) throw new Error("Login session expired — start again");
+  if (session.status === "error") throw new Error(session.error || "This login already failed");
+  if (!session.manualCompletion) {
+    throw new Error("This login does not take a pasted code");
+  }
+  if (session.status === "success") return session;
+
+  const { code, state, error } = parseRedirectInput(pasted, session.redirectUri);
+
+  if (error) {
+    session.status = "error";
+    session.error = error;
+    return session;
+  }
+  if (!code) {
+    throw new Error(
+      "No authorization code found in that. Paste the full URL from the address bar of the page you were redirected to."
+    );
+  }
+  if (state && state !== session.state) {
+    throw new Error("That URL belongs to a different sign-in attempt — start again.");
+  }
+
+  return completeCallback(session.state!, code);
+}
+
+/**
+ * Pull `code`, `state` and `error` out of whatever the user pasted.
+ *
+ * Accepts a full URL, a `?query` fragment, or a bare code — the three things
+ * someone actually copies. Anything that is not clearly a URL is treated as a
+ * bare code rather than rejected, since an authorization code has no structure
+ * to validate against and a false "that is not a URL" would be a dead end.
+ */
+function parseRedirectInput(
+  pasted: string,
+  redirectUri: string | undefined
+): { code?: string; state?: string; error?: string } {
+  const raw = pasted.trim();
+  if (!raw) return {};
+
+  const tryParams = (text: string): URLSearchParams | null => {
+    try {
+      // A bare query string parses against any base; a full URL parses on its own.
+      return new URL(text, redirectUri ?? "http://localhost").searchParams;
+    } catch {
+      return null;
+    }
+  };
+
+  const looksLikeUrl = /^https?:\/\//i.test(raw) || raw.startsWith("?") || raw.includes("code=") || raw.includes("error=");
+  const params = looksLikeUrl ? tryParams(raw) : null;
+
+  if (params) {
+    const error = params.get("error_description") || params.get("error");
+    if (error) return { error };
+    const code = params.get("code");
+    if (code) return { code, state: params.get("state") ?? undefined };
+  }
+
+  /**
+   * A whole URL that carries no code is a wrong paste, not a bare code — saying
+   * "no code found" is more useful than sending `https://…` to the token
+   * endpoint and reporting whatever it answers.
+   */
+  if (looksLikeUrl) return {};
+  return { code: raw };
+}
+
+/**
  * Store the tokens as a connection. When the session was started to re-authorise
  * an existing connection, update that one instead of creating a duplicate.
  */
@@ -449,5 +565,11 @@ export function publicSession(session: OAuthSession) {
      * sign-in and got a device code deserves to know what happened.
      */
     notice: session.notice,
+    /**
+     * The dashboard shows a paste box rather than a spinner when this is set —
+     * nothing here will ever receive the redirect, so waiting for it would hang
+     * until the session expired.
+     */
+    manualCompletion: session.manualCompletion === true,
   };
 }

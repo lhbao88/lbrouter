@@ -16,6 +16,14 @@
       "port": 20180,
       "autoPort": false,
       "url": "http://127.0.0.1:20180"
+    },
+    {
+      "name": "brouter-public",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["tsx", "src/index.ts"],
+      "port": 20181,
+      "autoPort": false,
+      "url": "http://127.0.0.1:20181"
     }
   ]
 }
