@@ -206,6 +206,21 @@ select { cursor: pointer; appearance: none;
   font-size: 12.5px;
 }
 
+/**
+ * Caveats that belong to the provider rather than to one account.
+ *
+ * They used to be repeated on every card — the same sentence as many times as
+ * there are keys, which says nothing new and buries the card's own state, its
+ * cooldown and last error, under text that never varies. Stated once above the
+ * list they read as what they are: properties of the provider, applying to
+ * every account underneath.
+ */
+.provider-notices { margin-bottom: 14px; }
+/* The note already carries its own top margin; inside this block it is the
+   first thing, so that margin would push it away from the header it follows. */
+.provider-notices .card-note { margin-top: 0; }
+.provider-notices .card-note + .tos-warning { margin-top: 10px; }
+
 .provider-dot {
   width: 9px; height: 9px;
   border-radius: 50%;

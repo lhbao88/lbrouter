@@ -381,7 +381,24 @@ function providerDetail(group) {
         ${provider?.oauth ? `<button type="button" class="btn btn-ghost btn-sm" onclick="addAccountForGroup(${index})">Add account</button>` : ""}
       </span>
     </div>
+    ${providerNotices(provider)}
     <div class="cards">${group.conns.map(connectionCard).join("")}</div>`;
+}
+
+/**
+ * The caveats that belong to a provider rather than to one of its accounts.
+ *
+ * Rendered once, above the list, because that is what they describe: the note
+ * is advice about connecting this provider at all, and the terms warning is
+ * about what every one of its accounts is doing. Printed per card they were the
+ * same sentence repeated for each key, which buries the card's own state — its
+ * cooldown, its last error — under text that never varies.
+ */
+function providerNotices(provider) {
+  const note = provider?.note ? `<div class="card-note">${Modal.escape(provider.note)}</div>` : "";
+  const tos = tosBlock(provider);
+  if (!note && !tos) return "";
+  return `<div class="provider-notices">${note}${tos}</div>`;
 }
 
 function openProviderGroup(index) {
@@ -582,8 +599,6 @@ function connectionCard(conn) {
           </div>
         </div>
         ${!conn.hasCredentials ? '<div class="card-note">No usable credential stored. Edit this connection and enter the key again.</div>' : ""}
-        ${providerOf(conn.provider)?.note ? `<div class="card-note">${Modal.escape(providerOf(conn.provider).note)}</div>` : ""}
-        ${providerOf(conn.provider)?.tosWarning ? tosBlock(providerOf(conn.provider)) : ""}
         ${cooling ? `<div class="card-note">In cooldown until ${new Date(conn.cooldownUntil).toLocaleTimeString()} — it will be skipped until then. <a href="#" onclick="clearCooldown('${conn.id}');return false">Clear now</a></div>` : ""}
         ${conn.lastError ? `<div class="card-error">${Modal.escape(conn.lastError)}</div>` : ""}
         ${chipRow(conn)}
