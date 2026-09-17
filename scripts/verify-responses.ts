@@ -475,6 +475,98 @@ check("the stream ends with [DONE]", textStream.text.trimEnd().endsWith("data: [
 check("streamed usage reaches the sink", textStream.usage?.promptTokens === 9 && textStream.usage?.completionTokens === 2, JSON.stringify(textStream.usage));
 
 /**
+ * A freeform call streams to an OpenAI client as an ordinary tool call.
+ *
+ * Grok and Codex declare their own tools as `custom_tool_call` items, whose
+ * payload arrives as `custom_tool_call_input.delta` rather than
+ * `function_call_arguments.delta`. Only the latter was recognised, so a call in
+ * this shape produced no `tool_calls` chunk at all: the client saw a turn that
+ * ended with nothing to act on, and an agent — with no result to work from —
+ * would call the same tool again, and again, until its turn limit ran out.
+ */
+const customCallStream = await collect(
+  sse([
+    { type: "response.created", response: { id: "resp_c", model: "grok-4.6" } },
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "custom_tool_call", id: "ctc_1", call_id: "call_1", name: "shell", status: "in_progress", input: "" },
+    },
+    { type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_1", delta: '{"cmd":"ls' },
+    { type: "response.custom_tool_call_input.delta", output_index: 0, item_id: "ctc_1", delta: '"}' },
+    { type: "response.completed", response: { id: "resp_c", model: "grok-4.6", usage: { input_tokens: 5, output_tokens: 3 } } },
+  ])
+);
+
+const customCallChunks = customCallStream.text
+  .split("\n")
+  .filter((l) => l.startsWith("data:") && !l.includes("[DONE]"))
+  .map((l) => JSON.parse(l.slice(5).trim()))
+  .flatMap((c) => c.choices?.[0]?.delta?.tool_calls ?? []);
+
+check("a custom_tool_call reaches the client as a tool call", customCallChunks.length > 0, `chunks: ${customCallChunks.length}`);
+check(
+  "the call is announced with its name",
+  customCallChunks.some((c) => c.function?.name === "shell"),
+  JSON.stringify(customCallChunks)
+);
+check(
+  "its freeform payload streams as arguments",
+  customCallChunks.map((c) => c.function?.arguments ?? "").join("") === '{"cmd":"ls"}',
+  JSON.stringify(customCallChunks.map((c) => c.function?.arguments))
+);
+check(
+  "and the turn finishes as a tool call",
+  customCallStream.text.includes('"finish_reason":"tool_calls"'),
+  customCallStream.text.slice(-160)
+);
+
+/**
+ * An upstream failure must not be dressed up as a finished answer.
+ *
+ * `response.failed` used to be appended to the assistant's text as
+ * `\n[error] …` and closed with `finish_reason: "stop"`. A client cannot tell
+ * that apart from a genuinely short reply — which is exactly what a "the answer
+ * stopped halfway" report looks like from the outside — and the non-streaming
+ * path folded it into a successful completion, so fallback never tried the next
+ * target either.
+ */
+const failedMidStream = await collect(
+  sse([
+    { type: "response.created", response: { id: "resp_f", model: "grok-4.6" } },
+    { type: "response.output_text.delta", output_index: 0, delta: "I will look at the repo" },
+    { type: "response.failed", response: { id: "resp_f", error: { message: "upstream exploded" } } },
+  ])
+);
+
+check("a failed stream does not append the error to the answer", !failedMidStream.text.includes("[error]"), failedMidStream.text);
+check(
+  "the error is reported as a stream error instead",
+  failedMidStream.text.includes('"error":{"message":"upstream exploded"'),
+  failedMidStream.text.slice(-220)
+);
+
+let assembleThrew = "";
+try {
+  await assembleCompletion(
+    getStreamTransformer("openai-responses")(
+      sse([
+        { type: "response.created", response: { id: "resp_f2", model: "grok-4.6" } },
+        { type: "response.output_text.delta", output_index: 0, delta: "partial" },
+        { type: "response.failed", response: { id: "resp_f2", error: { message: "upstream exploded" } } },
+      ])
+    )
+  );
+} catch (error: any) {
+  assembleThrew = error.message;
+}
+check(
+  "folding a failed stream back throws, so fallback can advance",
+  assembleThrew === "upstream exploded",
+  assembleThrew || "(no throw)"
+);
+
+/**
  * The freeform half of the streaming path, which Codex cannot use otherwise.
  *
  * A `custom` tool has to come back as a `custom_tool_call` finished by a

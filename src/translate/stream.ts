@@ -492,7 +492,20 @@ export async function* transformResponsesStream(
      * are streamed. A client that never receives the name cannot dispatch the
      * call no matter how complete the arguments are.
      */
-    if (type === "response.output_item.added" && event.item?.type === "function_call") {
+    /**
+     * A declared call opens the same way whichever shape it has.
+     *
+     * The Responses dialect has two item types for a tool call: `function_call`
+     * for a JSON-argument one, and `custom_tool_call` for a freeform one whose
+     * input is a raw string. Grok and Codex use the custom form for their own
+     * tools, so matching only `function_call` dropped every such call on the
+     * floor: the client was never told a call existed, and — with nothing else
+     * to act on — an agent would retry the same tool until its turn ran out.
+     */
+    if (
+      type === "response.output_item.added" &&
+      (event.item?.type === "function_call" || event.item?.type === "custom_tool_call")
+    ) {
       const index = nextToolIndex++;
       toolIndex.set(event.output_index ?? index, index);
       sawToolCall = true;
@@ -514,7 +527,18 @@ export async function* transformResponsesStream(
       continue;
     }
 
-    if (type === "response.function_call_arguments.delta" && event.delta) {
+    /**
+     * The payload of a custom call streams under its own event name.
+     *
+     * `custom_tool_call_input.delta` carries exactly what
+     * `function_call_arguments.delta` carries for a JSON call — the caller sees
+     * both as `arguments` — so the only thing that differed was the name.
+     */
+    if (
+      (type === "response.function_call_arguments.delta" ||
+        type === "response.custom_tool_call_input.delta") &&
+      event.delta
+    ) {
       // An unannounced item still needs a stable slot rather than being dropped.
       let index = toolIndex.get(event.output_index ?? -1);
       if (index === undefined) {
@@ -553,9 +577,37 @@ export async function* transformResponsesStream(
     if (type === "response.failed" || type === "error" || type === "response.cancelled") {
       const message =
         event.response?.error?.message || event.message || event.error?.message || "stream failed";
+      /**
+       * Reported as a failure, not appended to the answer.
+       *
+       * Writing it into `content` and closing with `finish_reason: "stop"` made
+       * an upstream failure indistinguishable from a short but complete answer —
+       * the very symptom of a reply that stops mid-sentence with no explanation.
+       * A client cannot retry, log, or even notice a problem it was told was a
+       * normal ending.
+       *
+       * The error travels on its own `error` field, which OpenAI clients surface
+       * as a stream error, and the finish reason says what actually happened.
+       */
       const first = open();
       if (first) yield first;
-      yield chunk({ content: `\n[error] ${message}` }, null);
+      /**
+       * The finish reason stays a standard value, and the error rides beside it.
+       *
+       * `finish_reason` is an enum every client switches on, and an unrecognised
+       * member is not uniformly handled — some drop the chunk, some treat it as
+       * an unknown stop. `error` is the field OpenAI's own SDKs check, and it is
+       * what the assembler below reads, so the failure is unambiguous without
+       * asking a client to understand a reason it has never seen.
+       */
+      yield `data: ${JSON.stringify({
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        error: { message, type: "upstream_error" },
+      })}\n\n`;
       finishReason = "stop";
       break;
     }
@@ -839,6 +891,19 @@ export async function assembleCompletion(chunks: AsyncGenerator<string>): Promis
     if (chunk.model) model = chunk.model;
     if (chunk.created) created = chunk.created;
     if (chunk.usage) usage = chunk.usage;
+
+    /**
+     * A chunk-level error ends the assembly as a failure.
+     *
+     * The transformers report an upstream failure this way rather than by
+     * appending it to the text, so a caller folding a stream back into one
+     * object has to notice it — otherwise a failed turn would be returned as a
+     * short but successful completion, and fallback would never consider the
+     * next target.
+     */
+    if (chunk.error) {
+      throw new Error(chunk.error.message || "upstream stream failed");
+    }
 
     const choice = chunk.choices?.[0];
     if (!choice) return;
