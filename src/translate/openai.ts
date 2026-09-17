@@ -172,14 +172,38 @@ export function toOpenAI(canonical: CanonicalRequest, defaultReasoningEffort?: s
 }
 
 /**
+ * Read token counts off an OpenAI-shaped `usage` object.
+ *
+ * Both spellings are accepted because both are sent. The OpenAI dialect calls
+ * them `prompt_tokens`/`completion_tokens`, the Anthropic one
+ * `input_tokens`/`output_tokens`, and an OpenAI-compatible relay is frequently a
+ * thin wrapper over a non-OpenAI backend that forwards whichever its own
+ * provider produced. Reading only the OpenAI pair made those endpoints log zero
+ * tokens on every request — the usage was in the reply, and nothing looked at
+ * it.
+ *
+ * `??` rather than `||` would not matter here (a count of 0 reads the same
+ * either way), but the alternatives must not mask a real 0 by falling through
+ * to the other spelling, so each pair is resolved on `undefined` alone.
+ */
+export function readUsage(usage: any): { promptTokens: number; completionTokens: number } {
+  if (!usage || typeof usage !== "object") return { promptTokens: 0, completionTokens: 0 };
+
+  const prompt = usage.prompt_tokens ?? usage.input_tokens;
+  const completion = usage.completion_tokens ?? usage.output_tokens;
+
+  return {
+    promptTokens: typeof prompt === "number" ? prompt : 0,
+    completionTokens: typeof completion === "number" ? completion : 0,
+  };
+}
+
+/**
  * Parse OpenAI response → canonical usage
  */
 export function parseOpenAIUsage(response: any): {
   promptTokens: number;
   completionTokens: number;
 } {
-  return {
-    promptTokens: response.usage?.prompt_tokens || 0,
-    completionTokens: response.usage?.completion_tokens || 0,
-  };
+  return readUsage(response?.usage);
 }

@@ -376,11 +376,23 @@ check("a reasoning summary is surfaced", chat.choices[0].message.reasoning_conte
 check("usage is remapped to prompt/completion", chat.usage?.prompt_tokens === 11 && chat.usage?.completion_tokens === 7, JSON.stringify(chat.usage));
 check("finish_reason is stop", chat.choices[0].finish_reason === "stop");
 
-// The token counters are named differently; reading them with the chat parser
-// logged zero for every request.
+/**
+ * The token counters are named differently between the two dialects, and the
+ * dispatcher picks the reader for the format it was told about.
+ *
+ * Both readers now understand both spellings, so asking the wrong one still
+ * yields the right numbers rather than zero. That matters because a format is
+ * not always reported accurately end to end: a compatible endpoint can relay a
+ * non-OpenAI backend's counts under the Anthropic names on an OpenAI-shaped
+ * reply, and the counts were being dropped.
+ */
 const usage = parseUsage(completed, "openai-responses");
 check("usage parses through the dispatcher", usage.promptTokens === 11 && usage.completionTokens === 7, JSON.stringify(usage));
-check("the chat parser would have read zero", parseUsage(completed, "openai").promptTokens === 0);
+check(
+  "and the chat reader also finds them under the other spelling",
+  parseUsage(completed, "openai").promptTokens === 11 && parseUsage(completed, "openai").completionTokens === 7,
+  JSON.stringify(parseUsage(completed, "openai"))
+);
 
 const toolReply = fromResponses({
   id: "resp_2",

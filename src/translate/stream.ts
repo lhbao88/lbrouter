@@ -4,6 +4,7 @@
 
 import type { ToolIdentity } from "../types.js";
 import { identityFor, unwrapCustomToolInput } from "./responsesTools.js";
+import { readUsage } from "./openai.js";
 
 /**
  * Parse an SSE byte stream into events.
@@ -168,8 +169,9 @@ export async function* transformOpenAIToClaudeStream(
     if (payload.id) id = payload.id.replace(/^chatcmpl/, "msg");
     if (payload.model) responseModel = payload.model;
     if (payload.usage) {
-      inputTokens = payload.usage.prompt_tokens ?? inputTokens;
-      outputTokens = payload.usage.completion_tokens ?? outputTokens;
+      const counted = readUsage(payload.usage);
+      if (counted.promptTokens) inputTokens = counted.promptTokens;
+      if (counted.completionTokens) outputTokens = counted.completionTokens;
     }
 
     const choice = payload.choices?.[0];
@@ -555,8 +557,15 @@ export async function* transformResponsesStream(
 
     if (type === "response.completed" || type === "response.incomplete") {
       const payload = event.response ?? {};
-      promptTokens = payload.usage?.input_tokens ?? promptTokens;
-      completionTokens = payload.usage?.output_tokens ?? completionTokens;
+      if (payload.usage) {
+        const counted = readUsage(payload.usage);
+        // A completed event that reports nothing must not wipe what an earlier
+        // event already reported, so each half only moves when it is present.
+        if (counted.promptTokens || counted.completionTokens) {
+          promptTokens = counted.promptTokens;
+          completionTokens = counted.completionTokens;
+        }
+      }
       const reason = payload.incomplete_details?.reason;
       finishReason =
         reason === "max_output_tokens"
@@ -989,12 +998,9 @@ export async function* passOpenAIStream(
     try {
       const parsed = JSON.parse(payload);
       // The usage chunk arrives last and carries an empty choices array.
-      if (parsed?.usage) {
-        usage = {
-          promptTokens: parsed.usage.prompt_tokens ?? 0,
-          completionTokens: parsed.usage.completion_tokens ?? 0,
-        };
-      }
+      // `readUsage` accepts either spelling — some compatible gateways forward
+      // the Anthropic pair on an OpenAI-shaped stream.
+      if (parsed?.usage) usage = readUsage(parsed.usage);
     } catch {
       // A partial or non-JSON payload tells us nothing about usage.
     }

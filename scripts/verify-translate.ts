@@ -8,7 +8,7 @@
  * rejected every request for a missing max_tokens, and Gemini could not accept
  * a single request because the executor put `model` in the body.
  */
-import { translateRequest, translateResponse } from "../src/translate/index.js";
+import { translateRequest, translateResponse, parseUsage } from "../src/translate/index.js";
 import { fromOpenAI, toOpenAI, contentToText } from "../src/translate/openai.js";
 import { fromClaudeRequest, toClaude, fromClaude, toClaudeMessage } from "../src/translate/claude.js";
 import { toGemini, fromGemini } from "../src/translate/gemini.js";
@@ -320,6 +320,23 @@ const claudeBody = claudeExec.transformRequest("claude-x", toClaude(fromOpenAI(b
 check("claude body gets model and stream", claudeBody.model === "claude-x" && claudeBody.stream === false);
 
 // ── Response translation dispatch ──────────────────────────────────────────
+
+/**
+ * Token counts are read under either spelling.
+ *
+ * An OpenAI-compatible endpoint is often a thin relay over a non-OpenAI
+ * backend, so it can forward the Anthropic pair (`input_tokens`/
+ * `output_tokens`) on an otherwise OpenAI-shaped reply. Reading only
+ * `prompt_tokens`/`completion_tokens` logged zero tokens for every request to
+ * such an endpoint — the counts were in the reply, and nothing looked at them.
+ */
+const usageFrom = (usage: any) => parseUsage({ usage }, "openai");
+
+check("openai usage is read", usageFrom({ prompt_tokens: 10, completion_tokens: 4 }).promptTokens === 10 && usageFrom({ prompt_tokens: 10, completion_tokens: 4 }).completionTokens === 4);
+check("the anthropic spelling is read too", usageFrom({ input_tokens: 12, output_tokens: 5 }).promptTokens === 12 && usageFrom({ input_tokens: 12, output_tokens: 5 }).completionTokens === 5);
+check("a genuine zero is not overwritten", usageFrom({ prompt_tokens: 0, input_tokens: 9 }).promptTokens === 0, String(usageFrom({ prompt_tokens: 0, input_tokens: 9 }).promptTokens));
+check("missing usage is zero, not a crash", usageFrom(undefined).promptTokens === 0 && usageFrom({}).completionTokens === 0);
+check("a non-numeric count does not leak through", usageFrom({ prompt_tokens: "lots" }).promptTokens === 0);
 
 check("openai responses pass through untouched", translateResponse({ id: "x" }, "openai").id === "x");
 check("claude responses are converted", translateResponse({ id: "m", content: [{ type: "text", text: "hi" }], usage: {} }, "claude").object === "chat.completion");
