@@ -1292,6 +1292,43 @@ function validateComboMember(model: unknown): string | null {
   return null;
 }
 
+/**
+ * Re-point stored weights at the models they were set for, after the model list
+ * has been reordered.
+ *
+ * `weights` is index-aligned with `models` (see `Combo` in types.ts), so a
+ * reorder silently re-attaches every weight to whatever model now sits at that
+ * index. That is not a cosmetic mix-up: a weight is a share of traffic, so
+ * moving the cheap model to the front could hand it the paid account's 10×
+ * share — the exact thing the user was trying to avoid. Nothing enforced the
+ * pairing before, and the dashboard now lets the list be reordered, so this
+ * runs whenever the order changes without new weights being supplied.
+ *
+ * Matched by model value, not by position, which is what makes it survive both
+ * a reorder and an addition; a model with no prior weight defaults to 1, the
+ * same default a freshly added one gets everywhere else. Duplicate members are
+ * matched in order, so a list that repeats a model keeps each repeat's weight.
+ */
+function realignWeights(
+  previousModels: string[],
+  previousWeights: number[] | undefined,
+  nextModels: string[]
+): number[] | undefined {
+  if (!previousWeights) return previousWeights;
+
+  const remaining = previousModels.map((model, index) => ({
+    model,
+    weight: previousWeights[index],
+  }));
+
+  return nextModels.map((model) => {
+    const at = remaining.findIndex((entry) => entry.model === model);
+    if (at === -1) return 1;
+    const [entry] = remaining.splice(at, 1);
+    return entry.weight ?? 1;
+  });
+}
+
 function validateCombo(data: any, existing?: any): string | null {
   const strategy = data.strategy ?? existing?.strategy;
   if (!STRATEGIES.includes(strategy)) {
@@ -1372,6 +1409,23 @@ admin.patch("/combos/:name", async (c) => {
 
     const data = await readJson(c);
     if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+    /**
+     * Keep any stored weights attached to their own models before anything else
+     * reads them.
+     *
+     * Done here rather than at the write below because `validateCombo` checks
+     * that `weights` and `models` are the same length, and the caller did not
+     * send weights at all in this case — it sent a reordered `models` and left
+     * the rest alone. Re-pointing first means the validation sees the array
+     * that will actually be stored, and a client that only reordered models is
+     * not failed for a mismatch it did not cause. Callers that *do* send
+     * weights are left untouched: their array already names its own models.
+     */
+    const reordered = Array.isArray(data.models) && data.weights === undefined;
+    if (reordered) {
+      data.weights = realignWeights(existing.models, existing.weights, data.models);
+    }
 
     const invalid = validateCombo(data, existing);
     if (invalid) return c.json({ error: invalid }, 400);

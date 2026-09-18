@@ -733,6 +733,74 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
 
 .checklist-search { margin-bottom: 7px; }
 
+/* Ordered priority list — the combo form's model order. */
+.order-list {
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 4px;
+}
+.order-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.order-row:hover { background: var(--bg-hover); }
+.order-index {
+  flex: 0 0 18px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-faint);
+  text-align: right;
+}
+.order-row .mono {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.order-actions { margin-left: auto; display: flex; gap: 2px; flex: 0 0 auto; }
+.order-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.order-btn:hover:not(:disabled) {
+  background: var(--bg);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.order-btn:disabled { opacity: 0.28; cursor: default; }
+.order-btn.order-remove:hover:not(:disabled) { color: var(--err); }
+.order-empty { padding: 16px; text-align: center; color: var(--text-faint); font-size: 12.5px; }
+
+/* The position a model holds in its combo, shown on the combo card's chips. */
+.chip-rank {
+  display: inline-block;
+  min-width: 14px;
+  margin-right: 6px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+}
+
 .code-block {
   background: var(--bg);
   border: 1px solid var(--border-strong);

@@ -133,6 +133,12 @@ const Modal = (() => {
     }
 
     let read;
+    /**
+     * Set by field types that own their DOM, so another field can redraw them.
+     * The combo form uses it to keep its ordered list in step with the
+     * checklist beside it.
+     */
+    let refresh;
 
     if (field.type === "select") {
       const select = document.createElement("select");
@@ -150,7 +156,17 @@ const Modal = (() => {
       wrap.appendChild(select);
       read = () => select.value;
     } else if (field.type === "checklist") {
-      const selected = new Set(field.value || []);
+      /**
+       * An array, not a Set, so the picked order survives.
+       *
+       * A Set made the selection unordered, which was fine while nothing read
+       * the order — but a combo's model list *is* its priority order: the first
+       * member is the one tried first. Keeping the picks in an array lets
+       * `read()` report them the way they were ticked, which is what a
+       * newly-added member wants (last), and what the ordered list below the
+       * checklist renders from.
+       */
+      let selected = [...(field.value || [])];
       const groups = field.groups || [{ items: field.options || [] }];
       const flat = groups.flatMap((g) => g.items);
 
@@ -201,13 +217,17 @@ const Modal = (() => {
           box.type = field.single ? "radio" : "checkbox";
           if (field.single) box.name = `radio-${field.name}`;
           box.value = item.value;
-          box.checked = selected.has(item.value);
+          box.checked = selected.includes(item.value);
           box.addEventListener("change", () => {
             if (field.single) {
-              selected.clear();
-              if (box.checked) selected.add(item.value);
-            } else if (box.checked) selected.add(item.value);
-            else selected.delete(item.value);
+              selected = box.checked ? [item.value] : [];
+            } else if (box.checked) {
+              // Pushed to the end: a member added just now has no place among
+              // the existing priorities, and "last" is the neutral choice.
+              if (!selected.includes(item.value)) selected.push(item.value);
+            } else {
+              selected = selected.filter((value) => value !== item.value);
+            }
             if (field.onChange) field.onChange([...selected]);
           });
 
@@ -222,6 +242,111 @@ const Modal = (() => {
 
       wrap.appendChild(list);
       read = () => [...selected];
+    } else if (field.type === "order") {
+      /**
+       * An ordered list of what has already been picked.
+       *
+       * The checklist next to it is fine for *choosing* models but useless for
+       * ordering them: its rows sit in provider order and only re-arrange when
+       * something is ticked or unticked, so the one thing a combo needs — which
+       * model is tried first — cannot be expressed there at all.
+       *
+       * Rows carry an index, the same mono label the checklist shows, and three
+       * buttons. Buttons rather than drag-and-drop: HTML5 drag does not work on
+       * touch, and a modal that cannot be reordered on a phone is worse than one
+       * that needs a few taps. `setOrder` swaps neighbours rather than splicing,
+       * so the two moved rows keep their DOM nodes and the list does not jump.
+       */
+      let order = [...(field.value || [])];
+      const labels = field.labels || new Map();
+
+      const list = document.createElement("div");
+      list.className = "order-list";
+      wrap.appendChild(list);
+
+      const setOrder = (next) => {
+        order = next;
+        paint();
+        if (field.onChange) field.onChange([...order]);
+      };
+
+      function paint() {
+        list.innerHTML = "";
+        if (order.length === 0) {
+          list.innerHTML = `<div class="order-empty">${esc(
+            field.emptyText || "Nothing selected yet."
+          )}</div>`;
+          return;
+        }
+
+        order.forEach((value, index) => {
+          const row = document.createElement("div");
+          row.className = "order-row";
+
+          const rank = document.createElement("span");
+          rank.className = "order-index";
+          rank.textContent = String(index + 1);
+
+          const text = document.createElement("span");
+          text.className = "mono";
+          // A member saved before its provider was renamed has no label in the
+          // current catalogue; showing the raw address beats showing nothing.
+          text.textContent = labels.get(value) || value;
+
+          const actions = document.createElement("div");
+          actions.className = "order-actions";
+
+          const move = (delta, glyph, title) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "order-btn";
+            btn.textContent = glyph;
+            btn.title = title;
+            btn.setAttribute("aria-label", title);
+            btn.disabled = delta < 0 ? index === 0 : index === order.length - 1;
+            btn.addEventListener("click", () => {
+              const swap = [...order];
+              [swap[index], swap[index + delta]] = [swap[index + delta], swap[index]];
+              setOrder(swap);
+            });
+            return btn;
+          };
+
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "order-btn order-remove";
+          remove.textContent = "✕";
+          remove.title = "Remove from the combo";
+          remove.setAttribute("aria-label", "Remove from the combo");
+          remove.addEventListener("click", () =>
+            setOrder(order.filter((v) => v !== value))
+          );
+
+          actions.append(
+            move(-1, "▲", "Move up"),
+            move(1, "▼", "Move down"),
+            remove
+          );
+          row.append(rank, text, actions);
+          list.appendChild(row);
+        });
+      }
+
+      paint();
+      read = () => [...order];
+      /**
+       * Redraw from a list the caller owns.
+       *
+       * The field cannot follow the data by itself: the authoritative array
+       * lives in the form that uses it (a combo's priority order is written by
+       * the checklist too), so repainting the field's own copy showed a list
+       * that was stale the moment a box was ticked. Passing the new list in
+       * keeps the field a pure view of whatever the caller holds.
+       */
+      refresh = (next) => {
+        if (Array.isArray(next)) order = [...next];
+        paint();
+      };
     } else if (field.type === "textarea") {
       const area = document.createElement("textarea");
       area.rows = field.rows || 4;
@@ -258,7 +383,7 @@ const Modal = (() => {
       wrap.appendChild(hint);
     }
 
-    return { wrap, read };
+    return { wrap, read, refresh };
   }
 
   return {
@@ -310,10 +435,17 @@ const Modal = (() => {
       const rendered = {};
 
       fields.forEach((field) => {
-        const { wrap, read } = renderField(field);
+        const { wrap, read, refresh } = renderField(field);
         container.appendChild(wrap);
         if (field.name) {
           readers[field.name] = read;
+          /**
+           * The element, plus a `refresh` handle for fields that own their DOM.
+           * Attached to the element rather than kept in a second map so
+           * `opts.onMount` can reach a sibling field with a plain lookup:
+           * `fields.modelsOrdered.refresh()`.
+           */
+          if (refresh) wrap.refresh = refresh;
           rendered[field.name] = wrap;
         }
       });

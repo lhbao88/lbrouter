@@ -1709,7 +1709,19 @@ function renderCombos() {
       </div>
       <div class="chips">
         ${combo.models
-          .map((m, i) => `<span class="chip">${Modal.escape(m)}${combo.weights?.[i] ? ` ×${combo.weights[i]}` : ""}</span>`)
+          .map(
+            (m, i) =>
+              /*
+               * Ranked, because a combo's list is a priority order and the chips
+               * were otherwise indistinguishable from an unordered set — there
+               * was no way to see which model runs first without opening the
+               * edit dialog. Only numbered when there is more than one member;
+               * a lone "1" on every single-model combo is noise.
+               */
+              `<span class="chip">${
+                combo.models.length > 1 ? `<span class="chip-rank">${i + 1}</span>` : ""
+              }${Modal.escape(m)}${combo.weights?.[i] ? ` ×${combo.weights[i]}` : ""}</span>`
+          )
           .join("")}
       </div>
     </div>`
@@ -1768,7 +1780,38 @@ async function showEditCombo(name) {
 async function comboForm({ mode, groups, combo }) {
   const flat = groups.flatMap((g) => g.items);
   let strategy = combo?.strategy || "fallback";
-  let selected = combo?.models || [];
+  /**
+   * The saved order, and the whole point of this form: a combo's model list is
+   * its priority order — the first member is tried first. Kept as its own
+   * variable because the checklist beside it cannot express an order, so the
+   * two are synced by hand below.
+   */
+  let ordered = [...(combo?.models || [])];
+  /** Display label per value, for the ordered list; falls back to the address. */
+  const labels = new Map(flat.map((item) => [item.value, item.label || item.value]));
+
+  /**
+   * The two controls are kept in step by hand, because neither can express what
+   * the other does: the checklist picks models but has no order, the ordered
+   * list has an order but cannot reach the catalogue's groups. Each writes to
+   * `ordered`, then redraws the other.
+   *
+   * Bound in `onMount`, which is where the rendered fields first exist.
+   */
+  let checklistEl = null;
+  let orderFieldEl = null;
+
+  /** Redraw the ordered list from `ordered`, which this scope owns. */
+  function refreshOrder() {
+    orderFieldEl?.refresh?.(ordered);
+  }
+
+  /** Re-tick the checklist boxes to match `ordered`. */
+  function syncCheckboxes() {
+    checklistEl
+      ?.querySelectorAll("input[type=checkbox]")
+      .forEach((box) => (box.checked = ordered.includes(box.value)));
+  }
 
   const values = await Modal.form(
     mode === "create" ? "New combo" : `Edit @${combo.name}`,
@@ -1801,10 +1844,43 @@ async function comboForm({ mode, groups, combo }) {
         label: "Models in this combo",
         type: "checklist",
         searchable: true,
-        value: selected,
+        value: ordered,
         groups,
-        onChange: (list) => (selected = list),
-        hint: "Order follows the list above. For fallback, the first one is tried first.",
+        /**
+         * Ticking a box adds the model to the end of the priority order;
+         * unticking one drops it. The ordered list below is redrawn either way,
+         * so the two controls can never disagree about what is selected.
+         */
+        onChange: (list) => {
+          ordered = [
+            ...ordered.filter((value) => list.includes(value)),
+            ...list.filter((value) => !ordered.includes(value)),
+          ];
+          refreshOrder();
+        },
+        hint: "Tick the models to include. The order they run in is set in the list below.",
+      },
+      {
+        name: "modelsOrdered",
+        label: "Priority order",
+        type: "order",
+        value: ordered,
+        labels,
+        emptyText: "Tick a model above to add it.",
+        /**
+         * Reordering or removing here writes straight back to `ordered`, and a
+         * removal has to un-tick the box above it — otherwise the checklist
+         * would still claim the model is in the combo.
+         */
+        onChange: (list) => {
+          ordered = list;
+          // A removal here has to un-tick the box above it, or the checklist
+          // would still claim the model is in the combo.
+          syncCheckboxes();
+        },
+        hint:
+          "Tried in this order. For <strong>fallback</strong>, the first model is used until it fails, " +
+          "then the next one takes over — put the cheap or fast model first.",
       },
       {
         name: "judgeModel",
@@ -1835,13 +1911,17 @@ async function comboForm({ mode, groups, combo }) {
     {
       wide: true,
       submitLabel: mode === "create" ? "Create combo" : "Save changes",
+      onMount: (_body, { fields }) => {
+        checklistEl = fields.models;
+        orderFieldEl = fields.modelsOrdered;
+      },
       validate: (v) => {
         if (!v.name) return "Give the combo a name.";
         if (!/^[a-zA-Z0-9._-]+$/.test(v.name)) {
           return "Name may only use letters, numbers, dot, dash and underscore.";
         }
-        if (!v.models || v.models.length === 0) return "Select at least one model.";
-        if (v.strategy === "fusion" && v.models.length < 2) {
+        if (!v.modelsOrdered || v.modelsOrdered.length === 0) return "Select at least one model.";
+        if (v.strategy === "fusion" && v.modelsOrdered.length < 2) {
           return "Fusion needs at least two models to compare.";
         }
         if (v.strategy === "fusion" && !v.judgeModel) return "Fusion needs a judge model.";
@@ -1855,7 +1935,9 @@ async function comboForm({ mode, groups, combo }) {
   const payload = {
     name: values.name,
     strategy: values.strategy,
-    models: values.models,
+    // The ordered list, not the checklist: same members, but in the priority
+    // order the user set — which is the whole reason both controls exist.
+    models: values.modelsOrdered,
     judgeModel: values.judgeModel || undefined,
     stickyLimit: values.stickyLimit || 1,
     description: values.description || undefined,
