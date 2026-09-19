@@ -5,6 +5,7 @@ import { DEFAULT_CONNECTION_STATS } from "../types.js";
 import type {
   Connection,
   ConnectionStats,
+  ConnectionPacing,
   Proxy,
   Combo,
   ApiKey,
@@ -279,6 +280,8 @@ function rowToConnection(row: any): Connection {
     priority: typeof row.priority === "number" ? row.priority : 0,
     models: safeParseJson<ModelInfo[]>(row.models, []),
     stats: { ...DEFAULT_CONNECTION_STATS, ...safeParseJson(row.stats, {}) },
+    // Null (the common case) means "use the category default" — see resolvePacing.
+    pacing: safeParseJson<ConnectionPacing | null>(row.pacing, null),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -346,6 +349,7 @@ export type NewConnection = Omit<
   | "baseUrl"
   | "endpointName"
   | "modelPrefix"
+  | "pacing"
 > &
   Partial<
     Pick<
@@ -362,6 +366,7 @@ export type NewConnection = Omit<
       | "baseUrl"
       | "endpointName"
       | "modelPrefix"
+      | "pacing"
     >
   >;
 
@@ -387,6 +392,7 @@ export function createConnection(data: NewConnection): Connection {
     priority: data.priority ?? 0,
     models: data.models ?? [],
     stats: data.stats ?? { ...DEFAULT_CONNECTION_STATS },
+    pacing: data.pacing ?? null,
     createdAt: now,
     updatedAt: now,
   };
@@ -394,8 +400,8 @@ export function createConnection(data: NewConnection): Connection {
   db.prepare(`
     INSERT INTO connections (
       id, provider, label, authType, credentials, baseUrl, endpointName, modelPrefix, proxyIds, proxyStrategy,
-      enabled, cooldownUntil, lastError, weight, priority, models, stats, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      enabled, cooldownUntil, lastError, weight, priority, models, stats, pacing, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     conn.provider,
@@ -414,6 +420,7 @@ export function createConnection(data: NewConnection): Connection {
     conn.priority,
     JSON.stringify(conn.models),
     JSON.stringify(conn.stats),
+    conn.pacing ? JSON.stringify(conn.pacing) : null,
     now,
     now
   );
@@ -459,7 +466,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     UPDATE connections SET
       provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, modelPrefix = ?, proxyIds = ?, proxyStrategy = ?,
       enabled = ?, cooldownUntil = ?, lastError = ?, weight = ?, priority = ?, models = ?,
-      stats = ?, updatedAt = ?
+      stats = ?, pacing = ?, updatedAt = ?
     WHERE id = ?
   `).run(
     updated.provider,
@@ -478,6 +485,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     updated.priority ?? 0,
     JSON.stringify(updated.models ?? []),
     JSON.stringify(updated.stats ?? DEFAULT_CONNECTION_STATS),
+    updated.pacing ? JSON.stringify(updated.pacing) : null,
     now,
     id
   );

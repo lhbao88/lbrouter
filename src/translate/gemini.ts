@@ -145,7 +145,7 @@ export function toGemini(canonical: CanonicalRequest): any {
         function_declarations: canonical.tools.map((t: any) => ({
           name: t.function.name,
           description: t.function.description,
-          parameters: t.function.parameters,
+          parameters: sanitizeGeminiSchema(t.function.parameters),
         })),
       },
     ];
@@ -184,6 +184,91 @@ function safeParseArgs(args: unknown): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/**
+ * Fields Gemini's function-declaration `Schema` actually accepts.
+ *
+ * Gemini validates tool parameters against a protobuf-backed OpenAPI *subset*,
+ * not full JSON Schema, and rejects the whole request with a flat
+ * `Invalid JSON payload received. Unknown name "<field>" at ...: Cannot find
+ * field` the moment it meets a key it does not model. VS Code agent clients
+ * routinely decorate their tool schemas with keys outside that subset — a
+ * vendor `encrypted` flag, `$schema`, `additionalProperties`, `$ref`,
+ * `definitions`, `exclusiveMinimum`, and so on — so forwarding the schema raw
+ * turned every tool-using request from such a client into a 400. Keep only what
+ * Gemini knows and drop the rest.
+ */
+const GEMINI_SCHEMA_FIELDS = new Set([
+  "type",
+  "format",
+  "title",
+  "description",
+  "nullable",
+  "default",
+  "enum",
+  "items",
+  "properties",
+  "required",
+  "propertyOrdering",
+  "minItems",
+  "maxItems",
+  "minProperties",
+  "maxProperties",
+  "minLength",
+  "maxLength",
+  "minimum",
+  "maximum",
+  "pattern",
+  "example",
+  "anyOf",
+]);
+
+/**
+ * Recursively strip a JSON Schema down to what Gemini accepts.
+ *
+ * Beyond dropping unknown keys, two shapes that valid JSON Schema produces but
+ * Gemini cannot read are rewritten rather than discarded, to preserve the
+ * caller's intent:
+ *  - `type: ["string", "null"]` (the JSON Schema idiom for a nullable field)
+ *    collapses to `type: "string"` + `nullable: true`; Gemini takes a single
+ *    type only.
+ *  - `const: X` becomes `enum: [X]`, since Gemini has no `const`.
+ */
+function sanitizeGeminiSchema(schema: any): any {
+  if (Array.isArray(schema)) return schema.map(sanitizeGeminiSchema);
+  if (!schema || typeof schema !== "object") return schema;
+
+  const out: Record<string, any> = {};
+
+  for (const [key, value] of Object.entries(schema)) {
+    if (!GEMINI_SCHEMA_FIELDS.has(key)) continue;
+
+    if (key === "properties" && value && typeof value === "object") {
+      const props: Record<string, any> = {};
+      for (const [name, sub] of Object.entries(value)) props[name] = sanitizeGeminiSchema(sub);
+      out.properties = props;
+    } else if (key === "items") {
+      out.items = sanitizeGeminiSchema(value);
+    } else if (key === "anyOf") {
+      out.anyOf = Array.isArray(value) ? value.map(sanitizeGeminiSchema) : value;
+    } else {
+      out[key] = value;
+    }
+  }
+
+  // JSON Schema's nullable idiom: type is an array containing "null".
+  if (Array.isArray(out.type)) {
+    if (out.type.includes("null")) out.nullable = true;
+    out.type = out.type.find((t: any) => t !== "null");
+  }
+
+  // `const` is not in Gemini's vocabulary; the equivalent is a one-value enum.
+  if ("const" in schema && out.enum === undefined) {
+    out.enum = [(schema as any).const];
+  }
+
+  return out;
 }
 
 function toolCallingMode(choice: CanonicalRequest["tool_choice"]): any {

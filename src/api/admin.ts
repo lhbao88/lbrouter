@@ -35,6 +35,7 @@ import {
 } from "../settings.js";
 import { REGISTRY, getRegistryEntry, resolveProviderKey } from "../providers/index.js";
 import { resetRotation } from "../net/resolveProxy.js";
+import { resolvePacing, defaultPacingFor, normalizePacing } from "../net/pacing.js";
 import { closeDispatcher } from "../net/dispatchers.js";
 import { callbackPage } from "../oauth/callbackPage.js";
 import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy } from "../types.js";
@@ -158,6 +159,12 @@ function publicConnection(conn: Connection) {
     lastError: conn.lastError,
     weight: conn.weight,
     priority: conn.priority,
+    /** The stored override, or null when the connection uses its category default. */
+    pacing: conn.pacing,
+    /** What pacing actually applies right now — the override, or the resolved default. */
+    pacingEffective: resolvePacing(conn),
+    /** The category default, for the form to show as the placeholder/reset value. */
+    pacingDefault: defaultPacingFor(conn.authType),
     models: conn.models,
     /** How many of them will actually be routed to — what the card should count. */
     enabledModelCount: conn.models.filter(isModelEnabled).length,
@@ -445,6 +452,7 @@ admin.post("/connections", async (c) => {
       lastError: null,
       weight: clampNumber(data.weight, 1, 0.01, 1000),
       priority: clampNumber(data.priority, 0, 0, 100),
+      pacing: parsePacing(data.pacing),
       models: sanitiseModels(data.models) ?? entry.models,
     });
 
@@ -539,6 +547,8 @@ admin.patch("/connections/:id", async (c) => {
     }
     if (data.weight !== undefined) patch.weight = clampNumber(data.weight, 1, 0.01, 1000);
     if (data.priority !== undefined) patch.priority = clampNumber(data.priority, 0, 0, 100);
+    // `null` resets to the category default; an object overrides it.
+    if (data.pacing !== undefined) patch.pacing = parsePacing(data.pacing);
     if (Array.isArray(data.proxyIds)) {
       const knownProxies = new Set(getAllProxies().map((p) => p.id));
       const proxyIds: string[] = data.proxyIds.filter((pid: string) => knownProxies.has(pid));
@@ -1633,6 +1643,23 @@ function clampNumber(value: any, fallback: number, min: number, max: number): nu
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(max, Math.max(min, num));
+}
+
+/**
+ * A pacing override from the request body.
+ *
+ * `null` (or anything that is not an object) clears the override, so the
+ * connection falls back to its category default. An object is clamped into sane
+ * non-negative integers by `normalizePacing`. Values are capped generously —
+ * enough headroom for a paid seat, not enough to be a footgun.
+ */
+function parsePacing(value: any): Connection["pacing"] {
+  if (value === null || typeof value !== "object") return null;
+  return normalizePacing({
+    maxConcurrent: clampNumber(value.maxConcurrent, 0, 0, 100),
+    minGapMs: clampNumber(value.minGapMs, 0, 0, 60_000),
+    jitterMs: clampNumber(value.jitterMs, 0, 0, 60_000),
+  });
 }
 
 function sanitiseModels(input: any): ModelInfo[] | null {

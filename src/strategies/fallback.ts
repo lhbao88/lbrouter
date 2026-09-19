@@ -1,6 +1,7 @@
 import type { ProviderFormat, ResolvedTarget } from "../types.js";
 import { getExecutor } from "../executors/index.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
+import { paced, resolvePacing } from "../net/pacing.js";
 import {
   translateRequest,
   translateResponse,
@@ -142,6 +143,10 @@ export async function executeFallback(
       const connection = await ensureFreshConnection(target.connection);
       const proxyConfig = resolveProxyConfig(connection);
       const outboundFormat = executor.getFormat();
+      // Shape this account's traffic (concurrency, spacing, 429 backoff) before
+      // it leaves. Keyed by connection so each account is gated on its own; a
+      // no-op config (the API-key default) runs `fn` straight through.
+      const pacing = resolvePacing(connection);
 
       const translatedBody = translateRequest(
         body,
@@ -150,12 +155,14 @@ export async function executeFallback(
         executor.defaultReasoningEffort()
       );
 
-      let response = await executor.execute(
-        target.model,
-        translatedBody,
-        connection.credentials,
-        proxyConfig,
-        connection.baseUrl
+      let response = await paced(connection.id, pacing, () =>
+        executor.execute(
+          target.model,
+          translatedBody,
+          connection.credentials,
+          proxyConfig,
+          connection.baseUrl
+        )
       );
 
       // Some OpenAI-compatible models (notably TheHive's DeepSeek models)
@@ -172,12 +179,14 @@ export async function executeFallback(
             outboundFormat,
             executor.defaultReasoningEffort()
           );
-          response = await executor.execute(
-            target.model,
-            streamingBody,
-            connection.credentials,
-            proxyConfig,
-            connection.baseUrl
+          response = await paced(connection.id, pacing, () =>
+            executor.execute(
+              target.model,
+              streamingBody,
+              connection.credentials,
+              proxyConfig,
+              connection.baseUrl
+            )
           );
           retriedWithStream = true;
           responseError = response.ok ? null : await executor.parseError(response);

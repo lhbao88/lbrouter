@@ -16,6 +16,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = [
   "verify-store",
   "verify-balance",
+  "verify-pacing",
   "verify-strategies",
   "verify-fallback",
   "verify-proxy",

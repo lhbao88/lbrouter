@@ -285,6 +285,41 @@ check("openai-only params are not forwarded to gemini", !("response_format" in g
 const gemChoice = toGemini(fromOpenAI({ ...toolConvo, tool_choice: "required" }));
 check("tool_choice required becomes mode ANY", gemChoice.toolConfig?.functionCallingConfig?.mode === "ANY", JSON.stringify(gemChoice.toolConfig));
 
+// Gemini validates tool parameters against an OpenAPI subset and 400s on any
+// field it does not model. VS Code agent clients decorate their schemas with
+// keys outside it (a vendor `encrypted` flag, `$schema`, `additionalProperties`,
+// …), so the whole schema tree must be pruned before it is forwarded.
+const gemDirty = toGemini(fromOpenAI({
+  model: "m",
+  messages: [{ role: "user", content: "hi" }],
+  tools: [{
+    type: "function",
+    function: {
+      name: "edit",
+      description: "",
+      parameters: {
+        type: "object",
+        $schema: "http://json-schema.org/draft-07/schema#",
+        additionalProperties: false,
+        properties: {
+          path: { type: "string", encrypted: true },
+          mode: { const: "overwrite" },
+          note: { type: ["string", "null"] },
+          items: { type: "array", items: { type: "object", properties: { k: { type: "string", $ref: "#/x" } } } },
+        },
+        required: ["path"],
+      },
+    },
+  }],
+}));
+const gemParams = gemDirty.tools[0].function_declarations[0].parameters;
+check("gemini strips unknown top-level schema keys", !("$schema" in gemParams) && !("additionalProperties" in gemParams), JSON.stringify(Object.keys(gemParams)));
+check("gemini strips vendor keys from nested property schemas", !("encrypted" in gemParams.properties.path), JSON.stringify(gemParams.properties.path));
+check("gemini strips $ref from deeply nested item schemas", !("$ref" in gemParams.properties.items.items.properties.k), JSON.stringify(gemParams.properties.items.items.properties.k));
+check("gemini rewrites const as a one-value enum", JSON.stringify(gemParams.properties.mode.enum) === '["overwrite"]', JSON.stringify(gemParams.properties.mode));
+check("gemini collapses nullable type arrays", gemParams.properties.note.type === "string" && gemParams.properties.note.nullable === true, JSON.stringify(gemParams.properties.note));
+check("gemini keeps the fields it does model", gemParams.type === "object" && JSON.stringify(gemParams.required) === '["path"]', JSON.stringify(gemParams));
+
 check("gemini MAX_TOKENS → length", fromGemini({ candidates: [{ content: { parts: [{ text: "x" }] }, finishReason: "MAX_TOKENS" }] }).choices[0].finish_reason === "length");
 check("gemini SAFETY → content_filter", fromGemini({ candidates: [{ content: { parts: [] }, finishReason: "SAFETY" }] }).choices[0].finish_reason === "content_filter");
 check(

@@ -347,6 +347,11 @@ export interface Connection {
   models: ModelInfo[];
   /** Rolling health/telemetry counters. */
   stats: ConnectionStats;
+  /**
+   * Per-connection request pacing. `null` means "use the default for this
+   * connection's auth category" — see `resolvePacing`. Set to override it.
+   */
+  pacing: ConnectionPacing | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -359,6 +364,28 @@ export interface ConnectionStats {
   lastUsedAt: string | null;
   /** Consecutive failures — drives exponential cooldown backoff. */
   consecutiveFailures: number;
+}
+
+/**
+ * How aggressively a connection's outbound traffic is shaped.
+ *
+ * Account-login providers (Gemini CLI, Grok, Codex, Copilot — the `oauth`
+ * category) impersonate a coding CLI on a personal account, and a personal
+ * account that suddenly fans out ten parallel calls, with no gap between them,
+ * looks nothing like the one editor it is claiming to be. Pacing keeps that
+ * traffic human-shaped. It is per connection because the right setting is a
+ * judgement call the operator makes — a throwaway account wants it tight, a paid
+ * seat can loosen it — and left unset it falls back to a per-category default
+ * (see `resolvePacing`), so the protective behaviour is on without anyone having
+ * to configure it. API-key connections default to no pacing at all.
+ */
+export interface ConnectionPacing {
+  /** Requests allowed in flight at once. 0 = unlimited. */
+  maxConcurrent: number;
+  /** Floor delay (ms) between consecutive request starts. 0 = none. */
+  minGapMs: number;
+  /** Extra random delay (ms) added on top of the floor, so the cadence is not metronomic. */
+  jitterMs: number;
 }
 
 export const DEFAULT_CONNECTION_STATS: ConnectionStats = {

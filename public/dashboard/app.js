@@ -583,6 +583,11 @@ function connectionCard(conn) {
               ${conn.account ? `<span class="conn-account">${Modal.escape(conn.account)}</span>` : ""}
               <span>${modelCount}</span>
               <span>weight ${conn.weight} · priority ${conn.priority}</span>
+              ${
+                conn.authType === "oauth" && conn.pacingEffective
+                  ? `<span>pacing ${conn.pacingEffective.maxConcurrent === 0 ? "off" : `${conn.pacingEffective.maxConcurrent}×`}${conn.pacing ? " (custom)" : ""}</span>`
+                  : ""
+              }
               ${successRate !== null ? `<span>${successRate}% ok over ${conn.stats.totalRequests} req</span>` : "<span>never used</span>"}
               ${conn.stats.avgLatencyMs ? `<span>~${conn.stats.avgLatencyMs}ms</span>` : ""}
               ${proxyNames.length ? `<span>via ${Modal.escape(proxyNames.join(", "))}</span>` : ""}
@@ -1077,6 +1082,57 @@ async function editConnection(id) {
         step: 1,
         hint: "0 is the highest. Connections with a larger number are only used when every lower-numbered one is unavailable.",
       },
+      // Request pacing — only for account-login (oauth) connections, where making
+      // traffic look like one real editor is what protects the account. API-key
+      // connections have no such constraint, so the controls would only be noise.
+      ...(conn.authType === "oauth"
+        ? (() => {
+            const eff = conn.pacingEffective || { maxConcurrent: 1, minGapMs: 400, jitterMs: 900 };
+            const def = conn.pacingDefault || eff;
+            const defLabel =
+              def.maxConcurrent === 0 ? "no limit" : `${def.maxConcurrent} at a time`;
+            return [
+              {
+                name: "pacingMode",
+                label: "Request pacing",
+                type: "select",
+                value: conn.pacing ? "custom" : "default",
+                options: [
+                  { value: "default", label: `Recommended default — ${defLabel}` },
+                  { value: "custom", label: "Custom — use the values below" },
+                ],
+                hint: "Account-login providers stay under the radar when their traffic looks like one editor: a few requests at a time, spaced out. Leave this on the default unless you knowingly need more throughput and accept the extra risk.",
+              },
+              {
+                name: "pacingMaxConcurrent",
+                label: "Max concurrent requests",
+                type: "number",
+                value: eff.maxConcurrent,
+                min: 0,
+                step: 1,
+                hint: "How many requests may be in flight at once for this account. 0 = unlimited. 1 is safest — strictly one at a time. Only applies when pacing is set to Custom.",
+              },
+              {
+                name: "pacingMinGapMs",
+                label: "Minimum gap between requests (ms)",
+                type: "number",
+                value: eff.minGapMs,
+                min: 0,
+                step: 50,
+                hint: "Floor delay between one request starting and the next. Only applies when pacing is Custom.",
+              },
+              {
+                name: "pacingJitterMs",
+                label: "Extra random gap (ms)",
+                type: "number",
+                value: eff.jitterMs,
+                min: 0,
+                step: 50,
+                hint: "Added on top of the minimum gap so the cadence is not perfectly regular. Only applies when pacing is Custom.",
+              },
+            ];
+          })()
+        : []),
       ...(proxyOptions.length
         ? [
             {
@@ -1119,6 +1175,20 @@ async function editConnection(id) {
       // No baseUrl or endpointName here: both belong to the endpoint, which is
       // edited through the group header. See the note in the form above.
       ...(values.proxyIds ? { proxyIds: values.proxyIds, proxyStrategy: values.proxyStrategy } : {}),
+      // Pacing is only in the form for oauth connections. "default" clears the
+      // override (null → category default); "custom" sends the explicit values.
+      ...(conn.authType === "oauth"
+        ? {
+            pacing:
+              values.pacingMode === "custom"
+                ? {
+                    maxConcurrent: values.pacingMaxConcurrent ?? 0,
+                    minGapMs: values.pacingMinGapMs ?? 0,
+                    jitterMs: values.pacingJitterMs ?? 0,
+                  }
+                : null,
+          }
+        : {}),
     });
     Toast.ok("Saved.");
     await refreshAll();

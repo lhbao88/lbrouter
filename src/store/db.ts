@@ -68,6 +68,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 7");
   }
 
+  if (version < 8) {
+    console.log("Running migration 008...");
+    migration008(db);
+    db.pragma("user_version = 8");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -93,6 +99,18 @@ function addColumn(db: Database.Database, table: string, column: string, definit
  */
 function migration007(db: Database.Database) {
   addColumn(db, "connections", "modelPrefix", "TEXT NOT NULL DEFAULT ''");
+}
+
+/**
+ * Per-connection request pacing, stored as a JSON blob.
+ *
+ * Nullable on purpose: NULL means "use the default for this connection's auth
+ * category" (see resolvePacing), which is what every row written before this
+ * migration gets — so account-login connections start out gated and API-key
+ * ones unthrottled without anyone touching them.
+ */
+function migration008(db: Database.Database) {
+  addColumn(db, "connections", "pacing", "TEXT");
 }
 
 /**

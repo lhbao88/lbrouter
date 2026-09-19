@@ -521,6 +521,28 @@ check(
   ).json();
   check("the name can be cleared", cleared.endpointName === null, String(cleared.endpointName));
 
+  // Pacing: an API-key connection projects the no-pacing default and can be
+  // given an explicit override that survives a round trip, then reset with null.
+  check("an api-key connection defaults to no pacing", cleared.pacingEffective?.maxConcurrent === 0 && cleared.pacing === null, JSON.stringify(cleared.pacingEffective));
+
+  const paced = await (
+    await req(`/api/connections/${created.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ pacing: { maxConcurrent: 2, minGapMs: 300, jitterMs: 150.9 } }),
+    })
+  ).json();
+  check("a pacing override is stored and projected", paced.pacing?.maxConcurrent === 2 && paced.pacingEffective?.maxConcurrent === 2, JSON.stringify(paced.pacing));
+  check("pacing values are normalized (fractional floored)", paced.pacing?.jitterMs === 150, String(paced.pacing?.jitterMs));
+  check("a stored override survives reload from the db", repos.getConnectionById(created.id)?.pacing?.minGapMs === 300, JSON.stringify(repos.getConnectionById(created.id)?.pacing));
+
+  const reset = await (
+    await req(`/api/connections/${created.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ pacing: null }),
+    })
+  ).json();
+  check("pacing:null clears the override back to the default", reset.pacing === null && reset.pacingEffective?.maxConcurrent === 0, JSON.stringify(reset.pacing));
+
   // A fixed-endpoint provider has no such field, and saying so beats silently
   // storing a name nothing will ever read.
   const fixed = repos.createConnection({
