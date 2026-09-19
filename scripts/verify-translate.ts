@@ -285,6 +285,21 @@ check("openai-only params are not forwarded to gemini", !("response_format" in g
 const gemChoice = toGemini(fromOpenAI({ ...toolConvo, tool_choice: "required" }));
 check("tool_choice required becomes mode ANY", gemChoice.toolConfig?.functionCallingConfig?.mode === "ANY", JSON.stringify(gemChoice.toolConfig));
 
+/**
+ * `stream` must survive the translation to Gemini, even though the endpoint
+ * never receives it.
+ *
+ * Gemini picks streaming by method name in the URL, and `transformRequest`
+ * strips `stream` before sending — but `BaseExecutor.execute` reads `body.stream`
+ * to decide *which* method name to build. Dropping it here made every
+ * Gemini-format request call `generateContent` regardless of what the client
+ * asked for, so a streaming caller got one JSON body where it expected SSE: the
+ * transformer found no frames and the client received `[DONE]` alone — no
+ * content, no error, no tokens.
+ */
+check("gemini keeps stream for the executor to route on", toGemini(fromOpenAI({ ...basic, stream: true })).stream === true);
+check("gemini stream defaults to false when unset", toGemini(fromOpenAI(basic)).stream === false);
+
 // Gemini validates tool parameters against an OpenAPI subset and 400s on any
 // field it does not model. VS Code agent clients decorate their schemas with
 // keys outside it (a vendor `encrypted` flag, `$schema`, `additionalProperties`,

@@ -105,6 +105,19 @@ export function toGemini(canonical: CanonicalRequest): any {
 
   const result: any = {
     contents,
+    /**
+     * Carried for `BaseExecutor.execute` to read, not for the wire.
+     *
+     * Gemini selects streaming by *method name in the URL*
+     * (`streamGenerateContent` vs `generateContent`), so `transformRequest`
+     * deletes this before sending and the endpoint never sees it. But `execute`
+     * picks the method by reading `body.stream` — so dropping it here made every
+     * Gemini-format request take the non-streaming path no matter what the
+     * caller asked for. The upstream then returned one JSON body, the SSE
+     * transformer found no frames in it, and a streaming client got `[DONE]` and
+     * nothing else: "thinking…" and then silence, with no error and no tokens.
+     */
+    stream: canonical.stream ?? false,
   };
 
   // System instruction (separate field in Gemini)

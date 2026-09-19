@@ -155,32 +155,6 @@ export async function executeFallback(
         executor.defaultReasoningEffort()
       );
 
-      // TEMP DEBUG (grok loop investigation) — remove after capture.
-      if (target.provider === "grokcli") {
-        try {
-          const inbound = (Array.isArray(body?.messages) ? body.messages : []).map((m: any) => ({
-            role: m?.role,
-            hasContent: typeof m?.content === "string" ? m.content.length : Array.isArray(m?.content) ? `arr${m.content.length}` : !!m?.content,
-            toolCalls: Array.isArray(m?.tool_calls) ? m.tool_calls.map((t: any) => `${t?.function?.name}#${t?.id}`) : undefined,
-            toolCallId: m?.tool_call_id,
-          }));
-          const outbound = (Array.isArray(translatedBody?.input) ? translatedBody.input : []).map((i: any) =>
-            i?.type === "function_call" ? `function_call:${i.name}#${i.call_id}`
-            : i?.type === "function_call_output" ? `function_call_output#${i.call_id}(${String(i.output ?? "").length}b)`
-            : i?.type === "message" ? `message:${i.role}` : i?.type
-          );
-          const { appendFileSync } = await import("node:fs");
-          appendFileSync("/tmp/grok-capture.jsonl", JSON.stringify({
-            t: new Date().toISOString(),
-            inboundFormat,
-            reasoning: translatedBody?.reasoning,
-            toolCount: Array.isArray(translatedBody?.tools) ? translatedBody.tools.length : 0,
-            inbound,
-            outbound,
-          }) + "\n");
-        } catch {}
-      }
-
       let response = await paced(connection.id, pacing, () =>
         executor.execute(
           target.model,
