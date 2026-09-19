@@ -107,6 +107,9 @@ export function toGemini(canonical: CanonicalRequest): any {
           functionResponse: {
             name,
             response: { content: contentToText(msg.content) },
+            // See the functionCall site below: the id is what makes this
+            // replayable when the model behind the endpoint is a Claude one.
+            ...(msg.toolCallId ? { id: msg.toolCallId } : {}),
           },
         },
       ]);
@@ -167,6 +170,17 @@ export function toGemini(canonical: CanonicalRequest): any {
         functionCall: {
           name,
           args: safeParseArgs(tc.function?.arguments),
+          /**
+           * The call's id, which Gemini itself does not need and Claude does.
+           *
+           * This endpoint serves both, and the Claude models behind it reject a
+           * replayed call that has lost its id — `messages.1.content.0.tool_use.id:
+           * Field required` — which is a 400 on the second turn of *every* tool
+           * exchange. Gemini ignores the field, so carrying it costs nothing
+           * there and is what makes the same payload work for both. The
+           * reference implementation sets it in the same place.
+           */
+          ...(tc.id ? { id: tc.id } : {}),
         },
         ...(signature ? { thoughtSignature: signature } : {}),
       });

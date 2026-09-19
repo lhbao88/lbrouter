@@ -268,6 +268,32 @@ const gemCall = gemTools.contents[1]?.parts?.find((p: any) => p.functionCall);
 check("gemini keeps the assistant's function call", gemCall?.functionCall?.name === "get_weather", JSON.stringify(gemTools.contents[1]));
 const gemResult = gemTools.contents.at(-1)?.parts?.find((p: any) => p.functionResponse);
 check("tool result becomes a functionResponse", gemResult?.functionResponse?.name === "get_weather", JSON.stringify(gemTools.contents.at(-1)));
+
+/**
+ * Both halves of a tool exchange must carry their id.
+ *
+ * Gemini does not need one, but this endpoint also serves Claude models, and
+ * Claude rejects a replayed call that lost it — `messages.1.content.0.tool_use.id:
+ * Field required` — which is a 400 on the second turn of every tool exchange.
+ * Gemini ignores the field, so carrying it is free and is what makes one payload
+ * work for both.
+ */
+check(
+  "the replayed function call carries its id",
+  gemCall?.functionCall?.id === "call_1",
+  JSON.stringify(gemCall)
+);
+check(
+  "and so does the function response that answers it",
+  gemResult?.functionResponse?.id === "call_1",
+  JSON.stringify(gemResult)
+);
+// The two ids must pair: a response quoting a different call than the one it
+// answers is refused just as flatly.
+check(
+  "the call and its response quote the same id",
+  gemCall?.functionCall?.id === gemResult?.functionResponse?.id
+);
 check("gemini roles are only user/model", gemTools.contents.every((c: any) => c.role === "user" || c.role === "model"), JSON.stringify(gemTools.contents.map((c: any) => c.role)));
 check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.parts.length > 0));
 
