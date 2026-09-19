@@ -185,6 +185,30 @@ const geminiStop = await collect(
 );
 check("gemini treats STOP as a normal end", !geminiStop.join("").includes('"finish_reason":"stop"'));
 
+// A functionCall part must become an OpenAI tool_call delta, or an agentic
+// request comes back as an empty 200 — the model called a tool and the client
+// was told nothing. This was the "thinking… then nothing" bug in VS Code.
+const geminiTool = await collect(
+  transformGeminiStream(
+    sse(
+      'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_file","args":{"path":"a.ts"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":4}}\n\n'
+    )
+  )
+);
+const geminiToolWire = geminiTool.join("");
+check("gemini emits a tool_call for a functionCall part", /"tool_calls"/.test(geminiToolWire) && /\\"path\\":\\"a.ts\\"/.test(geminiToolWire), geminiToolWire);
+check("gemini names the called function", /"name":"read_file"/.test(geminiToolWire), geminiToolWire);
+check("gemini ends a tool turn with finish_reason tool_calls", geminiToolWire.includes('"finish_reason":"tool_calls"'), geminiToolWire);
+
+// A thinking model's reasoning must not be dumped into the answer content.
+const geminiThought = await collect(
+  transformGeminiStream(
+    sse('data: {"candidates":[{"content":{"parts":[{"text":"pondering","thought":true},{"text":"answer"}]},"finishReason":"STOP"}]}\n\n')
+  )
+);
+const geminiThoughtWire = geminiThought.join("");
+check("gemini routes thoughts to reasoning_content, not content", /"reasoning_content":"pondering"/.test(geminiThoughtWire) && /"content":"answer"/.test(geminiThoughtWire) && !/"content":"pondering"/.test(geminiThoughtWire), geminiThoughtWire);
+
 // ── OpenAI passthrough ─────────────────────────────────────────────────────
 // Bytes must survive untouched: re-serialising would drop fields this router
 // does not model. A real deepseek stream carries reasoning_content.

@@ -364,6 +364,8 @@ export async function* transformGeminiStream(
 
   let promptTokens = 0;
   let completionTokens = 0;
+  let toolIndex = 0;
+  let sawToolCall = false;
 
   for await (const { data } of parseSSE(response)) {
     if (data === "[DONE]") break;
@@ -387,6 +389,47 @@ export async function* transformGeminiStream(
     if (!candidate) continue;
 
     for (const part of candidate.content?.parts ?? []) {
+      /**
+       * A tool call, which the old loop dropped on the floor — it forwarded only
+       * `part.text`. Gemini streams the model's decision to call a tool as a
+       * `functionCall` part, so an agentic request (a VS Code agent, say) came
+       * back as a 200 with no content and no tool call at all: the client showed
+       * "thinking…" and then nothing. Emit it as one OpenAI tool_call delta with
+       * the full arguments; streaming clients accumulate these by `index`.
+       */
+      if (part.functionCall) {
+        sawToolCall = true;
+        yield chunk(
+          {
+            tool_calls: [
+              {
+                index: toolIndex++,
+                id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+                type: "function",
+                function: {
+                  name: part.functionCall.name,
+                  arguments: JSON.stringify(part.functionCall.args ?? {}),
+                },
+              },
+            ],
+          },
+          null
+        );
+        continue;
+      }
+
+      /**
+       * A thinking model's reasoning. Gemini marks it `thought: true`; kept out
+       * of `content` so it does not read as the answer itself, and surfaced as
+       * `reasoning_content` for the clients that show it. Folding it into content
+       * (the old behaviour for any `part.text`) put the model's scratchpad in the
+       * reply.
+       */
+      if (part.thought && part.text) {
+        yield chunk({ reasoning_content: part.text }, null);
+        continue;
+      }
+
       if (part.text) yield chunk({ content: part.text }, null);
     }
 
@@ -396,6 +439,11 @@ export async function* transformGeminiStream(
       yield chunk({}, candidate.finishReason.toLowerCase());
     }
   }
+
+  // A turn that called a tool has to end as `tool_calls`, or the client appends
+  // the (empty) assistant message and never runs the tool. Emitted only for the
+  // tool-call case, so a plain text end still terminates via [DONE] as before.
+  if (sawToolCall) yield chunk({}, "tool_calls");
 
   yield "data: [DONE]\n\n";
   onUsage?.({ promptTokens, completionTokens });
