@@ -336,6 +336,42 @@ check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.pa
     JSON.stringify(lastParts)
   );
 
+  /**
+   * And it must not be whitespace either.
+   *
+   * This endpoint serves Claude models through the same Code Assist API, and
+   * Claude refuses any text block that is only whitespace — `messages: text
+   * content blocks must contain non-whitespace text`. Padding with a space
+   * therefore traded Gemini's 400 for Claude's, on half the catalogue. A period
+   * is the smallest thing both accept.
+   */
+  check(
+    "the padding part is not whitespace-only",
+    lastParts.every((p: any) => typeof p.text !== "string" || p.text.trim() !== ""),
+    JSON.stringify(lastParts)
+  );
+
+  // Every padded turn in every shape, checked at once: no text part anywhere may
+  // be whitespace-only, however the conversation ended.
+  const shapes = [
+    [{ role: "user", content: "a" }, { role: "assistant", content: "b" }],
+    [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "" }],
+    [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "system", content: "s" }],
+    [{ role: "system", content: "s" }],
+    [{ role: "assistant", content: "" }],
+  ];
+  const whitespace = shapes.flatMap((messages) => {
+    const out: any = toGemini(fromOpenAI({ model: "m", messages }));
+    return (out.contents as any[]).flatMap((c) =>
+      (c.parts ?? []).filter((p: any) => typeof p.text === "string" && p.text.trim() === "")
+    );
+  });
+  check(
+    "no shape pads with whitespace-only text",
+    whitespace.length === 0,
+    JSON.stringify(whitespace)
+  );
+
   // A part the client sent with empty text is dropped rather than forwarded, so
   // the turn falls through to the padding instead of becoming an empty entry.
   const emptyPart: any = toGemini(fromOpenAI({

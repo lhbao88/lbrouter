@@ -8,6 +8,28 @@ function normalizeMime(ext: string): string {
 }
 
 /**
+ * The text used to pad a turn that would otherwise be empty.
+ *
+ * A conversation cannot be handed to this endpoint ending on a model turn, and a
+ * content entry whose every part is empty counts as no turn at all — so both
+ * cases need a part with *something* in it. What that something is matters more
+ * than it looks:
+ *
+ *   - an empty string is refused, and so is a turn of nothing but empty parts;
+ *   - a space, a newline or a tab satisfies Gemini, but **Claude rejects any
+ *     text block that is only whitespace** — `messages: text content blocks must
+ *     contain non-whitespace text` — and this endpoint serves Claude models
+ *     through the same Code Assist API (`gcli/claude-opus-4-6-thinking`). Padding
+ *     with a space therefore traded one 400 for another on half the catalogue.
+ *
+ * A period is the smallest thing both accept, and it reads to a model as what it
+ * is: a turn with nothing in it. Measured against the live endpoint on both a
+ * Gemini and a Claude model — space, newline and tab all 400 on Claude; period,
+ * ellipsis and a word all 200 on both.
+ */
+const PAD_TEXT = ".";
+
+/**
  * Canonical → Gemini format
  */
 export function toGemini(canonical: CanonicalRequest): any {
@@ -161,21 +183,11 @@ export function toGemini(canonical: CanonicalRequest): any {
      * followed an assistant reply with an empty string, a trailing system
      * message (hoisted to `systemInstruction`, leaving nothing behind).
      *
-     * The filler is a single space, and that is not cosmetic. Gemini counts a
-     * content entry as empty — and therefore as no turn at all — when every part
-     * is empty, so a turn padded with `{text: ""}` is still refused with the
-     * same 400. Verified against the live endpoint across every candidate:
-     *
-     *   no part at all        -> 400        parts [{text:""}]        -> 400
-     *   content ""            -> 400        content " "              -> 200
-     *   parts [{text:" "}]    -> 200        parts [{text:""},{text:" "}] -> 200
-     *
-     * A space is what the API accepts and what a model reads as an empty turn,
-     * which is what this is.
+     * See {@link PAD_TEXT} for why the filler is a period and not a space.
      */
     if (parts.length === 0) {
       if (msg.role === "assistant") continue;
-      parts.push({ text: " " });
+      parts.push({ text: PAD_TEXT });
     }
 
     pushContent(contents, msg.role === "assistant" ? "model" : "user", parts);
@@ -218,7 +230,7 @@ export function toGemini(canonical: CanonicalRequest): any {
     );
 
     if (isEmpty) contents.pop();
-    else contents.push({ role: "user", parts: [{ text: " " }] });
+    else contents.push({ role: "user", parts: [{ text: PAD_TEXT }] });
   }
 
   /**
@@ -232,7 +244,7 @@ export function toGemini(canonical: CanonicalRequest): any {
    * as a malformed request.
    */
   if (contents.length === 0) {
-    contents.push({ role: "user", parts: [{ text: " " }] });
+    contents.push({ role: "user", parts: [{ text: PAD_TEXT }] });
   }
 
   const result: any = {
