@@ -324,6 +324,25 @@ check("the call id is carried so its output has a matching call", replayedCall?.
 const replayOut = toOpenAI(customReplay).messages.find((m: any) => m.role === "tool");
 check("the function_call_output still lands as a matching tool result", replayOut?.tool_call_id === "call_p1", JSON.stringify(replayOut));
 
+// The freeform result twin: Codex answers a custom_tool_call with a
+// custom_tool_call_output, not a function_call_output. Dropping it left the
+// call with no result — a downstream backend (Gemini) fills the gap with "{}",
+// which is the "every exec call returns {}" report. It must parse to the same
+// tool message the function variant does.
+const customOutReplay = fromResponsesRequest({
+  model: "cdx/x",
+  input: [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "run it" }] },
+    { type: "custom_tool_call", call_id: "call_e1", name: "exec", input: "ls -la" },
+    { type: "custom_tool_call_output", call_id: "call_e1", output: "total 0\ndrwxr-xr-x" },
+  ],
+  tools: [{ type: "custom", name: "exec", description: "run a shell command" }],
+});
+const customOut = customOutReplay.messages.find((m: any) => m.role === "tool");
+check("a custom_tool_call_output parses to a tool result", !!customOut, JSON.stringify(customOutReplay.messages.map((m: any) => m.role)));
+check("keyed by the same call_id as the call it answers", customOut?.toolCallId === "call_e1", customOut?.toolCallId);
+check("carrying the tool's output verbatim", customOut?.content === "total 0\ndrwxr-xr-x", customOut?.content);
+
 // A namespaced function_call echoed back as local-name + namespace must be
 // re-qualified to the wire name the upstream was given, or it points at a tool
 // that was never declared.

@@ -84,7 +84,20 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
      */
     const kind = typeof item.type === "string" && item.type ? item.type : "message";
 
-    if (kind === "function_call_output") {
+    /**
+     * The result of a tool the model called, keyed back to the call by `call_id`.
+     *
+     * `custom_tool_call_output` is the freeform twin of `function_call_output`:
+     * Codex answers a `custom_tool_call` (its `exec`/`apply_patch` calls) with it,
+     * carrying the same `call_id` + `output` shape. Handling only the `function`
+     * variant dropped every custom-tool *result* on the floor — the call itself
+     * replayed fine (a `custom_tool_call` above), but the answer to it vanished,
+     * so a downstream backend saw a call with no result and filled the gap with
+     * an empty object. To Gemini that is `MISSING_TOOL_RESULT` (`"{}"`), which is
+     * exactly the "every exec call returns `{}`" report. Both variants fold into
+     * the same canonical tool message.
+     */
+    if (kind === "function_call_output" || kind === "custom_tool_call_output") {
       messages.push({
         role: "tool",
         toolCallId: item.call_id ?? "",
