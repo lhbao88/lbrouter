@@ -6,6 +6,7 @@ import {
   resolveToolChoiceName,
   identityFor,
   unwrapCustomToolInput,
+  qualifyToolName,
 } from "./responsesTools.js";
 
 /**
@@ -48,6 +49,21 @@ const SAFE_PASSTHROUGH = new Set([
   "user",
 ]);
 
+/**
+ * The wire name a replayed call should carry.
+ *
+ * A call item Codex echoes back names the tool the way the client knows it —
+ * the bare local name, with the namespace (when there was one) in a separate
+ * `namespace` field, which is how the reply was shaped for it. The upstream was
+ * given the qualified name, so the two are rejoined here; a call with no
+ * namespace is returned unchanged, which is every non-namespaced tool.
+ */
+function qualifyReplayedCallName(item: any): string {
+  const name = typeof item?.name === "string" ? item.name : "";
+  const namespace = typeof item?.namespace === "string" ? item.namespace.trim() : "";
+  return namespace ? qualifyToolName(namespace, name) : name;
+}
+
 /** OpenAI Responses request → canonical request. */
 export function fromResponsesRequest(body: any): CanonicalRequest {
   const messages: CanonicalMessage[] = [];
@@ -83,9 +99,50 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
         toolCalls: [{
           id: item.call_id || item.id || "",
           type: "function",
+          // Restore the namespace the tool was declared under. A namespaced tool
+          // went out qualified (`functions__exec`) and comes back to the client
+          // as its bare local name plus a `namespace`, so a replayed call naming
+          // only `exec` points at a tool the upstream was never given.
           function: {
-            name: item.name || "",
+            name: qualifyReplayedCallName(item),
             arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+          },
+        }],
+      });
+      continue;
+    }
+
+    /**
+     * A freeform tool call being replayed, which was dropped entirely before.
+     *
+     * Codex declares `apply_patch`/`exec` as `custom` tools and, on the next
+     * turn, echoes the call it made as a `custom_tool_call` whose `input` is a
+     * raw string. Discarding it had two consequences, both of which read as the
+     * model misbehaving rather than the history being wrong:
+     *
+     *   - the assistant's own call vanished from the conversation, so the model
+     *     never saw that it had already called the tool — and called it again,
+     *     every turn, which is the "loops on the same tool forever" report;
+     *   - the `function_call_output` that answered it was left with no call
+     *     preceding it, which a strict backend (the real Codex one) refuses with
+     *     a 400.
+     *
+     * A custom tool travels upstream flattened to a function with one string
+     * argument (see `responsesTools`), so the call is rebuilt in exactly that
+     * shape — `{"input": <raw>}` — which matches the declaration and which
+     * `unwrapCustomToolInput` reverses when the reply is shaped back for Codex.
+     */
+    if (kind === "custom_tool_call") {
+      const rawInput = typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "");
+      messages.push({
+        role: "assistant",
+        content: "",
+        toolCalls: [{
+          id: item.call_id || item.id || "",
+          type: "function",
+          function: {
+            name: qualifyReplayedCallName(item),
+            arguments: JSON.stringify({ input: rawInput }),
           },
         }],
       });

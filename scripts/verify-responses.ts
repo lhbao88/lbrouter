@@ -302,6 +302,43 @@ check(
   JSON.stringify(roundTrip.input.filter((i: any) => i.role === "assistant"))
 );
 
+// A custom_tool_call in the history (Codex's apply_patch/exec) must survive the
+// inbound parse: dropping it left the model unaware it had called the tool — so
+// it called again every turn (the "loops forever" report) — and orphaned the
+// function_call_output that answered it, a 400 on a strict backend.
+const customReplay = fromResponsesRequest({
+  model: "cdx/x",
+  input: [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "patch it" }] },
+    { type: "custom_tool_call", call_id: "call_p1", name: "apply_patch", input: "*** Begin Patch\n+hi\n*** End Patch" },
+    { type: "function_call_output", call_id: "call_p1", output: "applied" },
+  ],
+  tools: [{ type: "custom", name: "apply_patch", description: "apply a patch" }],
+});
+const replayedCall = customReplay.messages.find((m: any) => m.toolCalls)?.toolCalls?.[0];
+check("a custom_tool_call in history is kept as an assistant tool call", !!replayedCall, JSON.stringify(customReplay.messages.map((m: any) => m.role)));
+check("its raw input is wrapped as the {input} argument the tool was flattened to", replayedCall?.function?.arguments === JSON.stringify({ input: "*** Begin Patch\n+hi\n*** End Patch" }), replayedCall?.function?.arguments);
+check("the call id is carried so its output has a matching call", replayedCall?.id === "call_p1", replayedCall?.id);
+// The output still parses to a tool result keyed by the same id, so the pair is
+// intact end to end.
+const replayOut = toOpenAI(customReplay).messages.find((m: any) => m.role === "tool");
+check("the function_call_output still lands as a matching tool result", replayOut?.tool_call_id === "call_p1", JSON.stringify(replayOut));
+
+// A namespaced function_call echoed back as local-name + namespace must be
+// re-qualified to the wire name the upstream was given, or it points at a tool
+// that was never declared.
+const nsReplay = fromResponsesRequest({
+  model: "cdx/x",
+  input: [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "run" }] },
+    { type: "function_call", call_id: "call_n1", name: "exec", namespace: "functions", arguments: '{"cmd":"ls"}' },
+    { type: "function_call_output", call_id: "call_n1", output: "ok" },
+  ],
+  tools: [{ type: "namespace", name: "functions", tools: [{ type: "function", name: "exec", parameters: { type: "object", properties: { cmd: { type: "string" } } } }] }],
+});
+const nsCall = nsReplay.messages.find((m: any) => m.toolCalls)?.toolCalls?.[0];
+check("a namespaced replayed call is re-qualified to its wire name", nsCall?.function?.name === "functions__exec", nsCall?.function?.name);
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 3. Parameters this endpoint validates
 // ────────────────────────────────────────────────────────────────────────────────
