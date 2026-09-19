@@ -30,6 +30,28 @@ function normalizeMime(ext: string): string {
 const PAD_TEXT = ".";
 
 /**
+ * What a tool call that never got a result is answered with.
+ *
+ * A model that makes several calls in one turn expects a result for every one of
+ * them, and Claude enforces that literally:
+ *
+ *   messages.2: `tool_use` ids were found without `tool_result` blocks
+ *   immediately after: call_B. Each `tool_use` block must have a corresponding
+ *   `tool_result` block in the next message.
+ *
+ * A client that only returns some of them — VS Code's agent launches parallel
+ * `search_subagent` calls and reports the ones that finish — therefore gets a 400
+ * on its next turn, and the agent retries until it gives up. That is the shape
+ * behind "ran six minutes and returned nothing".
+ *
+ * The reference implementation fills the gap the same way: every call id it
+ * emitted gets a `functionResponse`, and a missing result becomes an empty one.
+ * `{}` rather than `""` because a functionResponse carries a structured body and
+ * an empty string is not one.
+ */
+const MISSING_TOOL_RESULT = "{}";
+
+/**
  * Canonical → Gemini format
  */
 export function toGemini(canonical: CanonicalRequest): any {
@@ -205,6 +227,61 @@ export function toGemini(canonical: CanonicalRequest): any {
     }
 
     pushContent(contents, msg.role === "assistant" ? "model" : "user", parts);
+  }
+
+  /**
+   * Every call a model turn made must be answered.
+   *
+   * Claude refuses a conversation where a `tool_use` has no matching
+   * `tool_result` in the message that follows, and it refuses the whole request
+   * rather than the one call. A client that reports only some of a turn's calls
+   * — VS Code's agent launches several `search_subagent` calls in parallel and
+   * returns the ones that finished — therefore gets a 400 on its next turn and
+   * retries until it gives up, which is what an agent hanging for minutes looks
+   * like from the outside.
+   *
+   * So a call with no result is answered with an empty one. See
+   * {@link MISSING_TOOL_RESULT}.
+   */
+  {
+    /** Call ids that some functionResponse already answers. */
+    const answered = new Set<string>();
+    for (const content of contents) {
+      for (const part of content.parts ?? []) {
+        if (part.functionResponse?.id) answered.add(part.functionResponse.id);
+      }
+    }
+
+    for (const content of contents) {
+      const calls = (content.parts ?? []).filter((part: any) => part.functionCall?.id);
+      if (calls.length === 0) continue;
+
+      const missing = calls.filter((part: any) => !answered.has(part.functionCall.id));
+      if (missing.length === 0) continue;
+
+      for (const part of missing) {
+        answered.add(part.functionCall.id);
+      }
+
+      /**
+       * Appended to the *next* user turn when there is one — that is where a
+       * functionResponse belongs, and where a result the client did send
+       * already sits. Only when the call ends the conversation does a new turn
+       * get created, which the backstop below then keeps off a model turn.
+       */
+      const index = contents.indexOf(content);
+      const next = contents[index + 1];
+      const parts = missing.map((part: any) => ({
+        functionResponse: {
+          id: part.functionCall.id,
+          name: part.functionCall.name,
+          response: { content: MISSING_TOOL_RESULT },
+        },
+      }));
+
+      if (next && next.role === "user") next.parts.push(...parts);
+      else contents.splice(index + 1, 0, { role: "user", parts });
+    }
   }
 
   /**

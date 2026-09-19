@@ -298,6 +298,84 @@ check("gemini roles are only user/model", gemTools.contents.every((c: any) => c.
 check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.parts.length > 0));
 
 /**
+ * A turn's calls must ALL be answered, even the ones the client skipped.
+ *
+ * Claude refuses a conversation where a `tool_use` has no `tool_result` in the
+ * message that follows — `messages.2: tool_use ids were found without
+ * tool_result blocks immediately after` — and refuses the whole request rather
+ * than the one call. A client that reports only some of a turn's calls gets a
+ * 400 on its next turn; VS Code's agent does exactly that, launching several
+ * `search_subagent` calls in parallel and returning the ones that finished.
+ */
+{
+  const parallel = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "explore" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "call_A", type: "function", function: { name: "search_subagent", arguments: "{}" } },
+          { id: "call_B", type: "function", function: { name: "search_subagent", arguments: "{}" } },
+        ],
+      },
+      { role: "tool", tool_call_id: "call_A", content: "found src/index.ts" },
+    ],
+  }));
+
+  const answered = new Set<string>();
+  for (const c of parallel.contents as any[]) {
+    for (const p of c.parts ?? []) if (p.functionResponse?.id) answered.add(p.functionResponse.id);
+  }
+  check(
+    "an unanswered parallel call gets a result of its own",
+    answered.has("call_A") && answered.has("call_B"),
+    JSON.stringify([...answered])
+  );
+  // The client's own result must survive: the filler is only for the gaps.
+  const keptResult = (parallel.contents as any[])
+    .flatMap((c) => c.parts ?? [])
+    .find((p: any) => p.functionResponse?.id === "call_A");
+  check(
+    "the result the client did send is preserved",
+    keptResult?.functionResponse?.response?.content === "found src/index.ts",
+    JSON.stringify(keptResult)
+  );
+
+  // A call with nothing after it at all is still answered — the filler turn is
+  // created, and the backstop keeps it off a model turn.
+  const danglingPair = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "c1", type: "function", function: { name: "f", arguments: "{}" } },
+          { id: "c2", type: "function", function: { name: "f", arguments: "{}" } },
+        ],
+      },
+    ],
+  }));
+  const answeredPair = new Set<string>();
+  for (const c of danglingPair.contents as any[]) {
+    for (const p of c.parts ?? []) if (p.functionResponse?.id) answeredPair.add(p.functionResponse.id);
+  }
+  check(
+    "a turn whose calls are entirely unanswered is still completed",
+    answeredPair.has("c1") && answeredPair.has("c2"),
+    JSON.stringify([...answeredPair])
+  );
+  check(
+    "and the conversation still ends on a user turn",
+    (danglingPair.contents as any[]).at(-1)?.role === "user",
+    JSON.stringify((danglingPair.contents as any[]).map((c: any) => c.role))
+  );
+}
+
+/**
  * The conversation must not end on a model turn.
  *
  * Gemini refuses that outright — `400 Requests ending with a model turn are not
