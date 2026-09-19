@@ -29,10 +29,40 @@ export function toGemini(canonical: CanonicalRequest): any {
     }
   }
 
-  for (const msg of canonical.messages) {
+  /**
+   * A system turn that is the *last* thing in the conversation.
+   *
+   * Gemini has no system role inside `contents`, so these are hoisted into
+   * `systemInstruction` — which is right for one that leads or interrupts the
+   * conversation, and wrong for one that ends it. Hoisting the last turn leaves
+   * `contents` finishing on a model turn, and Gemini refuses that outright:
+   * `400 Requests ending with a model turn are not supported.`
+   *
+   * It is a real shape, not a hypothetical: a client asking for a follow-up
+   * instruction after an assistant reply ("now give this a short title") puts a
+   * system message exactly there. So the final one stays in `contents`, wrapped
+   * so a model reading it does not mistake an instruction for something the user
+   * said.
+   */
+  const trailingSystemIndex = (() => {
+    for (let i = canonical.messages.length - 1; i >= 0; i--) {
+      const msg = canonical.messages[i];
+      // A turn that produced nothing is not what the conversation ends on.
+      if (msg.role === "system" && contentToText(msg.content)) return i;
+      if (msg.role !== "system") return -1;
+    }
+    return -1;
+  })();
+
+  for (const [index, msg] of canonical.messages.entries()) {
     if (msg.role === "system") {
       const text = contentToText(msg.content);
-      if (text) extraSystem.push(text);
+      if (!text) continue;
+      if (index === trailingSystemIndex) {
+        pushContent(contents, "user", [{ text: `<system-reminder>\n${text}\n</system-reminder>` }]);
+        continue;
+      }
+      extraSystem.push(text);
       continue;
     }
 
@@ -108,8 +138,27 @@ export function toGemini(canonical: CanonicalRequest): any {
       });
     }
 
-    // Gemini rejects a content entry whose parts array is empty.
-    if (parts.length === 0) continue;
+    /**
+     * A user turn is never dropped, however little it carries.
+     *
+     * Gemini rejects a conversation whose last content is a model turn —
+     * `400 Requests ending with a model turn are not supported.` — and a user
+     * turn that translated to no parts used to be skipped here, which is exactly
+     * how a request ended up in that state. The turn that triggers it is
+     * ordinary: an agent whose tool result came back empty, or a client that
+     * followed an assistant reply with an empty string, or a trailing system
+     * message (which is hoisted to `systemInstruction` and leaves nothing
+     * behind). None of those are malformed, and none should fail.
+     *
+     * An empty text part is what the reference implementation emits in the same
+     * spot, and it is the shape the API accepts: verified against the live
+     * endpoint — an empty text part answers 200 where no part at all answers the
+     * 400 above.
+     */
+    if (parts.length === 0) {
+      if (msg.role === "assistant") continue;
+      parts.push({ text: "" });
+    }
 
     pushContent(contents, msg.role === "assistant" ? "model" : "user", parts);
   }

@@ -271,6 +271,72 @@ check("tool result becomes a functionResponse", gemResult?.functionResponse?.nam
 check("gemini roles are only user/model", gemTools.contents.every((c: any) => c.role === "user" || c.role === "model"), JSON.stringify(gemTools.contents.map((c: any) => c.role)));
 check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.parts.length > 0));
 
+/**
+ * The conversation must not end on a model turn.
+ *
+ * Gemini refuses that outright — `400 Requests ending with a model turn are not
+ * supported.` — and two ordinary shapes produced it. Both are asserted here
+ * because the failure is invisible in the reply: the client just gets a 400
+ * whose message describes the conversation's *shape* rather than anything the
+ * caller did.
+ */
+{
+  const lastRole = (body: any) => {
+    const g = toGemini(fromOpenAI(body));
+    return g.contents.at(-1)?.role;
+  };
+
+  // A trailing system turn used to be hoisted into `systemInstruction`, which
+  // left `contents` ending on the model's previous reply.
+  check(
+    "a trailing system turn keeps the conversation ending on a user turn",
+    lastRole({
+      model: "m",
+      messages: [
+        { role: "user", content: "review" },
+        { role: "assistant", content: "I will review." },
+        { role: "system", content: "Now give a short title." },
+      ],
+    }) === "user"
+  );
+
+  // A user turn that translated to no parts used to be dropped entirely, which
+  // had the same effect. An empty tool result is the realistic case.
+  check(
+    "an empty trailing user turn is kept, not dropped",
+    lastRole({
+      model: "m",
+      messages: [
+        { role: "user", content: "review" },
+        { role: "assistant", content: "I will review." },
+        { role: "user", content: "" },
+      ],
+    }) === "user"
+  );
+
+  // A genuinely model-ending conversation is still passed through: the router
+  // must not invent a user turn to paper over a request it cannot satisfy.
+  check(
+    "a conversation that really ends on the model is left alone",
+    lastRole({
+      model: "m",
+      messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
+    }) === "model"
+  );
+
+  // And an assistant turn with nothing in it is still dropped — keeping it would
+  // produce the empty parts array Gemini rejects.
+  const assistantOnly = toGemini(fromOpenAI({
+    model: "m",
+    messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "" }],
+  }));
+  check(
+    "an empty assistant turn is still dropped rather than padded",
+    assistantOnly.contents.length === 1 && assistantOnly.contents[0].parts.length === 1,
+    JSON.stringify(assistantOnly.contents)
+  );
+}
+
 // Two user turns in a row is what tool-result conversion produces.
 const gemMerge = toGemini(fromOpenAI({
   model: "m",
