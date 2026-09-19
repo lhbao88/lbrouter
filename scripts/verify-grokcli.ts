@@ -206,6 +206,131 @@ const plain = translateRequest(
 check("so an unset default leaves reasoning off the wire", plain.reasoning === undefined, JSON.stringify(plain.reasoning));
 
 /**
+ * Reasoning replay, which is the difference between an agent finishing and an
+ * agent re-calling the same tool until its turn runs out.
+ *
+ * xAI's backend expects the assistant turn's `reasoning` items to be replayed
+ * with its tool calls. An OpenAI-shaped client echoes only the call id and the
+ * result, so the router caches the items against the call it minted and puts
+ * them back here. Without this the model loses the thread it was on.
+ */
+{
+  const replay = await import("../src/translate/reasoningReplay.js");
+  replay.clearReasoningReplay();
+
+  const reasoningItem = {
+    type: "reasoning",
+    id: "rs_1",
+    encrypted_content: "ENCRYPTED-BLOB",
+    summary: [{ type: "summary_text", text: "thinking" }],
+  };
+
+  // A turn comes back with a call and its reasoning.
+  const turn = translateRequest(
+    {
+      model: "grok-4.6",
+      input: [{ type: "message", role: "user", content: "list the files" }],
+      tools: [{ type: "function", name: "list_dir", parameters: { type: "object", properties: {} } }],
+      stream: true,
+    },
+    "openai",
+    "openai-responses"
+  );
+  check("the translated request carries an input array", Array.isArray(turn.input), JSON.stringify(turn.input));
+
+  replay.rememberReasoningReplay(["call_r1"], [reasoningItem]);
+
+  // The client now replays that call with its result, which is what an agent does.
+  const replayed = grok.transformRequest(
+    "grok-4.6",
+    {
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "list the files" }] },
+        { type: "function_call", call_id: "call_r1", name: "list_dir", arguments: "{}" },
+        { type: "function_call_output", call_id: "call_r1", output: "a.ts b.ts" },
+      ],
+      stream: true,
+    },
+    true,
+    {} as any
+  );
+
+  const types = replayed.input.map((item: any) => item.type);
+  check(
+    "a replayed turn gets its reasoning block back",
+    types.includes("reasoning"),
+    JSON.stringify(types)
+  );
+  check(
+    "the reasoning block goes before the call it belongs to",
+    types.indexOf("reasoning") < types.indexOf("function_call"),
+    JSON.stringify(types)
+  );
+  check(
+    "the reasoning payload is replayed verbatim",
+    replayed.input.find((i: any) => i.type === "reasoning")?.encrypted_content === "ENCRYPTED-BLOB"
+  );
+
+  // A client that already carries the reasoning must not be given a second copy,
+  // which would present the turn as having reasoned twice.
+  const selfCarried = grok.transformRequest(
+    "grok-4.6",
+    {
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "go" }] },
+        { type: "reasoning", id: "rs_1", encrypted_content: "ENCRYPTED-BLOB" },
+        { type: "function_call", call_id: "call_r1", name: "list_dir", arguments: "{}" },
+        { type: "function_call_output", call_id: "call_r1", output: "x" },
+      ],
+      stream: true,
+    },
+    true,
+    {} as any
+  );
+  check(
+    "a request that already carries the reasoning is not given a second copy",
+    selfCarried.input.filter((i: any) => i.type === "reasoning").length === 1,
+    JSON.stringify(selfCarried.input.map((i: any) => i.type))
+  );
+
+  // A call the router never issued has no reasoning to restore, and the request
+  // must still go out unchanged rather than gaining an empty block.
+  const foreign = grok.transformRequest(
+    "grok-4.6",
+    {
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "go" }] },
+        { type: "function_call", call_id: "call_never_seen", name: "list_dir", arguments: "{}" },
+        { type: "function_call_output", call_id: "call_never_seen", output: "x" },
+      ],
+      stream: true,
+    },
+    true,
+    {} as any
+  );
+  check(
+    "an unknown call gains no reasoning block",
+    !foreign.input.some((i: any) => i.type === "reasoning"),
+    JSON.stringify(foreign.input.map((i: any) => i.type))
+  );
+
+  // A plain chat turn has no calls at all; nothing should be inserted.
+  const plainTurn = grok.transformRequest(
+    "grok-4.6",
+    { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }], stream: true },
+    true,
+    {} as any
+  );
+  check(
+    "a turn with no tool calls is untouched",
+    !plainTurn.input.some((i: any) => i.type === "reasoning"),
+    JSON.stringify(plainTurn.input.map((i: any) => i.type))
+  );
+
+  replay.clearReasoningReplay();
+}
+
+/**
  * The advice on a 402, which is the whole reported bug in one string. It used to
  * name `grok-build-0.1` as the id to switch to — an id that 402s on this very
  * account, so following the advice produced the same error again.

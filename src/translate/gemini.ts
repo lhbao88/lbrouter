@@ -98,7 +98,7 @@ export function toGemini(canonical: CanonicalRequest): any {
      */
     for (const tc of msg.toolCalls ?? []) {
       const name = tc.function?.name;
-      const signature = thoughtSignatureFor(tc.id, name);
+      const signature = signatureFromClient(tc) ?? thoughtSignatureFor(tc.id, name);
       parts.push({
         functionCall: {
           name,
@@ -196,6 +196,31 @@ function pushContent(contents: any[], role: string, parts: any[]): void {
     return;
   }
   contents.push({ role, parts });
+}
+
+/**
+ * A thought signature the caller carried back itself.
+ *
+ * An OpenAI-shaped request has no field for one, so the usual case is that there
+ * is nothing here and the cached value is used. But a client that *is*
+ * Gemini-aware — or a router relaying for one — has a conventional place to put
+ * it: `extra_content.google.thought_signature`, which is where the reference
+ * implementation reads it from and where it is written back on the response.
+ * A few clients flatten it to the top level instead.
+ *
+ * When one is present it wins over the cache: it is the value the client is
+ * actually replaying, and the cache could hold a stale one under a recycled id.
+ */
+function signatureFromClient(toolCall: any): string | undefined {
+  for (const value of [
+    toolCall?.extra_content?.google?.thought_signature,
+    toolCall?.function?.extra_content?.google?.thought_signature,
+    toolCall?.thoughtSignature,
+    toolCall?.thought_signature,
+  ]) {
+    if (typeof value === "string" && value) return value;
+  }
+  return undefined;
 }
 
 /** Tool arguments are a JSON string and may be malformed; never throw over it. */
@@ -387,6 +412,15 @@ export function fromGemini(response: any): any {
           name: part.functionCall.name,
           arguments: JSON.stringify(part.functionCall.args || {}),
         },
+        /**
+         * Also handed to the client, in the conventional place, so a caller that
+         * understands it can carry the signature itself instead of relying on
+         * this router's cache. The cache remains the path for every ordinary
+         * OpenAI client, which has nowhere to put this.
+         */
+        ...(part.thoughtSignature
+          ? { extra_content: { google: { thought_signature: part.thoughtSignature } } }
+          : {}),
       });
     }
   }

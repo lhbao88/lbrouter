@@ -515,6 +515,68 @@ for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// Replay state — provider state that has to outlive the process
+// ────────────────────────────────────────────────────────────────────────────────
+//
+// This is the fix for an agent looping on the same tool call forever. Gemini 3.x
+// rejects a replayed functionCall that lost its `thoughtSignature`, and an
+// OpenAI-shaped client has nowhere to carry one, so the router caches it against
+// the call id it minted. That cache used to be a module-level Map, which every
+// `systemctl restart` — the last step of every deploy — emptied, so an agent
+// mid-conversation had its next turn rejected. The assertions below are about
+// durability, because that is the property the Map lacked.
+{
+  const replay = await import("../src/store/replayStore.js");
+
+  replay.clearReplayState();
+  replay.putReplayState("gemini-thought-signature", "call_durable", "SIG-1", 60_000);
+  replay.flushReplayState();
+  check("a stored replay value is readable", replay.getReplayState("gemini-thought-signature", "call_durable") === "SIG-1");
+
+  // The durability claim itself: the row is in the table, not only in the map.
+  const row = (await import("../src/store/db.js"))
+    .getDb()
+    .prepare("SELECT value FROM replay_state WHERE kind = ? AND key = ?")
+    .get("gemini-thought-signature", "call_durable") as { value: string } | undefined;
+  check("the value is written through to the database", row?.value === "SIG-1", JSON.stringify(row));
+
+  // A fresh module instance has no in-memory state at all, which is exactly what
+  // a restarted process looks like from the store's point of view.
+  const fresh = await import(`../src/store/replayStore.js?restart=${Date.now()}`);
+  check(
+    "a value survives losing all in-memory state",
+    fresh.getReplayState("gemini-thought-signature", "call_durable") === "SIG-1"
+  );
+
+  // Expiry is honoured on read, not merely swept later.
+  replay.putReplayState("gemini-thought-signature", "call_expired", "SIG-2", -1);
+  replay.flushReplayState();
+  check("an expired value reads as absent", replay.getReplayState("gemini-thought-signature", "call_expired") === undefined);
+
+  // Kinds are separate namespaces: a Gemini signature and an xAI reasoning blob
+  // under the same call id must not collide.
+  replay.putReplayState("xai-reasoning", "call_durable", "REASON-1", 60_000);
+  check(
+    "the same key under two kinds does not collide",
+    replay.getReplayState("gemini-thought-signature", "call_durable") === "SIG-1" &&
+      replay.getReplayState("xai-reasoning", "call_durable") === "REASON-1"
+  );
+
+  replay.deleteReplayState("gemini-thought-signature", "call_durable");
+  check("a deleted value is gone", replay.getReplayState("gemini-thought-signature", "call_durable") === undefined);
+
+  replay.putReplayState("xai-reasoning", "sess_a", "A", 60_000);
+  replay.putReplayState("xai-reasoning", "sess_b", "B", 60_000);
+  replay.flushReplayState();
+  const listed = replay.listReplayState("xai-reasoning", "sess_");
+  check("listReplayState returns every value under a prefix", listed.includes("A") && listed.includes("B"), JSON.stringify(listed));
+  check("listReplayState does not leak another kind", !listed.includes("SIG-1"));
+
+  replay.clearReplayState();
+  check("clearReplayState empties the store", replay.listReplayState("xai-reasoning", "sess_").length === 0);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 
 repos.deleteConnection(c1.id);
 repos.deleteProxy(p1.id);

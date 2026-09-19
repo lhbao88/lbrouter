@@ -10,6 +10,7 @@ Lightweight AI model router with fallback, round-robin, and fusion strategies.
 - **OAuth flows** — Authorization code (PKCE) and device code for subscription services
 - **Client API compatibility** — OpenAI Chat Completions, OpenAI Responses (`POST /v1/responses`) and Anthropic Messages (`POST /v1/messages`), with request, response, tool, image, and SSE translation
 - **Credential encryption** — AES-256-GCM for stored credentials
+- **Durable reply state** — Gemini thought signatures and xAI reasoning items are cached in the database, so a tool exchange survives a server restart instead of failing on its second turn
 - **Zero dependencies dashboard** — Single-page vanilla JS UI
 
 ## Quick Start

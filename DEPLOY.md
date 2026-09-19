@@ -63,6 +63,10 @@ DATA_DIR=/opt/brouter/data
   automatically uses device-code authorization on this public URL.
 - `DATA_DIR` holds `brouter.sqlite` and `encryption.key`. **Never delete
   `encryption.key`** — losing it means re-entering every stored credential.
+  `brouter.sqlite` also holds the reply state that Gemini and xAI require on the
+  next turn of a tool exchange (see *Restarts* below), so it must persist across
+  restarts and deploys too — a container with an ephemeral `DATA_DIR` will fail
+  every agent's second turn.
 
 ### 4. Start under PM2
 
@@ -141,6 +145,15 @@ and only then zero-downtime-reloads PM2. Options:
 
 ## Notes
 
+- **Restarts:** safe to do between turns, but an agent mid-conversation is a
+  different matter — Gemini and xAI both require a piece of the *previous* turn
+  to be replayed on the next one (Gemini's `thoughtSignature`, xAI's `reasoning`
+  items), and an OpenAI-shaped client has nowhere to carry either. brouter caches
+  them in `replay_state` inside `brouter.sqlite`, so they survive a restart and a
+  deploy. Two things still break it: pointing `DATA_DIR` somewhere ephemeral, and
+  restoring a database from before the conversation started. The symptom is
+  distinctive — the agent re-calls the same tool indefinitely with prompt tokens
+  that never grow.
 - **Firewall:** only 80/443 should be public. Because `HOST=127.0.0.1`, port
   20180 is already unreachable from outside — don't open it.
 - **Account logins:** device-code flows (Grok, Copilot, and ChatGPT/Codex) work

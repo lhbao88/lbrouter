@@ -74,7 +74,51 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 8");
   }
 
+  if (version < 9) {
+    console.log("Running migration 009...");
+    migration009(db);
+    db.pragma("user_version = 9");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Opaque conversation state that has to survive a restart.
+ *
+ * Two providers will not accept a replayed turn without it, and neither value
+ * can be reconstructed, so losing the cache is not a degraded reply — it is a
+ * hard 400 on the *next* turn, which an agent experiences as the model
+ * re-calling the same tool forever:
+ *
+ *  - Gemini 3.x attaches a `thoughtSignature` to every `functionCall` and
+ *    rejects a replay that lost it. An OpenAI-shaped client has nowhere to carry
+ *    it, so it is cached against the call id brouter minted.
+ *  - xAI's Responses backend expects the `reasoning` items of the previous turn
+ *    to be replayed alongside the tool results.
+ *
+ * This table replaces the in-process Map that held the Gemini signatures. The
+ * Map was correct on a laptop and wrong on a server: every `systemctl restart`
+ * emptied it, so any agent mid-conversation at deploy time had its next turn
+ * rejected. Keeping the value in the database makes the state outlive the
+ * process, which is what the provider's contract actually requires of a relay.
+ *
+ * `kind` separates the two families so one table serves both; `key` is whatever
+ * they are looked up by. Expiry is stored rather than implied, so the sweep does
+ * not have to know either family's TTL.
+ */
+function migration009(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS replay_state (
+      kind TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value TEXT NOT NULL,
+      expiresAt INTEGER NOT NULL,
+      createdAt INTEGER NOT NULL,
+      PRIMARY KEY (kind, key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_replay_state_expiry ON replay_state(expiresAt);
+  `);
 }
 
 /** Add a column only if it is missing — keeps migrations idempotent. */
@@ -310,6 +354,19 @@ function migration001(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_usage_connection ON usage(connectionId);
     CREATE INDEX IF NOT EXISTS idx_usage_apikey ON usage(apiKeyId);
   `);
+}
+
+/**
+ * Whether the database has been opened, without opening it.
+ *
+ * The replay cache is consulted from the translate layer, which tests exercise
+ * directly and without a database. Calling `getDb()` from there would create a
+ * real database file as a side effect of a pure translation test, so the cache
+ * checks first and falls back to memory-only when nothing is open. In the server
+ * this is always true: `start()` opens the database before it listens.
+ */
+export function isDbOpen(): boolean {
+  return db !== null;
 }
 
 export function closeDb() {

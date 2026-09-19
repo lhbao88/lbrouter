@@ -363,6 +363,63 @@ check("gemini stream defaults to false when unset", toGemini(fromOpenAI(basic)).
   rememberThoughtSignature("call_empty", "list_dir", undefined);
   check("a call that carried no signature is not stored", thoughtSignatureFor("call_empty", "list_dir") === undefined);
   clearThoughtSignatures();
+
+  /**
+   * A signature the caller carried back itself beats the cache.
+   *
+   * The cache is the path for an ordinary OpenAI client, which has nowhere to
+   * put one. But a Gemini-aware client (or a router relaying for one) writes it
+   * to `extra_content.google.thought_signature`, and when it does, that is the
+   * value actually being replayed — the cache could hold a stale one under a
+   * recycled id.
+   */
+  rememberThoughtSignature("call_cc", "list_dir", "SIG-cached");
+  const carried = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{
+          id: "call_cc",
+          type: "function",
+          function: { name: "list_dir", arguments: "{}" },
+          extra_content: { google: { thought_signature: "SIG-from-client" } },
+        }],
+      },
+      { role: "tool", tool_call_id: "call_cc", content: "x" },
+    ],
+  }));
+  const carriedCall = carried.contents[1]?.parts?.find((p: any) => p.functionCall);
+  check(
+    "a signature carried by the client wins over the cache",
+    carriedCall?.thoughtSignature === "SIG-from-client",
+    JSON.stringify(carriedCall)
+  );
+  clearThoughtSignatures();
+
+  // And the reply hands the signature to the client in the same place, so a
+  // caller that understands it need not depend on this router's cache at all.
+  const handed = fromGemini({
+    candidates: [{
+      content: { parts: [{ thoughtSignature: "SIG-out", functionCall: { name: "list_dir", args: {} } }] },
+      finishReason: "STOP",
+    }],
+  });
+  const handedCall = handed.choices[0].message.tool_calls[0];
+  check(
+    "the signature is also handed to the client",
+    handedCall?.extra_content?.google?.thought_signature === "SIG-out",
+    JSON.stringify(handedCall)
+  );
+  check(
+    "an unsigned call carries no extra_content",
+    fromGemini({
+      candidates: [{ content: { parts: [{ functionCall: { name: "list_dir", args: {} } }] }, finishReason: "STOP" }],
+    }).choices[0].message.tool_calls[0]?.extra_content === undefined
+  );
+  clearThoughtSignatures();
 }
 
 // Gemini validates tool parameters against an OpenAPI subset and 400s on any

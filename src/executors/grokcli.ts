@@ -1,6 +1,7 @@
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import { getRegistryEntry } from "../providers/index.js";
+import { reasoningReplayFor, hasReasoningItem } from "../translate/reasoningReplay.js";
 import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
 
 /**
@@ -70,6 +71,8 @@ export class GrokCliExecutor extends BaseExecutor {
      * turn to continue. It doubles as the cache key the proxy groups a session by.
      */
     if (!transformed.prompt_cache_key) transformed.prompt_cache_key = crypto.randomUUID();
+
+    replayReasoning(transformed);
 
     return transformed;
   }
@@ -168,6 +171,42 @@ export class GrokCliExecutor extends BaseExecutor {
 
     return models;
   }
+}
+
+/**
+ * Put a turn's cached reasoning back in front of its own tool calls.
+ *
+ * The proxy expects the assistant's `reasoning` items to be replayed alongside
+ * the call they produced, and an OpenAI-shaped client cannot carry them — it
+ * echoes only the call id and the result. They are therefore cached at the call
+ * id when the reply came back (see `reasoningReplay`) and restored here.
+ *
+ * Placed immediately *before* the first call it belongs to, because the
+ * Responses dialect reads `input` in order and a reasoning block is a property
+ * of the turn that follows it. Appending at the end would associate it with the
+ * wrong turn.
+ */
+function replayReasoning(body: any): void {
+  const input = body?.input;
+  if (!Array.isArray(input)) return;
+
+  const callIds: string[] = [];
+  for (const item of input) {
+    if (item?.type === "function_call" && item.call_id) callIds.push(item.call_id);
+  }
+  if (callIds.length === 0) return;
+
+  const cached = reasoningReplayFor(callIds);
+  if (cached.length === 0) return;
+
+  // A client that carries the reasoning itself must not be given a second copy.
+  const missing = cached.filter((item) => !hasReasoningItem(input, item));
+  if (missing.length === 0) return;
+
+  const firstCallAt = input.findIndex((item: any) => item?.type === "function_call");
+  if (firstCallAt < 0) return;
+
+  input.splice(firstCallAt, 0, ...missing);
 }
 
 /**

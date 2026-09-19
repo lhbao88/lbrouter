@@ -1,5 +1,6 @@
 import type { CanonicalContentPart, CanonicalMessage, CanonicalRequest, ToolIdentity } from "../types.js";
 import { contentToText } from "./openai.js";
+import { rememberReasoningReplay, reasoningItemsOf } from "./reasoningReplay.js";
 import {
   responsesTools,
   resolveToolChoiceName,
@@ -54,7 +55,20 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
 
   for (const item of Array.isArray(input) ? input : []) {
     if (!item) continue;
-    if (item.type === "function_call_output") {
+
+    /**
+     * An item with no `type` is a message, not a malformed one.
+     *
+     * OpenAI's `EasyInputMessage` makes `type` optional, so `{role:"user",
+     * content:"hi"}` is a valid `input` entry — and it is what a plain
+     * chat-shaped client sends. Requiring the field dropped every such item,
+     * which left `messages` empty and the request answered with "'messages'
+     * must be a non-empty array": an error naming a field the caller never sent,
+     * about a request that was in fact well-formed.
+     */
+    const kind = typeof item.type === "string" && item.type ? item.type : "message";
+
+    if (kind === "function_call_output") {
       messages.push({
         role: "tool",
         toolCallId: item.call_id ?? "",
@@ -62,7 +76,7 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
       });
       continue;
     }
-    if (item.type === "function_call") {
+    if (kind === "function_call") {
       messages.push({
         role: "assistant",
         content: "",
@@ -77,7 +91,7 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
       });
       continue;
     }
-    if (item.type !== "message") continue;
+    if (kind !== "message") continue;
 
     const role = item.role === "assistant" ? "assistant" : item.role === "system" ? "system" : "user";
     const rawContent = typeof item.content === "string" ? [{ type: "input_text", text: item.content }] : item.content;
@@ -472,6 +486,21 @@ export function fromResponses(response: any): any {
         },
       });
     }
+  }
+
+  /**
+   * Keep this turn's reasoning blocks so the next one can replay them.
+   *
+   * The xAI backend wants them back alongside the tool results, and an
+   * OpenAI-shaped client has nowhere to hold them. Cached against every call
+   * this turn made; nothing reads the entries unless an executor asks, and only
+   * `grokcli` does.
+   */
+  if (toolCalls.length > 0) {
+    rememberReasoningReplay(
+      toolCalls.map((call) => call.id).filter(Boolean),
+      reasoningItemsOf(payload?.output)
+    );
   }
 
   const message: any = { role: "assistant", content: text || null };

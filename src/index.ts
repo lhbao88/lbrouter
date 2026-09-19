@@ -9,6 +9,7 @@ import { pruneUsageLogs } from "./store/repos.js";
 import { getSettings } from "./settings.js";
 import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
+import { pruneReplayState } from "./store/replayStore.js";
 
 const app = new Hono();
 
@@ -72,6 +73,7 @@ app.notFound((c) => {
 let server: ReturnType<typeof serve> | null = null;
 let server6: ReturnType<typeof serve> | null = null;
 let pruneTimer: ReturnType<typeof setInterval> | null = null;
+let replayTimer: ReturnType<typeof setInterval> | null = null;
 let shuttingDown = false;
 
 /**
@@ -91,6 +93,7 @@ function shutdown(signal: string) {
   console.log(`\n${signal} received — shutting down...`);
 
   if (pruneTimer) clearInterval(pruneTimer);
+  if (replayTimer) clearInterval(replayTimer);
 
   const finish = () => {
     closeDb();
@@ -134,6 +137,26 @@ function startUsagePruning(): void {
   prune();
   pruneTimer = setInterval(prune, 24 * 60 * 60 * 1000);
   pruneTimer.unref?.();
+
+  /**
+   * Replay state expires on its own schedule, and much faster than a usage log:
+   * a thought signature belongs to a conversation being continued right now, so
+   * its window is hours rather than days. Swept on the same timer at a higher
+   * frequency would be wasted work; swept hourly it keeps the table near its
+   * live size instead of letting a day's expiry pile up.
+   */
+  const sweepReplay = () => {
+    try {
+      const removed = pruneReplayState();
+      if (removed > 0) console.log(`[replay] Pruned ${removed} expired state rows`);
+    } catch (error: any) {
+      console.warn(`[replay] Prune failed: ${error.message}`);
+    }
+  };
+
+  sweepReplay();
+  replayTimer = setInterval(sweepReplay, 60 * 60 * 1000);
+  replayTimer.unref?.();
 }
 
 /**

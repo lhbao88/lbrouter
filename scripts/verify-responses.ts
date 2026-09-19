@@ -186,6 +186,31 @@ const additional = CX({ model: "m", input: "hi",
 check("additional_tools items are collected", additional.tools?.some((t: any) => t.function.name === "exec"), JSON.stringify(additional.tools?.map((t: any) => t.function.name)));
 
 /**
+ * An `input` item with no `type` is a message, not a malformed one.
+ *
+ * OpenAI's `EasyInputMessage` makes `type` optional, so `{role:"user",
+ * content:"hi"}` is a valid entry — and it is what a plain chat-shaped client
+ * sends. Requiring the field dropped every such item, leaving `messages` empty
+ * and the request answered with "'messages' must be a non-empty array": an error
+ * naming a field the caller never sent, about a well-formed request.
+ */
+const untypedInput = CX({ model: "m", input: [{ role: "user", content: "hello" }] });
+check(
+  "an input message with no type is still read",
+  untypedInput.messages?.length === 1 && untypedInput.messages[0].content === "hello",
+  JSON.stringify(untypedInput.messages)
+);
+const untypedArray = CX({ model: "m", input: [{ role: "user", content: [{ type: "input_text", text: "hello" }] }] });
+check(
+  "and its content parts are parsed",
+  untypedArray.messages?.[0]?.content === "hello",
+  JSON.stringify(untypedArray.messages)
+);
+// A role the dialect does not know is still a user turn rather than a dropped one.
+const untypedRole = CX({ model: "m", input: [{ role: "developer", content: "be terse" }] });
+check("an unknown role falls back to user", untypedRole.messages?.[0]?.role === "user", JSON.stringify(untypedRole.messages));
+
+/**
  * The reported failure, in its two halves. A choice with nothing to choose from
  * is refused by the upstream, so it must not be sent; and a request that
  * declares no tools must not invent one.

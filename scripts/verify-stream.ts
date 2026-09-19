@@ -294,6 +294,55 @@ check("streamed usage is logged, not zero", row?.promptTokens === 31 && row?.com
 repos.deleteConnection(conn.id);
 repos.clearUsageLogs();
 
+/**
+ * A Responses stream's reasoning has to be kept for the next turn.
+ *
+ * xAI's backend expects a replayed tool exchange to carry the `reasoning` items
+ * the model produced alongside the call. An OpenAI-shaped client cannot hold
+ * them, so the transformer caches them at the call ids it issued while the raw
+ * items are still visible on `response.completed`.
+ */
+{
+  const replay = await import("../src/translate/reasoningReplay.js");
+  replay.clearReasoningReplay();
+
+  const responsesStream = await collect(
+    (await import("../src/translate/stream.js")).transformResponsesStream(
+      sse(
+        'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_9","encrypted_content":"BLOB-9","summary":[]}}\n\n' +
+          'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_s1","name":"list_dir","arguments":""}}\n\n' +
+          'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{}"}\n\n' +
+          'data: {"type":"response.completed","response":{"id":"resp_1","output":[{"type":"reasoning","id":"rs_9","encrypted_content":"BLOB-9"},{"type":"function_call","id":"fc_1","call_id":"call_s1","name":"list_dir","arguments":"{}"}],"usage":{"input_tokens":5,"output_tokens":2}}}\n\n'
+      )
+    )
+  );
+  const streamed = responsesStream.join("");
+  check("a responses tool call reaches the client as a chat tool_call", streamed.includes('"name":"list_dir"'), streamed.slice(0, 120));
+
+  const restored = replay.reasoningReplayFor(["call_s1"]);
+  check(
+    "the turn's reasoning is cached against its call",
+    restored.length === 1 && (restored[0] as any).encrypted_content === "BLOB-9",
+    JSON.stringify(restored)
+  );
+
+  // A text-only turn has no call to attach reasoning to, so nothing is stored.
+  replay.clearReasoningReplay();
+  await collect(
+    (await import("../src/translate/stream.js")).transformResponsesStream(
+      sse(
+        'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_x","encrypted_content":"BLOB-X"}}\n\n' +
+          'data: {"type":"response.completed","response":{"id":"resp_2","output":[{"type":"reasoning","id":"rs_x","encrypted_content":"BLOB-X"}],"usage":{"input_tokens":1,"output_tokens":1}}}\n\n'
+      )
+    )
+  );
+  check(
+    "reasoning from a turn with no tool call is not cached",
+    replay.reasoningReplayFor(["call_s1"]).length === 0
+  );
+  replay.clearReasoningReplay();
+}
+
 console.log("");
 console.log(`${pass} passing, ${fail} failing`);
 

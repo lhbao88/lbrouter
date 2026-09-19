@@ -17,36 +17,48 @@
  * experiences as "the model never learned anything", re-calling the same tool
  * until the turn runs out.
  *
- * The signature cannot be reconstructed or faked, so it is cached here, keyed by
- * the tool call id this router generated for the client to quote back. Entries
- * are small, short-lived, and bounded: a signature is only meaningful while the
- * conversation it belongs to is still being continued.
+ * The signature cannot be reconstructed or faked, so it is cached against the
+ * tool call id this router generated for the client to quote back.
+ *
+ * The cache is in the database, not in a module-level Map. The Map was correct
+ * on a laptop and wrong on a server: every `systemctl restart` — which is how a
+ * deploy ends — emptied it, so an agent mid-conversation had its very next turn
+ * rejected. State the provider expects to see echoed back must outlive the
+ * process that issued it. See `src/store/replayStore.ts`.
  */
+import { putReplayState, getReplayState, clearReplayState } from "../store/replayStore.js";
 
-const TTL_MS = 30 * 60 * 1000;
-/** Bound on live entries, so a long-running server cannot grow without limit. */
-const MAX_ENTRIES = 2_000;
+const KIND = "gemini-thought-signature";
 
-interface Entry {
-  signature: string;
-  /** Guard against a call id being reused for a different function. */
-  name: string;
-  expiresAt: number;
+/**
+ * How long a signature stays usable.
+ *
+ * Bounded because the state belongs to a conversation that is being continued
+ * *now*: a signature from a session abandoned an hour ago will never be quoted
+ * back. It is also a bound on the table.
+ */
+const TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * A stored signature is one opaque string. The function name rides along with it
+ * because a signature is only valid for the call it was issued for: signing the
+ * wrong call is a hard 400, which is worse than sending no signature at all.
+ */
+function encode(name: string, signature: string): string {
+  return JSON.stringify({ name, signature });
 }
 
-const signatures = new Map<string, Entry>();
-
-function prune(now: number): void {
-  for (const [key, entry] of signatures) {
-    if (entry.expiresAt <= now) signatures.delete(key);
+function decode(raw: string | undefined): { name: string; signature: string } | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.signature === "string" && parsed.signature) {
+      return { name: typeof parsed.name === "string" ? parsed.name : "", signature: parsed.signature };
+    }
+  } catch {
+    /* a value written by an older build; treat it as absent */
   }
-  // Oldest-first eviction: Map preserves insertion order, and a signature past
-  // its usefulness is always the least recently stored.
-  while (signatures.size > MAX_ENTRIES) {
-    const oldest = signatures.keys().next().value;
-    if (oldest === undefined) break;
-    signatures.delete(oldest);
-  }
+  return undefined;
 }
 
 /** Record the signature that came back with a function call. */
@@ -56,9 +68,7 @@ export function rememberThoughtSignature(
   signature: string | undefined
 ): void {
   if (!id || !signature) return;
-  const now = Date.now();
-  prune(now);
-  signatures.set(id, { signature, name: name ?? "", expiresAt: now + TTL_MS });
+  putReplayState(KIND, id, encode(name ?? "", signature), TTL_MS);
 }
 
 /**
@@ -73,20 +83,15 @@ export function thoughtSignatureFor(
   name: string | undefined
 ): string | undefined {
   if (!id) return undefined;
-  const now = Date.now();
-  const entry = signatures.get(id);
+  const entry = decode(getReplayState(KIND, id));
   if (!entry) return undefined;
-  if (entry.expiresAt <= now) {
-    signatures.delete(id);
-    return undefined;
-  }
   // A recycled id pointing at a different function must not carry the old
   // signature: signing the wrong call is a hard 400, worse than no signature.
   if (entry.name && name && entry.name !== name) return undefined;
   return entry.signature;
 }
 
-/** Drop everything. Exported for tests; the cache is self-managing. */
+/** Drop every cached signature. Exported for tests; the store is self-managing. */
 export function clearThoughtSignatures(): void {
-  signatures.clear();
+  clearReplayState(KIND);
 }

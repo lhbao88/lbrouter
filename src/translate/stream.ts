@@ -6,6 +6,7 @@ import type { ToolIdentity } from "../types.js";
 import { identityFor, unwrapCustomToolInput } from "./responsesTools.js";
 import { readUsage } from "./openai.js";
 import { rememberThoughtSignature } from "./thoughtSignatures.js";
+import { rememberReasoningReplay, reasoningItemsOf } from "./reasoningReplay.js";
 
 /**
  * Parse an SSE byte stream into events.
@@ -415,6 +416,14 @@ export async function* transformGeminiStream(
                   name: part.functionCall.name,
                   arguments: JSON.stringify(part.functionCall.args ?? {}),
                 },
+                /**
+                 * Handed to the client in the conventional place as well, so a
+                 * caller that understands it can carry the signature itself
+                 * rather than depending on this router's cache.
+                 */
+                ...(part.thoughtSignature
+                  ? { extra_content: { google: { thought_signature: part.thoughtSignature } } }
+                  : {}),
               },
             ],
           },
@@ -494,6 +503,8 @@ export async function* transformResponsesStream(
   let nextToolIndex = 0;
   let sawToolCall = false;
   let finishReason: string | null = null;
+  /** The call ids this turn issued, so its reasoning can be cached against them. */
+  const callIds: string[] = [];
 
   const open = (): string | null => {
     if (opened) return null;
@@ -564,6 +575,10 @@ export async function* transformResponsesStream(
       const index = nextToolIndex++;
       toolIndex.set(event.output_index ?? index, index);
       sawToolCall = true;
+      // `call_id` is what a later function_call_output quotes, and what this
+      // turn's reasoning is cached against; `id` identifies the item only.
+      const callId = event.item.call_id || event.item.id;
+      if (callId) callIds.push(callId);
       const first = open();
       if (first) yield first;
       yield chunk(
@@ -610,6 +625,21 @@ export async function* transformResponsesStream(
 
     if (type === "response.completed" || type === "response.incomplete") {
       const payload = event.response ?? {};
+
+      /**
+       * Keep the turn's reasoning blocks for the next turn.
+       *
+       * xAI's backend expects a replayed tool exchange to carry the `reasoning`
+       * items the model produced alongside the call, and an OpenAI-shaped client
+       * cannot hold them. Cached here, at the point the raw items are still
+       * visible, against every call this turn made. Harmless for the providers
+       * that do not need it — nothing reads these entries unless an executor
+       * asks, and only `grokcli` does.
+       */
+      if (sawToolCall) {
+        rememberReasoningReplay(callIds, reasoningItemsOf(payload.output));
+      }
+
       if (payload.usage) {
         const counted = readUsage(payload.usage);
         // A completed event that reports nothing must not wipe what an earlier
