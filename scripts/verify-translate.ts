@@ -367,14 +367,53 @@ check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.pa
     JSON.stringify(emptyTool.contents.at(-1))
   );
 
-  // A genuinely model-ending conversation is still passed through: the router
-  // must not invent a user turn to paper over a request it cannot satisfy.
+  /**
+   * A model-final conversation is closed rather than forwarded.
+   *
+   * Gemini refuses it with the same flat 400, so passing it through would be
+   * forwarding a request that cannot succeed. Closing it with a bare user turn
+   * is what makes the model's own text the thing being continued, which is what
+   * the caller meant by sending it.
+   */
+  const modelFinal: any = toGemini(fromOpenAI({
+    model: "m",
+    messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
+  }));
   check(
-    "a conversation that really ends on the model is left alone",
+    "a model-final conversation is closed with a user turn",
     lastRole({
       model: "m",
       messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }],
-    }) === "model"
+    }) === "user"
+  );
+  check(
+    "and the model's own text is preserved, not replaced",
+    JSON.stringify(modelFinal.contents[1]) === JSON.stringify({ role: "model", parts: [{ text: "hello" }] }),
+    JSON.stringify(modelFinal.contents[1])
+  );
+
+  /**
+   * A model turn whose tool call has no result is the shape an agent hits most:
+   * the client hands back a call it wants run. It is refused for the same reason
+   * — the conversation ends on the model — so it is closed the same way, and the
+   * call must survive the closing.
+   */
+  const dangling: any = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c0", type: "function", function: { name: "f", arguments: "{}" } }] },
+    ],
+  }));
+  check(
+    "a dangling tool call is closed with a user turn",
+    dangling.contents.at(-1)?.role === "user",
+    JSON.stringify(dangling.contents.map((c: any) => c.role))
+  );
+  check(
+    "and the tool call itself is still there to be run",
+    dangling.contents.some((c: any) => (c.parts ?? []).some((p: any) => p.functionCall?.name === "f")),
+    JSON.stringify(dangling.contents)
   );
 
   // And an assistant turn with nothing in it is still dropped — keeping it would
@@ -392,6 +431,7 @@ check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.pa
   // An empty trailing system turn produces no turn at all, so it must not stop
   // the search for the one that does end the conversation — otherwise the
   // trailing-system fix misses whenever the instruction happens to be blank.
+  // That turn is the assistant's, so it gets closed like any other model turn.
   check(
     "an empty trailing system turn does not hide the real last turn",
     lastRole({
@@ -401,7 +441,7 @@ check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.pa
         { role: "assistant", content: "I will review." },
         { role: "system", content: "" },
       ],
-    }) === "model"
+    }) === "user"
   );
 
   // A system turn placed after a blank one is still the instruction that ends

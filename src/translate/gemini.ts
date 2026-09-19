@@ -185,26 +185,54 @@ export function toGemini(canonical: CanonicalRequest): any {
    * The conversation must not end on a model turn — the invariant, enforced.
    *
    * Every branch above is written to keep it, and each was fixed at its own
-   * source. This is the backstop for the one nobody has thought of yet: the
-   * refusals above are all the same flat 400, the condition is cheap to test,
-   * and a conversation left in that state is a request that cannot succeed.
+   * source. This is the backstop for the one nobody has thought of yet: every
+   * refusal here is the same flat 400, the condition is cheap to test, and a
+   * conversation left in that state is a request that cannot succeed.
    *
-   * Only an *empty* model turn is touched. A model turn with content is what the
-   * caller sent and is passed through untouched, because "the conversation ended
-   * with the assistant" is their request and a router that silently appends a
-   * turn to it would be answering a question that was not asked. An empty one
-   * carries nothing to lose.
+   * The rule the endpoint applies, measured against it directly:
+   *
+   *   user,model                          -> 400
+   *   user,model,user (any content)       -> 200
+   *   user,model[call] (no result)        -> 400
+   *   user,model[call],user               -> 200
+   *
+   * So an *empty* model turn is dropped, and any other model turn is closed with
+   * a user turn — which is what makes the request servable. The closing turn is
+   * deliberately bare: it is not a question, and dressing it up as one would
+   * have the model answer something the caller never asked.
+   *
+   * That last pair is the shape an agent hits most often. A model turn whose
+   * tool calls have no results is what a client sends when it hands back a call
+   * it wants run — and Gemini refuses it for the same reason it refuses any
+   * other model-final conversation. The closing turn is inert: the request still
+   * carries the call, and a model that runs tools still sees it.
    */
   const last = contents[contents.length - 1];
-  if (last) {
-    const isEmpty = (content: any): boolean =>
-      (content.parts ?? []).every(
-        (part: any) =>
-          !part.functionCall &&
-          !part.functionResponse &&
-          (typeof part.text !== "string" || part.text === "")
-      );
-    if (last.role === "model" && isEmpty(last)) contents.pop();
+  if (last?.role === "model") {
+    const parts = last.parts ?? [];
+    const isEmpty = parts.every(
+      (part: any) =>
+        !part.functionCall &&
+        !part.functionResponse &&
+        (typeof part.text !== "string" || part.text === "")
+    );
+
+    if (isEmpty) contents.pop();
+    else contents.push({ role: "user", parts: [{ text: " " }] });
+  }
+
+  /**
+   * And the conversation must exist at all.
+   *
+   * A request whose every turn was a system message, or an empty assistant turn,
+   * translates to no `contents` — and the endpoint answers that with a different
+   * 400 of its own: `GenerateContentRequest.contents: contents is not specified`.
+   * It is the same class of failure as the one above and arrives the same way,
+   * so it is handled in the same place rather than left for the caller to read
+   * as a malformed request.
+   */
+  if (contents.length === 0) {
+    contents.push({ role: "user", parts: [{ text: " " }] });
   }
 
   const result: any = {
