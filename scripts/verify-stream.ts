@@ -200,6 +200,66 @@ check("gemini emits a tool_call for a functionCall part", /"tool_calls"/.test(ge
 check("gemini names the called function", /"name":"read_file"/.test(geminiToolWire), geminiToolWire);
 check("gemini ends a tool turn with finish_reason tool_calls", geminiToolWire.includes('"finish_reason":"tool_calls"'), geminiToolWire);
 
+/**
+ * Every stream must open with `{role:"assistant"}`.
+ *
+ * It is how a client learns the assistant's turn has started, and an agent
+ * runtime keys its state machine off it — VS Code's Copilot agent will not
+ * attach a tool call to a turn it was never told began, so it re-issues the same
+ * call until the turn times out. The failure is silent: the stream parses, the
+ * text arrives, and only an agent notices.
+ */
+{
+  const deltasOf = (wire: string): any[] =>
+    wire.split("\n")
+      .filter((l) => l.startsWith("data: ") && !l.includes("[DONE]"))
+      .map((l) => { try { return JSON.parse(l.slice(6)).choices?.[0]?.delta; } catch { return null; } })
+      .filter(Boolean);
+
+  const gemDeltas = deltasOf(geminiToolWire);
+  check(
+    "a gemini tool stream opens with the assistant role",
+    gemDeltas[0]?.role === "assistant",
+    JSON.stringify(gemDeltas[0])
+  );
+
+  const gemTextDeltas = deltasOf(await collect(transformGeminiStream(
+    sse('data: {"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}]}\n\n')
+  )).then((c) => c.join("")));
+  check(
+    "a gemini text stream opens with the assistant role too",
+    gemTextDeltas[0]?.role === "assistant",
+    JSON.stringify(gemTextDeltas[0])
+  );
+
+  // Reasoning arrives before the call in a thinking model; the opener must still
+  // be first, or the reasoning reads as a continuation of the user's message.
+  const reasonedDeltas = deltasOf(await collect(transformGeminiStream(
+    sse('data: {"candidates":[{"content":{"parts":[{"text":"thinking","thought":true},{"thoughtSignature":"S","functionCall":{"name":"f","args":{}}}]},"finishReason":"STOP"}]}\n\n')
+  )).then((c) => c.join("")));
+  check(
+    "the role opener precedes reasoning and the call",
+    reasonedDeltas[0]?.role === "assistant" && reasonedDeltas.length >= 3,
+    JSON.stringify(reasonedDeltas.map((d) => Object.keys(d).join("+")))
+  );
+
+  // And the Claude transformer, which /v1/messages also goes through.
+  const claudeDeltas = deltasOf(await collect(transformClaudeStream(
+    sse(
+      'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":0}}}\n\n' +
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"f"}}\n\n' +
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}\n\n' +
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":2}}\n\n' +
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n'
+    )
+  )).then((c) => c.join("")));
+  check(
+    "a claude tool stream opens with the assistant role",
+    claudeDeltas[0]?.role === "assistant",
+    JSON.stringify(claudeDeltas[0])
+  );
+}
+
 // A thinking model's reasoning must not be dumped into the answer content.
 const geminiThought = await collect(
   transformGeminiStream(

@@ -263,6 +263,19 @@ export async function* transformClaudeStream(
   const toolIndexes = new Map<number, number>();
   let nextToolIndex = 0;
 
+  /**
+   * The `{role:"assistant"}` opener, for the same reason as in the Gemini
+   * transformer: a client learns from it that this is the assistant's turn, and
+   * an agent runtime will not attach a tool call to a turn it was never told
+   * started. This endpoint serves Claude models too, so both paths need it.
+   */
+  let opened = false;
+  const open = (): string | null => {
+    if (opened) return null;
+    opened = true;
+    return chunk({ role: "assistant", content: "" }, null);
+  };
+
   for await (const { event, data } of parseSSE(response)) {
     if (data === "[DONE]") {
       yield "data: [DONE]\n\n";
@@ -288,7 +301,11 @@ export async function* transformClaudeStream(
 
     if (event === "content_block_delta") {
       const delta = claudeChunk.delta;
-      if (delta?.type === "text_delta") yield chunk({ content: delta.text }, null);
+      if (delta?.type === "text_delta") {
+        const first = open();
+        if (first) yield first;
+        yield chunk({ content: delta.text }, null);
+      }
       if (delta?.type === "input_json_delta") {
         const index = toolIndexes.get(claudeChunk.index);
         if (index !== undefined) {
@@ -307,6 +324,8 @@ export async function* transformClaudeStream(
     if (event === "content_block_start" && claudeChunk.content_block?.type === "tool_use") {
       const index = nextToolIndex++;
       toolIndexes.set(claudeChunk.index, index);
+      const first = open();
+      if (first) yield first;
       yield chunk(
         {
           tool_calls: [
@@ -369,6 +388,28 @@ export async function* transformGeminiStream(
   let toolIndex = 0;
   let sawToolCall = false;
 
+  /**
+   * The `{role:"assistant"}` opener every OpenAI stream begins with.
+   *
+   * It is not decoration: it is how a client learns that what follows is the
+   * assistant's turn rather than a continuation of its own message, and agent
+   * runtimes key their whole state machine off it. Omitting it is silent — the
+   * stream still parses and the text still arrives — so a plain chat client
+   * looks fine while an agent does not.
+   *
+   * VS Code's Copilot agent is the one that exposed this. Given a tool call with
+   * no opener it does not attach the call to an assistant turn, so it never runs
+   * the tool and never moves on: it re-issues the same call until the turn times
+   * out, which is the "ran five minutes and produced nothing" report. Every
+   * other transformer here already opens its stream this way; this one did not.
+   */
+  let opened = false;
+  const open = (): string | null => {
+    if (opened) return null;
+    opened = true;
+    return chunk({ role: "assistant", content: "" }, null);
+  };
+
   for await (const { data } of parseSSE(response)) {
     if (data === "[DONE]") break;
 
@@ -405,6 +446,8 @@ export async function* transformGeminiStream(
         // Kept so this call can be replayed on the next turn; Gemini 3.x rejects
         // a replayed functionCall that has lost its signature. See thoughtSignatures.
         rememberThoughtSignature(id, part.functionCall.name, part.thoughtSignature);
+        const first = open();
+        if (first) yield first;
         yield chunk(
           {
             tool_calls: [
@@ -440,11 +483,17 @@ export async function* transformGeminiStream(
        * reply.
        */
       if (part.thought && part.text) {
+        const first = open();
+        if (first) yield first;
         yield chunk({ reasoning_content: part.text }, null);
         continue;
       }
 
-      if (part.text) yield chunk({ content: part.text }, null);
+      if (part.text) {
+        const first = open();
+        if (first) yield first;
+        yield chunk({ content: part.text }, null);
+      }
     }
 
     // Gemini says STOP for a normal end; anything else is a real stop reason
