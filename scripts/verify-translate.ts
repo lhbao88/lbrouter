@@ -314,6 +314,59 @@ check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.pa
     }) === "user"
   );
 
+  /**
+   * The filler must not be empty text.
+   *
+   * Gemini treats a content entry as empty — and therefore as no turn at all —
+   * when every part is empty, so padding with `{text: ""}` is refused with the
+   * very 400 the padding exists to prevent. A space is what the API accepts.
+   */
+  const padded: any = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "review" },
+      { role: "assistant", content: "I will review." },
+      { role: "user", content: "" },
+    ],
+  }));
+  const lastParts = padded.contents.at(-1)?.parts ?? [];
+  check(
+    "the padding part is not empty text",
+    lastParts.length > 0 && lastParts.every((p: any) => p.text !== "" && p.text !== undefined),
+    JSON.stringify(lastParts)
+  );
+
+  // A part the client sent with empty text is dropped rather than forwarded, so
+  // the turn falls through to the padding instead of becoming an empty entry.
+  const emptyPart: any = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "review" },
+      { role: "assistant", content: "I will review." },
+      { role: "user", content: [{ type: "text", text: "" }] },
+    ],
+  }));
+  check(
+    "an empty text part does not make the trailing turn empty",
+    (emptyPart.contents.at(-1)?.parts ?? []).every((p: any) => p.text !== ""),
+    JSON.stringify(emptyPart.contents.at(-1))
+  );
+
+  // An empty tool result still becomes a real functionResponse turn, not padding.
+  const emptyTool: any = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c0", type: "function", function: { name: "f", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c0", content: "" },
+    ],
+  }));
+  check(
+    "an empty tool result still closes its call",
+    emptyTool.contents.at(-1)?.parts?.[0]?.functionResponse?.name === "f",
+    JSON.stringify(emptyTool.contents.at(-1))
+  );
+
   // A genuinely model-ending conversation is still passed through: the router
   // must not invent a user turn to paper over a request it cannot satisfy.
   check(
@@ -334,6 +387,36 @@ check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.pa
     "an empty assistant turn is still dropped rather than padded",
     assistantOnly.contents.length === 1 && assistantOnly.contents[0].parts.length === 1,
     JSON.stringify(assistantOnly.contents)
+  );
+
+  // An empty trailing system turn produces no turn at all, so it must not stop
+  // the search for the one that does end the conversation — otherwise the
+  // trailing-system fix misses whenever the instruction happens to be blank.
+  check(
+    "an empty trailing system turn does not hide the real last turn",
+    lastRole({
+      model: "m",
+      messages: [
+        { role: "user", content: "review" },
+        { role: "assistant", content: "I will review." },
+        { role: "system", content: "" },
+      ],
+    }) === "model"
+  );
+
+  // A system turn placed after a blank one is still the instruction that ends
+  // the conversation, and still has to keep it off a model turn.
+  check(
+    "a non-empty system turn behind a blank one is still honoured",
+    lastRole({
+      model: "m",
+      messages: [
+        { role: "user", content: "review" },
+        { role: "assistant", content: "I will review." },
+        { role: "system", content: "" },
+        { role: "system", content: "Now give a short title." },
+      ],
+    }) === "user"
   );
 }
 

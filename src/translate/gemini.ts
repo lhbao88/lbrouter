@@ -47,9 +47,13 @@ export function toGemini(canonical: CanonicalRequest): any {
   const trailingSystemIndex = (() => {
     for (let i = canonical.messages.length - 1; i >= 0; i--) {
       const msg = canonical.messages[i];
-      // A turn that produced nothing is not what the conversation ends on.
-      if (msg.role === "system" && contentToText(msg.content)) return i;
-      if (msg.role !== "system") return -1;
+      if (msg.role === "system") {
+        // An empty system turn produces nothing, so it is not what the
+        // conversation ends on — keep looking past it.
+        if (contentToText(msg.content)) return i;
+        continue;
+      }
+      return -1;
     }
     return -1;
   })();
@@ -94,7 +98,15 @@ export function toGemini(canonical: CanonicalRequest): any {
     } else if (Array.isArray(msg.content)) {
       for (const part of msg.content) {
         if (part.type === "text") {
-          parts.push({ text: part.text });
+          /**
+           * Only when it carries something. A part whose text is empty is what
+           * a client sends for "nothing to say here", and passing it through
+           * produces a part Gemini reads as no content at all — so a turn built
+           * from empty parts is refused with the same "ending with a model turn"
+           * 400 the padding below exists to prevent. Dropping it here lets the
+           * turn reach the padding, which is where an empty turn is made valid.
+           */
+          if (typeof part.text === "string" && part.text !== "") parts.push({ text: part.text });
         }
         if (part.type === "image_url") {
           const imageUrl = part.image_url?.url || "";
@@ -144,23 +156,55 @@ export function toGemini(canonical: CanonicalRequest): any {
      * Gemini rejects a conversation whose last content is a model turn —
      * `400 Requests ending with a model turn are not supported.` — and a user
      * turn that translated to no parts used to be skipped here, which is exactly
-     * how a request ended up in that state. The turn that triggers it is
-     * ordinary: an agent whose tool result came back empty, or a client that
-     * followed an assistant reply with an empty string, or a trailing system
-     * message (which is hoisted to `systemInstruction` and leaves nothing
-     * behind). None of those are malformed, and none should fail.
+     * how a request ended up in that state. The turns that trigger it are
+     * ordinary: an agent whose tool result came back empty, a client that
+     * followed an assistant reply with an empty string, a trailing system
+     * message (hoisted to `systemInstruction`, leaving nothing behind).
      *
-     * An empty text part is what the reference implementation emits in the same
-     * spot, and it is the shape the API accepts: verified against the live
-     * endpoint — an empty text part answers 200 where no part at all answers the
-     * 400 above.
+     * The filler is a single space, and that is not cosmetic. Gemini counts a
+     * content entry as empty — and therefore as no turn at all — when every part
+     * is empty, so a turn padded with `{text: ""}` is still refused with the
+     * same 400. Verified against the live endpoint across every candidate:
+     *
+     *   no part at all        -> 400        parts [{text:""}]        -> 400
+     *   content ""            -> 400        content " "              -> 200
+     *   parts [{text:" "}]    -> 200        parts [{text:""},{text:" "}] -> 200
+     *
+     * A space is what the API accepts and what a model reads as an empty turn,
+     * which is what this is.
      */
     if (parts.length === 0) {
       if (msg.role === "assistant") continue;
-      parts.push({ text: "" });
+      parts.push({ text: " " });
     }
 
     pushContent(contents, msg.role === "assistant" ? "model" : "user", parts);
+  }
+
+  /**
+   * The conversation must not end on a model turn — the invariant, enforced.
+   *
+   * Every branch above is written to keep it, and each was fixed at its own
+   * source. This is the backstop for the one nobody has thought of yet: the
+   * refusals above are all the same flat 400, the condition is cheap to test,
+   * and a conversation left in that state is a request that cannot succeed.
+   *
+   * Only an *empty* model turn is touched. A model turn with content is what the
+   * caller sent and is passed through untouched, because "the conversation ended
+   * with the assistant" is their request and a router that silently appends a
+   * turn to it would be answering a question that was not asked. An empty one
+   * carries nothing to lose.
+   */
+  const last = contents[contents.length - 1];
+  if (last) {
+    const isEmpty = (content: any): boolean =>
+      (content.parts ?? []).every(
+        (part: any) =>
+          !part.functionCall &&
+          !part.functionResponse &&
+          (typeof part.text !== "string" || part.text === "")
+      );
+    if (last.role === "model" && isEmpty(last)) contents.pop();
   }
 
   const result: any = {
