@@ -6,6 +6,8 @@ const state = {
   connections: [],
   // Which provider tile is open in the Connections tab (null = the grid).
   selectedProvider: null,
+  // Sort order for the provider grid: "name" | "recent" | "oldest".
+  connectionsSortOrder: (() => { try { const s = localStorage.getItem("brouter_conn_sort"); return ["name","recent","oldest"].includes(s) ? s : "name"; } catch { return "name"; } })(),
   combos: [],
   proxies: [],
   keys: [],
@@ -223,6 +225,13 @@ function renderStats(stats) {
 function renderConnections() {
   const host = document.getElementById("connectionsList");
 
+  // Keep the sort dropdown in sync with state (covers page reload with a
+  // remembered preference as well as programmatic changes).
+  const sortSelect = document.getElementById("connectionsSort");
+  if (sortSelect && sortSelect.value !== state.connectionsSortOrder) {
+    sortSelect.value = state.connectionsSortOrder;
+  }
+
   if (state.connections.length === 0) {
     state.selectedProvider = null;
     host.innerHTML = `
@@ -283,9 +292,33 @@ function connectionGroups() {
       conns.sort((a, b) => (a.authType === b.authType ? 0 : a.authType === "oauth" ? -1 : 1));
       return { key, conns, head: conns[0] };
     })
-    .sort((a, b) => groupTitle(a.head).localeCompare(groupTitle(b.head)));
+    .sort(compareGroups);
 }
 
+/** Compare two provider groups using the active sort order. */
+function compareGroups(a, b) {
+  switch (state.connectionsSortOrder) {
+    case "recent":
+      return groupEarliestCreatedAt(b) - groupEarliestCreatedAt(a);
+    case "oldest":
+      return groupEarliestCreatedAt(a) - groupEarliestCreatedAt(b);
+    default: // "name"
+      return groupTitle(a.head).localeCompare(groupTitle(b.head));
+  }
+}
+
+/**
+ * Earliest createdAt among a group's connections — used as the "added" time
+ * for sorting by date.
+ */
+function groupEarliestCreatedAt(group) {
+  let earliest = Infinity;
+  for (const conn of group.conns) {
+    const t = new Date(conn.createdAt).getTime();
+    if (t < earliest) earliest = t;
+  }
+  return earliest;
+}
 function isCooling(conn) {
   return Boolean(conn.cooldownUntil && new Date(conn.cooldownUntil) > new Date());
 }
@@ -413,6 +446,13 @@ function openProviderGroup(index) {
 
 function closeProviderGroup() {
   state.selectedProvider = null;
+  renderConnections();
+}
+
+/** Change the sort order for the provider grid and re-render. */
+function setConnectionsSort(order) {
+  state.connectionsSortOrder = order;
+  try { localStorage.setItem("brouter_conn_sort", order); } catch {}
   renderConnections();
 }
 
