@@ -5,6 +5,7 @@
 import type { ToolIdentity } from "../types.js";
 import { identityFor, unwrapCustomToolInput } from "./responsesTools.js";
 import { readUsage } from "./openai.js";
+import { mapFinishReason } from "./gemini.js";
 import { rememberThoughtSignature } from "./thoughtSignatures.js";
 import { rememberReasoningReplay, reasoningItemsOf } from "./reasoningReplay.js";
 
@@ -387,6 +388,8 @@ export async function* transformGeminiStream(
   let completionTokens = 0;
   let toolIndex = 0;
   let sawToolCall = false;
+  /** The last raw Gemini finish reason seen, mapped to OpenAI's set at the end. */
+  let geminiFinish: string | undefined;
 
   /**
    * The `{role:"assistant"}` opener every OpenAI stream begins with.
@@ -496,17 +499,29 @@ export async function* transformGeminiStream(
       }
     }
 
-    // Gemini says STOP for a normal end; anything else is a real stop reason
-    // (SAFETY, MAX_TOKENS, RECITATION) the client needs to see.
-    if (candidate.finishReason && candidate.finishReason !== "STOP") {
-      yield chunk({}, candidate.finishReason.toLowerCase());
-    }
+    // Gemini reports the reason on its final chunk. Keep the last one seen and
+    // emit a single, OpenAI-mapped finish_reason after the loop, rather than
+    // forwarding the raw value mid-stream: `.toLowerCase()` produced "safety"
+    // and "max_tokens", neither of which an OpenAI client recognises.
+    if (candidate.finishReason) geminiFinish = candidate.finishReason;
   }
 
-  // A turn that called a tool has to end as `tool_calls`, or the client appends
-  // the (empty) assistant message and never runs the tool. Emitted only for the
-  // tool-call case, so a plain text end still terminates via [DONE] as before.
-  if (sawToolCall) yield chunk({}, "tool_calls");
+  /**
+   * Every OpenAI stream ends with one chunk carrying a finish_reason, then
+   * `[DONE]`. Gemini's own reason is mapped into OpenAI's vocabulary — STOP→stop,
+   * MAX_TOKENS→length, SAFETY→content_filter — and a tool-calling turn always
+   * ends as `tool_calls`.
+   *
+   * This was missing entirely for a normal (STOP) reply: the stream emitted its
+   * text and went straight to `[DONE]` with no terminating finish_reason. Claude
+   * Code re-derived one in its own Anthropic adapter, so `/v1/messages` looked
+   * fine — but a raw OpenAI client reading this passthrough (a VS Code agent) saw
+   * a turn that never cleanly finished. It read the answer as truncated, and on a
+   * tool turn whose *follow-up* reply also lacked a stop, it treated the task as
+   * unfinished and re-issued the call instead of moving on — the "answers cut
+   * off" and "loops on the same tool" reports.
+   */
+  yield chunk({}, mapFinishReason(geminiFinish, sawToolCall));
 
   yield "data: [DONE]\n\n";
   onUsage?.({ promptTokens, completionTokens });

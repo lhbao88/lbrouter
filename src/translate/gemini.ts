@@ -626,7 +626,7 @@ function toolCallingMode(choice: CanonicalRequest["tool_choice"]): any {
  * none of which an OpenAI client recognises — a truncated reply looked like a
  * clean stop, so clients never knew to continue.
  */
-function mapFinishReason(reason: string | undefined, hasToolCalls: boolean): string {
+export function mapFinishReason(reason: string | undefined, hasToolCalls: boolean): string {
   if (hasToolCalls) return "tool_calls";
   switch ((reason || "").toUpperCase()) {
     case "":

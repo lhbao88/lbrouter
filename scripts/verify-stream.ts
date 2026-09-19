@@ -175,15 +175,20 @@ const geminiChunks = await collect(
 check("gemini SSE deltas reassemble", assemble(geminiChunks) === "Hello", JSON.stringify(assemble(geminiChunks)));
 check("gemini reports usage", geminiUsage?.promptTokens === 11 && geminiUsage?.completionTokens === 3, JSON.stringify(geminiUsage));
 
+// A non-STOP reason is mapped into OpenAI's vocabulary, not forwarded raw:
+// SAFETY becomes content_filter, which is the value an OpenAI client knows.
 const geminiSafety = await collect(
   transformGeminiStream(sse('data: {"candidates":[{"finishReason":"SAFETY"}]}\n\n'))
 );
-check("gemini surfaces a non-STOP finish reason", geminiSafety.join("").includes('"finish_reason":"safety"'));
+check("gemini maps a non-STOP finish reason to OpenAI's set", geminiSafety.join("").includes('"finish_reason":"content_filter"'), geminiSafety.join(""));
 
+// A normal end must still terminate with an explicit finish_reason:"stop"
+// chunk — every OpenAI stream ends with one, and a raw OpenAI client reads a
+// stream that lacks it as truncated.
 const geminiStop = await collect(
   transformGeminiStream(sse('data: {"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"STOP"}]}\n\n'))
 );
-check("gemini treats STOP as a normal end", !geminiStop.join("").includes('"finish_reason":"stop"'));
+check("gemini ends a normal turn with finish_reason stop", geminiStop.join("").includes('"finish_reason":"stop"'), geminiStop.join(""));
 
 // A functionCall part must become an OpenAI tool_call delta, or an agentic
 // request comes back as an empty 200 — the model called a tool and the client
