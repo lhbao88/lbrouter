@@ -1,6 +1,7 @@
 import type { CanonicalRequest } from "../types.js";
 import { contentToText } from "./openai.js";
 import { rememberThoughtSignature, thoughtSignatureFor } from "./thoughtSignatures.js";
+import { DEFAULT_THOUGHT_SIGNATURE } from "./defaultThoughtSignature.js";
 
 /** A data URL may say "image/jpg"; Gemini only knows "image/jpeg". */
 function normalizeMime(ext: string): string {
@@ -187,7 +188,28 @@ export function toGemini(canonical: CanonicalRequest): any {
      */
     for (const tc of msg.toolCalls ?? []) {
       const name = tc.function?.name;
-      const signature = signatureFromClient(tc) ?? thoughtSignatureFor(tc.id, name);
+      let signature = signatureFromClient(tc) ?? thoughtSignatureFor(tc.id, name);
+
+      /**
+       * Last resort: a call this router has no signature for at all.
+       *
+       * The cache misses for ordinary reasons — a restart, another worker, an
+       * evicted entry — and the turn then cannot succeed without *something*.
+       * See {@link DEFAULT_THOUGHT_SIGNATURE}. A signature the client carried,
+       * or one this router captured, always wins over it.
+       *
+       * Applied to *every* unsigned call rather than only the first, which is
+       * where the reference implementation stops. Its comment says siblings need
+       * no signature, and that is true of a turn the model itself produced — it
+       * signs the first call and leaves the rest bare, and the backend accepts
+       * its own output. It is not true of a turn this router is rebuilding from
+       * a cache that missed: the backend is being shown a history it did not
+       * write, and an unsigned call in one is the flat 400 this exists to avoid.
+       * Signing all of them costs nothing when the signatures are genuine and is
+       * the difference between a working turn and a dead one when they are not.
+       */
+      if (!signature) signature = DEFAULT_THOUGHT_SIGNATURE;
+
       parts.push({
         functionCall: {
           name,
@@ -398,13 +420,44 @@ export function toGemini(canonical: CanonicalRequest): any {
       },
     ];
 
-    const mode = toolCallingMode(canonical.tool_choice);
+    /**
+     * Which calling mode to declare.
+     *
+     * A caller that named one gets it. A caller that named none gets `AUTO` —
+     * unless the Code Assist transport is configured to validate instead, see
+     * `VALIDATED_TOOL_MODE`. The difference only shows on a request carrying no
+     * `tool_choice` at all, which is what a plain chat client sends.
+     */
+    const mode = toolCallingMode(canonical.tool_choice) ?? (validatedToolMode() ? { mode: "VALIDATED" } : null);
     if (mode) {
       result.toolConfig = { functionCallingConfig: mode };
     }
   }
 
   return result;
+}
+
+/**
+ * Whether to declare `VALIDATED` instead of `AUTO` when the caller named no mode.
+ *
+ * `VALIDATED` is not a calling mode like the others — it tells the backend to
+ * *validate* the arguments a model produces against the declared schema, and it
+ * is what the reference implementation declares on every Code Assist request.
+ * It also makes the backend strict about the schema itself: `default` and
+ * `examples` are rejected under it, which is why the reference strips both.
+ *
+ * Defaults to off, and deliberately. Every comparison against the live endpoint
+ * — a plain tool schema, a schema carrying `default`/`examples`/`uniqueItems`,
+ * and a prompt with and without a `tool_choice` — produced identical results
+ * either way, so this is a behaviour worth being able to turn on and measure
+ * rather than one to switch on a router that is already serving traffic.
+ *
+ * Read from the environment per call rather than cached: it is a debugging
+ * switch, read once per request, and a cached value would survive the config
+ * edit that changed it.
+ */
+function validatedToolMode(): boolean {
+  return /^(1|true|yes)$/i.test(process.env.BROUTER_VALIDATED_TOOL_MODE ?? "");
 }
 
 /**
@@ -498,6 +551,16 @@ const GEMINI_SCHEMA_FIELDS = new Set([
 ]);
 
 /**
+ * Keys that only survive when the request is not declaring `VALIDATED`.
+ *
+ * The backend rejects both under that mode, which is why the reference
+ * implementation strips them. Removing them costs a model nothing — a default is
+ * a hint the caller's own tool implements anyway — so they are dropped rather
+ * than being allowed to fail the whole request. See `VALIDATED_TOOL_MODE`.
+ */
+const VALIDATED_INCOMPATIBLE_SCHEMA_FIELDS = new Set(["default", "example"]);
+
+/**
  * Recursively strip a JSON Schema down to what Gemini accepts.
  *
  * Beyond dropping unknown keys, two shapes that valid JSON Schema produces but
@@ -516,6 +579,7 @@ function sanitizeGeminiSchema(schema: any): any {
 
   for (const [key, value] of Object.entries(schema)) {
     if (!GEMINI_SCHEMA_FIELDS.has(key)) continue;
+    if (validatedToolMode() && VALIDATED_INCOMPATIBLE_SCHEMA_FIELDS.has(key)) continue;
 
     if (key === "properties" && value && typeof value === "object") {
       const props: Record<string, any> = {};

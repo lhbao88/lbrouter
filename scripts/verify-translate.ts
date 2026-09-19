@@ -13,6 +13,7 @@ import { fromOpenAI, toOpenAI, contentToText } from "../src/translate/openai.js"
 import { fromClaudeRequest, toClaude, fromClaude, toClaudeMessage } from "../src/translate/claude.js";
 import { toGemini, fromGemini } from "../src/translate/gemini.js";
 import { clearThoughtSignatures, rememberThoughtSignature, thoughtSignatureFor } from "../src/translate/thoughtSignatures.js";
+import { DEFAULT_THOUGHT_SIGNATURE } from "../src/translate/defaultThoughtSignature.js";
 import { getExecutor } from "../src/executors/index.js";
 
 let pass = 0;
@@ -296,6 +297,59 @@ check(
 );
 check("gemini roles are only user/model", gemTools.contents.every((c: any) => c.role === "user" || c.role === "model"), JSON.stringify(gemTools.contents.map((c: any) => c.role)));
 check("gemini never emits empty parts", gemTools.contents.every((c: any) => c.parts.length > 0));
+
+/**
+ * The `VALIDATED` tool mode, which is off by default.
+ *
+ * It is what the reference implementation declares on every Code Assist request,
+ * and it makes the backend strict about the schema as well as the arguments —
+ * `default` and `example` are refused under it. Every comparison against the
+ * live endpoint produced identical results either way, so it is a switch to be
+ * measured rather than a behaviour to assume. Both sides are asserted so the
+ * default cannot drift unnoticed.
+ */
+{
+  const withDefault = {
+    model: "m",
+    messages: [{ role: "user", content: "hi" }],
+    tools: [{ type: "function", function: { name: "f", description: "d",
+      parameters: { type: "object", properties: { a: { type: "string", default: "x" } } } } }],
+  };
+
+  delete process.env.BROUTER_VALIDATED_TOOL_MODE;
+  const off: any = toGemini(fromOpenAI(withDefault));
+  check("no tool_choice leaves toolConfig unset by default", off.toolConfig === undefined, JSON.stringify(off.toolConfig));
+  check(
+    "and a schema's `default` is preserved",
+    off.tools[0].function_declarations[0].parameters.properties.a.default === "x",
+    JSON.stringify(off.tools[0].function_declarations[0].parameters)
+  );
+
+  process.env.BROUTER_VALIDATED_TOOL_MODE = "1";
+  try {
+    const on: any = toGemini(fromOpenAI(withDefault));
+    check(
+      "enabling it declares VALIDATED when the caller named no mode",
+      on.toolConfig?.functionCallingConfig?.mode === "VALIDATED",
+      JSON.stringify(on.toolConfig)
+    );
+    check(
+      "and `default` is stripped, which that mode rejects",
+      on.tools[0].function_declarations[0].parameters.properties.a.default === undefined,
+      JSON.stringify(on.tools[0].function_declarations[0].parameters)
+    );
+
+    // A caller's own choice still wins: the switch only fills silence.
+    const chosen: any = toGemini(fromOpenAI({ ...withDefault, tool_choice: "none" }));
+    check(
+      "a caller's own tool_choice is not overridden by the switch",
+      chosen.toolConfig?.functionCallingConfig?.mode === "NONE",
+      JSON.stringify(chosen.toolConfig)
+    );
+  } finally {
+    delete process.env.BROUTER_VALIDATED_TOOL_MODE;
+  }
+}
 
 /**
  * A turn's calls must ALL be answered, even the ones the client skipped.
@@ -663,8 +717,16 @@ check("gemini stream defaults to false when unset", toGemini(fromOpenAI(basic)).
   const replayedCall = replay.contents[1]?.parts?.find((p: any) => p.functionCall);
   check("the captured signature is replayed with its call", replayedCall?.thoughtSignature === "SIG-abc123", JSON.stringify(replayedCall));
 
-  // A call from a different session has no signature; it must still be sent, just
-  // unsigned, so non-thinking models and foreign histories keep working.
+  /**
+   * A call this router never signed still goes out — and now carries the
+   * fallback signature rather than nothing.
+   *
+   * Sending it unsigned was the earlier behaviour and it is what made a cache
+   * miss fatal: the endpoint answers a replayed call with no signature with a
+   * flat 400, so a restart or an eviction turned the next turn of every tool
+   * exchange into a failure. The fallback is the reference implementation's
+   * answer to the same problem. See `DEFAULT_THOUGHT_SIGNATURE`.
+   */
   const foreign = toGemini(fromOpenAI({
     model: "m",
     messages: [
@@ -674,7 +736,54 @@ check("gemini stream defaults to false when unset", toGemini(fromOpenAI(basic)).
     ],
   }));
   const foreignCall = foreign.contents[1]?.parts?.find((p: any) => p.functionCall);
-  check("an unseen call is sent unsigned rather than dropped", !!foreignCall && foreignCall.thoughtSignature === undefined, JSON.stringify(foreignCall));
+  check(
+    "an unseen call is sent with the fallback signature rather than dropped",
+    !!foreignCall && foreignCall.thoughtSignature === DEFAULT_THOUGHT_SIGNATURE,
+    JSON.stringify(foreignCall?.functionCall)
+  );
+
+  // Every call in a turn gets it, not just the first: a rebuilt history with an
+  // unsigned sibling is refused just as flatly as one with no signatures at all.
+  const pairUnsigned = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", content: null, tool_calls: [
+        { id: "unk_1", type: "function", function: { name: "a", arguments: "{}" } },
+        { id: "unk_2", type: "function", function: { name: "b", arguments: "{}" } },
+      ] },
+      { role: "tool", tool_call_id: "unk_1", content: "x" },
+      { role: "tool", tool_call_id: "unk_2", content: "y" },
+    ],
+  }));
+  const pairParts = (pairUnsigned.contents[1]?.parts ?? []).filter((p: any) => p.functionCall);
+  check(
+    "every unsigned call in a turn gets the fallback, not just the first",
+    pairParts.length === 2 && pairParts.every((p: any) => p.thoughtSignature === DEFAULT_THOUGHT_SIGNATURE),
+    JSON.stringify(pairParts.map((p: any) => !!p.thoughtSignature))
+  );
+
+  // A real signature still wins: the fallback is a last resort, never an override.
+  rememberThoughtSignature("unk_1", "a", "REAL-SIG");
+  const mixed = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", content: null, tool_calls: [
+        { id: "unk_1", type: "function", function: { name: "a", arguments: "{}" } },
+        { id: "unk_2", type: "function", function: { name: "b", arguments: "{}" } },
+      ] },
+      { role: "tool", tool_call_id: "unk_1", content: "x" },
+      { role: "tool", tool_call_id: "unk_2", content: "y" },
+    ],
+  }));
+  const mixedParts = (mixed.contents[1]?.parts ?? []).filter((p: any) => p.functionCall);
+  check(
+    "a captured signature is never overridden by the fallback",
+    mixedParts.find((p: any) => p.functionCall.id === "unk_1")?.thoughtSignature === "REAL-SIG" &&
+      mixedParts.find((p: any) => p.functionCall.id === "unk_2")?.thoughtSignature === DEFAULT_THOUGHT_SIGNATURE,
+    JSON.stringify(mixedParts.map((p: any) => [p.functionCall.id, p.thoughtSignature === DEFAULT_THOUGHT_SIGNATURE ? "FALLBACK" : p.thoughtSignature]))
+  );
 
   clearThoughtSignatures();
 
