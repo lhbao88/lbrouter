@@ -5,6 +5,7 @@
 import type { ToolIdentity } from "../types.js";
 import { identityFor, unwrapCustomToolInput } from "./responsesTools.js";
 import { readUsage } from "./openai.js";
+import { rememberThoughtSignature } from "./thoughtSignatures.js";
 
 /**
  * Parse an SSE byte stream into events.
@@ -399,12 +400,16 @@ export async function* transformGeminiStream(
        */
       if (part.functionCall) {
         sawToolCall = true;
+        const id = `call_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+        // Kept so this call can be replayed on the next turn; Gemini 3.x rejects
+        // a replayed functionCall that has lost its signature. See thoughtSignatures.
+        rememberThoughtSignature(id, part.functionCall.name, part.thoughtSignature);
         yield chunk(
           {
             tool_calls: [
               {
                 index: toolIndex++,
-                id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+                id,
                 type: "function",
                 function: {
                   name: part.functionCall.name,

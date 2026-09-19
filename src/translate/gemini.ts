@@ -1,5 +1,6 @@
 import type { CanonicalRequest } from "../types.js";
 import { contentToText } from "./openai.js";
+import { rememberThoughtSignature, thoughtSignatureFor } from "./thoughtSignatures.js";
 
 /** A data URL may say "image/jpg"; Gemini only knows "image/jpeg". */
 function normalizeMime(ext: string): string {
@@ -87,13 +88,23 @@ export function toGemini(canonical: CanonicalRequest): any {
      * The assistant's own function calls, which were dropped entirely before.
      * Without them the history reads as if the model answered out of nowhere,
      * and Gemini rejects a functionResponse that no functionCall precedes.
+     *
+     * Each call is re-signed with the thought signature captured when the model
+     * first made it. A thinking model (3.x) requires that signature on replay and
+     * answers a call without one with a flat `400 INVALID_ARGUMENT` — which is
+     * what made an agent re-call the same tool forever: the second turn of every
+     * tool exchange failed, so the model never saw its own results. See
+     * `thoughtSignatures`.
      */
     for (const tc of msg.toolCalls ?? []) {
+      const name = tc.function?.name;
+      const signature = thoughtSignatureFor(tc.id, name);
       parts.push({
         functionCall: {
-          name: tc.function?.name,
+          name,
           args: safeParseArgs(tc.function?.arguments),
         },
+        ...(signature ? { thoughtSignature: signature } : {}),
       });
     }
 
@@ -365,8 +376,12 @@ export function fromGemini(response: any): any {
       text += part.text;
     }
     if (part.functionCall) {
+      const id = `call_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+      // Kept so the call can be replayed on the next turn; Gemini 3.x rejects a
+      // replayed functionCall that has lost its signature. See thoughtSignatures.
+      rememberThoughtSignature(id, part.functionCall.name, part.thoughtSignature);
       toolCalls.push({
-        id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
+        id,
         type: "function",
         function: {
           name: part.functionCall.name,

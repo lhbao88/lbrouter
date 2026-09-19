@@ -12,6 +12,7 @@ import { translateRequest, translateResponse, parseUsage } from "../src/translat
 import { fromOpenAI, toOpenAI, contentToText } from "../src/translate/openai.js";
 import { fromClaudeRequest, toClaude, fromClaude, toClaudeMessage } from "../src/translate/claude.js";
 import { toGemini, fromGemini } from "../src/translate/gemini.js";
+import { clearThoughtSignatures, rememberThoughtSignature, thoughtSignatureFor } from "../src/translate/thoughtSignatures.js";
 import { getExecutor } from "../src/executors/index.js";
 
 let pass = 0;
@@ -299,6 +300,70 @@ check("tool_choice required becomes mode ANY", gemChoice.toolConfig?.functionCal
  */
 check("gemini keeps stream for the executor to route on", toGemini(fromOpenAI({ ...basic, stream: true })).stream === true);
 check("gemini stream defaults to false when unset", toGemini(fromOpenAI(basic)).stream === false);
+
+/**
+ * Thought signatures must round-trip.
+ *
+ * A thinking Gemini returns each functionCall with an opaque `thoughtSignature`,
+ * and rejects a replayed call that has lost it with a flat `400 INVALID_ARGUMENT`
+ * ("Function call is missing a thought_signature"). An OpenAI-shaped client has
+ * nowhere to carry the value, so it is cached against the call id this router
+ * issued. Without this every second turn of every tool exchange failed, which an
+ * agent experienced as the model never learning anything and re-calling the same
+ * tool until its turn ran out.
+ */
+{
+  clearThoughtSignatures();
+  const first = fromGemini({
+    candidates: [{
+      content: { parts: [{ thoughtSignature: "SIG-abc123", functionCall: { name: "list_dir", args: {} } }] },
+      finishReason: "STOP",
+    }],
+  });
+  const id = first.choices[0].message.tool_calls[0].id;
+  check("a signed function call still yields a tool call", !!id && first.choices[0].message.tool_calls[0].function.name === "list_dir");
+
+  const replay = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name: "list_dir", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: id, content: "README.md" },
+    ],
+  }));
+  const replayedCall = replay.contents[1]?.parts?.find((p: any) => p.functionCall);
+  check("the captured signature is replayed with its call", replayedCall?.thoughtSignature === "SIG-abc123", JSON.stringify(replayedCall));
+
+  // A call from a different session has no signature; it must still be sent, just
+  // unsigned, so non-thinking models and foreign histories keep working.
+  const foreign = toGemini(fromOpenAI({
+    model: "m",
+    messages: [
+      { role: "user", content: "go" },
+      { role: "assistant", content: "", tool_calls: [{ id: "call_unknown", type: "function", function: { name: "other", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call_unknown", content: "x" },
+    ],
+  }));
+  const foreignCall = foreign.contents[1]?.parts?.find((p: any) => p.functionCall);
+  check("an unseen call is sent unsigned rather than dropped", !!foreignCall && foreignCall.thoughtSignature === undefined, JSON.stringify(foreignCall));
+
+  clearThoughtSignatures();
+
+  // Cache semantics: a recycled id pointing at a different function must NOT
+  // carry the old signature — signing the wrong call is a hard 400, worse than
+  // sending none.
+  rememberThoughtSignature("call_dup", "list_dir", "SIG-one");
+  check("a stored signature is returned for its own call", thoughtSignatureFor("call_dup", "list_dir") === "SIG-one");
+  check("a recycled id for a different function is not signed", thoughtSignatureFor("call_dup", "delete_file") === undefined);
+  check("an unknown id yields no signature", thoughtSignatureFor("call_nope", "x") === undefined);
+  // A name we never recorded must not block resolution: the guard exists only to
+  // catch a *conflicting* name, not a missing one.
+  rememberThoughtSignature("call_noname", undefined, "SIG-two");
+  check("an id with no name recorded still resolves", thoughtSignatureFor("call_noname", "anything") === "SIG-two");
+  rememberThoughtSignature("call_empty", "list_dir", undefined);
+  check("a call that carried no signature is not stored", thoughtSignatureFor("call_empty", "list_dir") === undefined);
+  clearThoughtSignatures();
+}
 
 // Gemini validates tool parameters against an OpenAPI subset and 400s on any
 // field it does not model. VS Code agent clients decorate their schemas with
