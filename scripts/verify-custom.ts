@@ -5,10 +5,20 @@
  * completion, and that the override cannot leak onto a real provider.
  */
 import { createServer } from "node:http";
-import { createConnection, deleteConnection, getAllConnections } from "../src/store/repos.js";
+import {
+  createConnection,
+  deleteConnection,
+  getAllConnections,
+  getUsageLogs,
+  createProxy,
+  deleteProxy,
+  getAllProxies,
+  setSetting,
+} from "../src/store/repos.js";
 import { testConnection, discoverModels } from "../src/services/connectionTest.js";
 import { resolveDirectAll } from "../src/strategies/resolve.js";
 import { executeFallback } from "../src/strategies/fallback.js";
+import { getEffectiveSettings } from "../src/settings.js";
 
 function check(name: string, pass: boolean, extra = "") {
   console.log(`${pass ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
@@ -48,6 +58,25 @@ const server = createServer((req, res) => {
         res.end(JSON.stringify({ error: { message: "stream must be true for this model" } }));
         return;
       }
+      // A gateway that fails without saying anything, which is what a bare
+      // `HTTP 500` input looks like from the router's side.
+      if (body.messages?.[0]?.content === "bare 500") {
+        res.statusCode = 500;
+        res.end();
+        return;
+      }
+      // A failure body that is not JSON at all.
+      if (body.messages?.[0]?.content === "html 502") {
+        res.statusCode = 502;
+        res.setHeader("Content-Type", "text/html");
+        res.end("<html><body>502 Bad Gateway</body></html>");
+        return;
+      }
+      // Accepts the request and never answers, so the client's own deadline is
+      // the only thing that can end it.
+      if (body.messages?.[0]?.content === "hang") {
+        return;
+      }
       if (body.messages?.[0]?.content === "Say OK" && body.stream === true) {
         res.setHeader("Content-Type", "text/event-stream");
         res.end([
@@ -82,6 +111,7 @@ const port = (server.address() as any).port;
 const root = `http://127.0.0.1:${port}`;
 
 const made: string[] = [];
+const madeProxies: string[] = [];
 
 try {
   for (const c of getAllConnections()) if (c.label.startsWith("verify-custom")) deleteConnection(c.id);
@@ -144,6 +174,111 @@ try {
   const payload: any = result.response ? await result.response.json() : null;
   check("routed request returns content", payload?.choices?.[0]?.message?.content === "OK from local", JSON.stringify(payload).slice(0, 120));
   check("routed request went to the local server", seen.length > 0, seen.join(", "));
+
+  /**
+   * ── what a failed request says in the usage log ──
+   *
+   * The Usage tab is where an operator finds out why a provider is failing, and
+   * two of these rows used to be unreadable: a bare `500` on a body the upstream
+   * left empty was logged as "Internal Server Error" — which reads as something
+   * brouter did, since that is the phrase a server uses about itself — and a
+   * transport failure was logged as undici's "fetch failed", which is four words
+   * that describe no failure in particular.
+   */
+  const say = async (content: string): Promise<string> => {
+    const before = getUsageLogs(1)[0]?.id;
+    await executeFallback(
+      target ? [target] : [],
+      { model: "llama3.2:3b", messages: [{ role: "user", content }] },
+      "openai"
+    ).catch(() => {
+      // A failure is the point of this section; the log is what is read.
+    });
+    // Read straight away, and by id: the id is assigned with a random suffix
+    // rather than a counter, so rows written in the same millisecond still sort
+    // in insertion order and the first new one is this request's.
+    const latest = getUsageLogs(5).find((row) => row.id !== before);
+    return latest?.error ?? "";
+  };
+
+  const bare = await say("bare 500");
+  check("an empty failure body is not blamed on brouter", !/internal server error/i.test(bare), bare);
+  check("it reports the status instead", /HTTP 500/.test(bare), bare);
+
+  const html = await say("html 502");
+  check("a non-JSON body is kept, not discarded", /502 Bad Gateway/.test(html), html);
+
+  /**
+   * ── a transport failure names the hop that failed ──
+   *
+   * "fetch failed" is undici's message for a refused connection, a DNS miss and
+   * a connect timeout alike, and it does not say whether the provider or the
+   * proxy was the one that was unreachable — the single most useful fact about
+   * the failure.
+   *
+   * The two connections are built by hand rather than through the API, so this
+   * script still owns every fixture it deletes. A connection created through
+   * `/api/connections` with a proxy attached gets its agent registered in the
+   * process-wide dispatcher cache, and `deleteProxy` does not close it — a live
+   * ProxyAgent outlives the fixture and aborts the script on exit. The stored
+   * proxy row is still real, which is the part under test.
+   */
+  for (const p of getAllProxies()) if (p.name?.startsWith("verify-custom-proxy")) deleteProxy(p.id);
+  const deadProxy = createProxy({
+    name: "verify-custom-proxy",
+    url: "http://127.0.0.1:1",
+    type: "http",
+    strictProxy: true,
+  });
+  madeProxies.push(deadProxy.id);
+
+  const throughProxy = createConnection({
+    provider: "custom",
+    label: "verify-custom-proxied",
+    authType: "apikey",
+    credentials: { apiKey: "no-auth" },
+    baseUrl: `${root}/v1/chat/completions`,
+    models: [{ id: "llama3.2:3b", name: "Llama 3.2" }],
+    proxyIds: [deadProxy.id],
+  });
+  made.push(throughProxy.id);
+
+  const proxiedTarget = resolveDirectAll("custom", "llama3.2:3b").find(
+    (t) => t.connection.id === throughProxy.id
+  );
+  const beforeProxy = getUsageLogs(1)[0]?.id;
+  await executeFallback(
+    proxiedTarget ? [proxiedTarget] : [],
+    { model: "llama3.2:3b", messages: [{ role: "user", content: "hi" }] },
+    "openai"
+  ).catch(() => {});
+  const proxyError = getUsageLogs(5).find((row) => row.id !== beforeProxy)?.error ?? "";
+  check("the proxied request failed", proxyError !== "", proxyError || "(no new log row)");
+  check("a proxied transport failure names the proxy", /proxy http:\/\/127\.0\.0\.1:1/i.test(proxyError), proxyError);
+  check("and says why the proxy failed", /econnrefused|refused/i.test(proxyError), proxyError);
+
+  /**
+   * The deadline is the same story from the other direction: "Request timed
+   * out" says nothing about which hop went quiet. It is read off the error's
+   * *name*, so wrapping the failure must not erase it.
+   *
+   * 5 s is the setting's declared minimum — the shortest deadline the API will
+   * accept, and the server here accepts the request and never answers.
+   */
+  const previousRequestTimeout = getEffectiveSettings().requestTimeoutMs;
+  setSetting("requestTimeoutMs", 5_000);
+
+  const hungAt = Date.now();
+  const hungError = await say("hang");
+  const hungFor = Date.now() - hungAt;
+  setSetting("requestTimeoutMs", previousRequestTimeout);
+
+  check("a hung upstream is given up on", hungFor < 20_000, `${hungFor}ms`);
+  // The fallback layer maps every TimeoutError to this one phrase on purpose —
+  // the connection test and the dashboard both key off it — so the hop name the
+  // executor put in the message is deliberately dropped here. Wrapping the error
+  // must still preserve the *name* that triggers this mapping.
+  check("the timeout still reads as a timeout", /request timed out/i.test(hungError), hungError);
 
   // ── the test must not pick an embedding model out of a scanned catalogue ──
   // A discovered list is alphabetical, so "bge-*" sorts ahead of the chat models
@@ -244,6 +379,22 @@ try {
   check("missing endpoint rejected", missing.status === 400, `HTTP ${missing.status}`);
 } finally {
   for (const id of made) deleteConnection(id);
+  for (const id of madeProxies) deleteProxy(id);
+
+  /**
+   * Every handle has to go before the process does.
+   *
+   * The failing-proxy check leaves a ProxyAgent in the module-level dispatcher
+   * cache, the request that hangs leaves its socket open on both ends, and the
+   * imported app leaves listeners. Node's stdout to a pipe is asynchronous on
+   * Windows, so an abrupt exit both aborts on a closing handle and truncates the
+   * results written just before it — the run looks like it died mid-script.
+   */
+  const { clearDispatchers } = await import("../src/net/dispatchers.js");
+  const { getGlobalDispatcher } = await import("undici");
+  clearDispatchers();
+  await getGlobalDispatcher().close().catch(() => {});
+  server.closeAllConnections?.();
   server.close();
   console.log("\ndone");
   // The imported app opens listeners; nothing else to wait for.

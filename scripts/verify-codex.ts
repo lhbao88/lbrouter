@@ -83,7 +83,7 @@ const CATALOGUE = {
 let catalogueStatus = 200;
 chatgpt
   .intercept({ path: (path: string) => path.startsWith("/backend-api/codex/models"), method: "GET" })
-  .reply((opts: any) => {
+  .reply((opts: any): { statusCode: number; data: any } => {
     seen.push({ path: opts.path, method: opts.method, body: null, headers: opts.headers });
     if (catalogueStatus !== 200) {
       return { statusCode: catalogueStatus, data: { detail: "catalogue unavailable" } };

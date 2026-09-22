@@ -1,7 +1,12 @@
 import type { ConnectionCredentials, ModelInfo, ProviderFormat, ProxyConfig } from "../types.js";
 import { PROVIDERS } from "../providers/index.js";
 import type { ResolvedTransport } from "../providers/schema.js";
-import { proxyFetch } from "../net/proxyFetch.js";
+import {
+  proxyFetch,
+  resolveRoute,
+  describeFetchError,
+  TransportConfigError,
+} from "../net/proxyFetch.js";
 import { getSettings } from "../settings.js";
 
 export class BaseExecutor {
@@ -184,15 +189,58 @@ export class BaseExecutor {
 
   /**
    * Parse error from response
+   *
+   * A body that is not JSON is returned as it arrived, truncated. It used to be
+   * discarded in favour of `response.statusText`, which is not the upstream's
+   * text at all but the phrase Node derives from the status line — so an
+   * upstream that answered `500` with an empty body or an HTML error page was
+   * logged as `Internal Server Error`, and a body that was present but
+   * unparseable (a proxy's error page, a truncation) vanished entirely. What a
+   * provider actually said is the whole value of this field.
    */
   async parseError(response: Response): Promise<string> {
+    const text = await response.text().catch(() => "");
     try {
-      const text = await response.text();
       const json = JSON.parse(text);
-      return json.error?.message || json.error || json.message || text;
+      return json.error?.message || json.error || json.message || text || `HTTP ${response.status}`;
     } catch {
-      return response.statusText || `HTTP ${response.status}`;
+      return text.slice(0, 400).trim() || `HTTP ${response.status}`;
     }
+  }
+
+  /**
+   * Wrap a transport failure so the log names the hop that failed.
+   *
+   * A request can die in two places with the same four-word message. Through a
+   * proxy, `fetch failed` means the proxy was unreachable — nothing to do with
+   * the provider, and fixed by enabling another proxy or removing the
+   * assignment. Without one it is this host's own network. The usage row only
+   * has the message to go on, so the distinction is written into it at the
+   * point the route is still known.
+   */
+  private transportError(
+    error: any,
+    url: string,
+    proxyConfig: ProxyConfig | null
+  ): Error {
+    // Already diagnosed, already actionable — leave it alone.
+    if (error instanceof TransportConfigError) return error;
+
+    const route = resolveRoute(url, proxyConfig);
+    const detail = describeFetchError(error);
+    const where = route.proxyUrl
+      ? `proxy ${route.proxyUrl}`
+      : route.unavailable
+        ? "no usable proxy (strictProxy refused a direct request)"
+        : `direct connection to ${new URL(url).host}`;
+
+    const wrapped = new Error(`Network error via ${where}: ${detail}`);
+    // `AbortSignal.timeout` reports a `TimeoutError`, and the strategy layer
+    // reads that name to say "Request timed out" instead of relaying the
+    // browser-worded default. Wrapping must not erase it.
+    wrapped.name = error?.name === "TimeoutError" ? "TimeoutError" : "Error";
+    wrapped.cause = error;
+    return wrapped;
   }
 
   /**
@@ -235,17 +283,23 @@ export class BaseExecutor {
      * there, the setting means what it says, and the reply is one read.
      */
     if (!stream) {
-      return await proxyFetch(
-        url,
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify(transformedBody),
-          // Without a ceiling a hung upstream holds the client socket forever.
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        },
-        proxyConfig
-      );
+      try {
+        return await proxyFetch(
+          url,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify(transformedBody),
+            // Without a ceiling a hung upstream holds the client socket forever.
+            signal: AbortSignal.timeout(requestTimeoutMs),
+          },
+          proxyConfig
+        );
+      } catch (error: any) {
+        // A response is a response, however unwelcome the status. Only a
+        // transport failure reaches here, and only that gets relabelled.
+        throw this.transportError(error, url, proxyConfig);
+      }
     }
 
     // Streaming: the deadline covers the wait for headers only, and is cleared
@@ -273,9 +327,9 @@ export class BaseExecutor {
       // Headers are in. The body may take as long as the model needs.
       clearTimeout(deadline);
       return response;
-    } catch (error) {
+    } catch (error: any) {
       clearTimeout(deadline);
-      throw error;
+      throw this.transportError(error, url, proxyConfig);
     }
   }
 }

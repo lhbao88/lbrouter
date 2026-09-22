@@ -1,0 +1,9 @@
+{
+  "//": "The verify-*.ts scripts are the test suite, and the root tsconfig only covers src/. That gap hid a real failure: a script referencing an identifier it never imported threw a ReferenceError inside its own cleanup, which read as a process crash and left nine assertions silently unrun.",
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".."
+  },
+  "include": ["**/*.ts", "../src/**/*.ts"]
+}

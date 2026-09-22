@@ -128,7 +128,7 @@ const routed = await executeFallback(
   { model: "gw-chat", messages: [{ role: "user", content: "hi" }] },
   "openai"
 );
-const routedBody = await routed.response.clone().json().catch(() => null);
+const routedBody: any = await routed.response.clone().json().catch(() => null);
 check(
   "request reaches the box that serves the model",
   routedBody?.choices?.[0]?.message?.content === "GATEWAY",
@@ -188,7 +188,7 @@ const responsesRes = await app.request("/v1/responses", {
   headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
   body: JSON.stringify({ model: "custom/gw-chat", input: "hello from Responses" }),
 });
-const responsesBody = await responsesRes.clone().json().catch(() => null);
+const responsesBody: any = await responsesRes.clone().json().catch(() => null);
 check("Responses API accepts a string input", responsesRes.status === 200, `status ${responsesRes.status}`);
 check(
   "Responses API returns a completed response object",
@@ -240,7 +240,7 @@ async function chat(model: string): Promise<Response> {
 }
 
 const bare = await chat("gw-chat");
-const bareBody = await bare.clone().json().catch(() => null);
+const bareBody: any = await bare.clone().json().catch(() => null);
 check(
   "a bare model id routes to the provider that serves it",
   bare.status === 200 && bareBody?.choices?.[0]?.message?.content === "GATEWAY",
@@ -260,7 +260,7 @@ check("an unknown provider is a 404, not a 500", unknownProvider.status === 404,
 
 const unknownModel = await chat("no-such-model-anywhere");
 check("an unknown bare model is a 404, not a 500", unknownModel.status === 404, `status ${unknownModel.status}`);
-const unknownBody = await unknownModel.clone().json().catch(() => null);
+const unknownBody: any = await unknownModel.clone().json().catch(() => null);
 check(
   "the 404 says how to qualify the name",
   String(unknownBody?.error?.message).includes("provider/"),
@@ -289,10 +289,12 @@ check(
 // of the same name because the user created it here deliberately.
 repos.createCombo({
   name: "gw-bare-combo", strategy: "fallback", models: ["custom/gw-chat"],
+  // The store column is nullable; the type models the absent fields as optional
+  // rather than `| null`, so the DB shape and the TS shape disagree here.
   judgeModel: null, stickyLimit: 1, tuning: null, weights: null, description: null,
-});
+} as any);
 const comboBare = await chat("gw-bare-combo");
-const comboBody = await comboBare.clone().json().catch(() => null);
+const comboBody: any = await comboBare.clone().json().catch(() => null);
 check(
   "a combo resolves without the @ sigil",
   comboBare.status === 200 && comboBody?.choices?.[0]?.message?.content === "GATEWAY",
@@ -306,7 +308,7 @@ check(
 const listRes = await app.request("/v1/models", {
   headers: { authorization: `Bearer ${apiKey}` },
 });
-const listBody = await listRes.json();
+const listBody: any = await listRes.json();
 check("the model list includes a qualified connection model", listBody.data.some((m: any) => m.id === "custom/gw-chat"));
 check("the model list includes combos", listBody.data.some((m: any) => m.id === "@gw-bare-combo"));
 
@@ -314,7 +316,7 @@ check("the model list includes combos", listBody.data.some((m: any) => m.id === 
 const retrieve = await app.request("/v1/models/custom/gw-chat", {
   headers: { authorization: `Bearer ${apiKey}` },
 });
-const retrieveBody = await retrieve.clone().json().catch(() => null);
+const retrieveBody: any = await retrieve.clone().json().catch(() => null);
 check(
   "a slashed model id can be retrieved",
   retrieve.status === 200 && retrieveBody?.id === "custom/gw-chat",
@@ -383,7 +385,7 @@ const { key: scopedKey, apiKey: scopedRow } = repos.createApiKey("gw-scoped", {
 });
 const outOfScope = await chatWith(scopedKey, "custom/gw-chat");
 check("a request outside a key's model scope is a 403", outOfScope.status === 403, `status ${outOfScope.status}`);
-const scopeBody = await outOfScope.clone().json().catch(() => null);
+const scopeBody: any = await outOfScope.clone().json().catch(() => null);
 check("the 403 is a permission_error", scopeBody?.error?.type === "permission_error", String(scopeBody?.error?.type));
 
 /**
@@ -456,7 +458,7 @@ const firstReq = await chatWith(limitKey, "custom/gw-chat");
 check("the first request under the cap succeeds", firstReq.status === 200, `status ${firstReq.status}`);
 const secondReq = await chatWith(limitKey, "custom/gw-chat");
 check("the request past the cap is a 429", secondReq.status === 429, `status ${secondReq.status}`);
-const limitBody = await secondReq.clone().json().catch(() => null);
+const limitBody: any = await secondReq.clone().json().catch(() => null);
 check("the 429 is a rate_limit_error", limitBody?.error?.type === "rate_limit_error", String(limitBody?.error?.type));
 
 repos.deleteApiKey(scopedRow.id);

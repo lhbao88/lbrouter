@@ -43,11 +43,18 @@ function check(label: string, cond: boolean, detail = "") {
 
 const AUTH = { Authorization: `Bearer ${config.ADMIN_PASSWORD}`, "Content-Type": "application/json" };
 
-function req(path: string, init: RequestInit = {}) {
+/**
+ * `Response.json()` is typed `Promise<unknown>` by undici, and these assertions
+ * read whatever fields the endpoint under test happens to return. Naming that
+ * here keeps the cast in one place instead of at every call site.
+ */
+type JsonResponse = Omit<Response, "json"> & { json(): Promise<any> };
+
+function req(path: string, init: RequestInit = {}): Promise<JsonResponse> {
   return app.request(path, {
     ...init,
     headers: { ...AUTH, ...(init.headers as Record<string, string> | undefined) },
-  });
+  }) as Promise<JsonResponse>;
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -701,7 +708,7 @@ check(
   // client-facing endpoint, so it authenticates with an API key rather than the
   // admin password.
   const madeKey = await (await req("/api/keys", { method: "POST", body: JSON.stringify({ label: "prefix-check" }) })).json();
-  const listed = await (
+  const listed: any = await (
     await app.request("/v1/models", { headers: { Authorization: `Bearer ${madeKey.key}` } })
   ).json();
   const ids = listed.data.map((m: any) => m.id);
@@ -1181,6 +1188,7 @@ for (let i = 0; i < 105; i++) {
     provider: "custom",
     connectionId: conn.id,
     proxyId: null,
+    apiKeyId: null,
     status: 200,
     latencyMs: 10,
     promptTokens: 1,
@@ -1221,6 +1229,7 @@ repos.logUsage({
   provider: "custom",
   connectionId: conn.id,
   proxyId: null,
+  apiKeyId: null,
   status: 200,
   latencyMs: 10,
   promptTokens: 1,

@@ -343,7 +343,7 @@ try {
   } catch (error: any) {
     socksErr = error?.message || String(error);
   }
-  check("an unreachable SOCKS proxy fails loudly under strictProxy", /proxy failed/i.test(socksErr), socksErr.slice(0, 90));
+  check("an unreachable SOCKS proxy fails loudly under strictProxy", /proxy .*failed/i.test(socksErr), socksErr.slice(0, 90));
 
   // ── the proxy test endpoint ──
   const { testProxy } = await import("../src/net/proxyTest.js");

@@ -364,7 +364,7 @@ try {
     { combo: "test", scope: "distinct-models" }
   );
   check("a 401 stops a combo too", result.attempts === 1, `attempts=${result.attempts}`);
-  check("and a single failure is not wrapped in an 'All n failed' list", !/All \d+ targets failed/.test((await result.response.clone().json()).error?.message ?? ""));
+  check("and a single failure is not wrapped in an 'All n failed' list", !/All \d+ targets failed/.test(((await result.response.clone().json()) as any).error?.message ?? ""));
 } finally {
   for (const id of made) deleteConnection(id);
   clearUsageLogs();

@@ -2815,7 +2815,7 @@ async function loadUsage({ silent = false } = {}) {
               <td>${statusBadge(log.status)}</td>
               <td>${log.latencyMs}ms</td>
               <td>${log.promptTokens + log.completionTokens || "—"}</td>
-              <td>${log.error ? Modal.escape(String(log.error).slice(0, 120)) : "—"}</td>
+              <td title="${log.error ? Modal.escape(String(log.error)) : ""}">${log.error ? Modal.escape(String(log.error).slice(0, 120)) : "—"}</td>
             </tr>`
             )
             .join("")}

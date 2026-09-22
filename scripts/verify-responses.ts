@@ -179,10 +179,12 @@ const namespaceChoice = CX({ model: "m", input: "hi",
   tool_choice: { type: "function", name: "exec" } });
 check("a choice is resolved to the qualified name", namespaceChoice.tool_choice?.function?.name === "functions__exec", JSON.stringify(namespaceChoice.tool_choice));
 
-// Codex Desktop delivers a second batch through the input array.
-const additional = CX({ model: "m", input: "hi",
-  input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
-          { type: "additional_tools", tools: [{ type: "custom", name: "exec" }] }] } as any);
+// Codex Desktop delivers a second batch through the input array — the same field
+// twice in one literal, once as the string form and once as the array form.
+const additional = CX({ model: "m", input: [
+  { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
+  { type: "additional_tools", tools: [{ type: "custom", name: "exec" }] },
+] } as any);
 check("additional_tools items are collected", additional.tools?.some((t: any) => t.function.name === "exec"), JSON.stringify(additional.tools?.map((t: any) => t.function.name)));
 
 /**
@@ -341,7 +343,7 @@ const customOutReplay = fromResponsesRequest({
 const customOut = customOutReplay.messages.find((m: any) => m.role === "tool");
 check("a custom_tool_call_output parses to a tool result", !!customOut, JSON.stringify(customOutReplay.messages.map((m: any) => m.role)));
 check("keyed by the same call_id as the call it answers", customOut?.toolCallId === "call_e1", customOut?.toolCallId);
-check("carrying the tool's output verbatim", customOut?.content === "total 0\ndrwxr-xr-x", customOut?.content);
+check("carrying the tool's output verbatim", customOut?.content === "total 0\ndrwxr-xr-x", String(customOut?.content));
 
 // A namespaced function_call echoed back as local-name + namespace must be
 // re-qualified to the wire name the upstream was given, or it points at a tool

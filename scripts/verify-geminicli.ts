@@ -117,7 +117,7 @@ let generateStatus = 200;
 let generateError = { message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" };
 daily
   .intercept({ path: "/v1internal:generateContent", method: "POST" })
-  .reply((opts: any) => {
+  .reply((opts: any): { statusCode: number; data: any } => {
     recordDaily(opts);
     if (generateStatus !== 200) {
       return {

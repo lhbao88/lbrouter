@@ -13,7 +13,7 @@
     "start": "node dist/index.js",
     "test": "tsx scripts/verify-all.ts",
     "test:verbose": "tsx scripts/verify-all.ts --verbose",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p scripts"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",
