@@ -263,6 +263,10 @@ export async function* transformClaudeStream(
   /** Anthropic content-block index → OpenAI tool_calls array index. */
   const toolIndexes = new Map<number, number>();
   let nextToolIndex = 0;
+  /** The finish reason already sent, if any — the ending is not repeated. */
+  let finishReason: string | null = null;
+  /** Whether the upstream closed the stream itself. */
+  let sawStop = false;
 
   /**
    * The `{role:"assistant"}` opener, for the same reason as in the Gemini
@@ -279,6 +283,8 @@ export async function* transformClaudeStream(
 
   for await (const { event, data } of parseSSE(response)) {
     if (data === "[DONE]") {
+      // Already framed; the epilogue below only fills a missing ending in.
+      sawStop = true;
       yield "data: [DONE]\n\n";
       break;
     }
@@ -349,15 +355,32 @@ export async function* transformClaudeStream(
       }
       const stopReason = claudeChunk.delta?.stop_reason;
       if (stopReason) {
-        yield chunk({}, stopReason === "end_turn" ? "stop" : stopReason === "tool_use" ? "tool_calls" : stopReason);
+        finishReason = stopReason === "end_turn" ? "stop" : stopReason === "tool_use" ? "tool_calls" : stopReason;
+        yield chunk({}, finishReason);
       }
       continue;
     }
 
     if (event === "message_stop") {
       yield "data: [DONE]\n\n";
+      sawStop = true;
       break;
     }
+  }
+
+  /**
+   * A Claude endpoint that simply stops — a dropped connection, or a body that
+   * ends without `message_stop` — used to leave the OpenAI client with a stream
+   * that never closed, since `[DONE]` was only emitted on that event. The
+   * finish reason is still derived here as the Anthropic adapter does, so the
+   * client can at least settle the turn; a tool-calling turn resolves as
+   * `tool_calls`, which is what its calls need to be treated as complete.
+   */
+  if (!sawStop) {
+    if (!finishReason) yield chunk({}, toolIndexes.size > 0 ? "tool_calls" : "stop");
+    yield "data: [DONE]\n\n";
+  } else if (!finishReason) {
+    yield chunk({}, toolIndexes.size > 0 ? "tool_calls" : "stop");
   }
 
   onUsage?.({ promptTokens, completionTokens });
@@ -1119,11 +1142,26 @@ export async function assembleCompletion(chunks: AsyncGenerator<string>): Promis
 }
 
 /**
- * Pass an OpenAI stream through untouched, reading usage as it goes.
+ * Pass an OpenAI stream through untouched, reading what it carries as it goes.
  *
  * The bytes are yielded exactly as received — re-serialising would drop fields
- * this router does not model (tool calls, logprobs, refusals). Usage is read
- * from a separate scan of the same text, so observing it cannot corrupt it.
+ * this router does not model (tool calls, logprobs, refusals). Usage and the
+ * termination state are read from a separate scan of the same text, so
+ * observing them cannot corrupt it.
+ *
+ * What that scan exists for is the ending. Every upstream *should* close with a
+ * `finish_reason` chunk and `[DONE]`, and the OpenAI transformers here are held
+ * to that; this path was not, on the theory that a passthrough cannot be
+ * improved on. It can, because the contract is about the ending, and an
+ * upstream that just stops — a dropped socket, a proxy that closes the body, a
+ * server that ends the response without a terminal event — leaves the client
+ * holding a tool call that never resolved. Agent clients render that as a tool
+ * use that was interrupted and stop there.
+ *
+ * So the ending is completed when it is missing: whatever finish reason the
+ * chunks declared, or `stop` if they declared none, then `[DONE]`. Nothing is
+ * emitted when the upstream said it properly, so a well-behaved provider's
+ * stream reaches the client byte for byte.
  */
 export async function* passOpenAIStream(
   response: Response,
@@ -1136,20 +1174,29 @@ export async function* passOpenAIStream(
   let usage: StreamUsage | null = null;
   // Only used to find whole `data:` lines; never re-emitted.
   let scan = "";
+  /** What the upstream's own finish_reason chunks said, if it sent any. */
+  let finishReason: string | null = null;
+  let sawDone = false;
 
   const inspect = (line: string) => {
     const trimmed = line.trim();
     if (!trimmed.startsWith("data:")) return;
     const payload = trimmed.slice(5).trim();
-    if (payload === "[DONE]" || payload === "") return;
+    if (payload === "[DONE]") {
+      sawDone = true;
+      return;
+    }
+    if (payload === "") return;
     try {
       const parsed = JSON.parse(payload);
       // The usage chunk arrives last and carries an empty choices array.
       // `readUsage` accepts either spelling — some compatible gateways forward
       // the Anthropic pair on an OpenAI-shaped stream.
       if (parsed?.usage) usage = readUsage(parsed.usage);
+      const reason = parsed?.choices?.[0]?.finish_reason;
+      if (typeof reason === "string" && reason) finishReason = reason;
     } catch {
-      // A partial or non-JSON payload tells us nothing about usage.
+      // A partial or non-JSON payload tells us nothing.
     }
   };
 
@@ -1170,6 +1217,24 @@ export async function* passOpenAIStream(
     const tail = decoder.decode();
     if (tail) yield tail;
     inspect(scan + tail);
+
+    /**
+     * Close the framing the upstream left open.
+     *
+     * Only the terminal events are added, and only when they are absent — a
+     * stream that declared no finish reason gets `stop`, which is what an
+     * OpenAI stream means when the model simply finished its turn.
+     */
+    if (!finishReason) {
+      yield `data: ${JSON.stringify({
+        id: `chatcmpl-${Date.now()}`,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "unknown",
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      })}\n\n`;
+    }
+    if (!sawDone) yield "data: [DONE]\n\n";
   } finally {
     reader.releaseLock();
   }

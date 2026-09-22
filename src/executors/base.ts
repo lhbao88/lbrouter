@@ -216,17 +216,66 @@ export class BaseExecutor {
     const headers = this.buildHeaders(ready, stream, transformedBody);
     const { requestTimeoutMs, streamTimeoutMs } = getSettings();
 
-    return await proxyFetch(
-      url,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify(transformedBody),
-        // Without a ceiling a hung upstream holds the client socket forever.
-        // Streaming replies only need the first byte inside this window.
-        signal: AbortSignal.timeout(stream ? streamTimeoutMs : requestTimeoutMs),
-      },
-      proxyConfig
+    /**
+     * A streaming request is bounded until it *starts*, not until it ends.
+     *
+     * `AbortSignal.timeout(n)` counts from the moment it is created, and this
+     * one is created before the request is sent — so handing it to a stream
+     * aborts the response body `n` milliseconds after the *request went out*,
+     * however long the model then takes to answer. The setting is documented as
+     * "how long to wait for the first byte"; applied this way it was really a
+     * cap on the whole turn.
+     *
+     * What that looks like on the client is a stream that stops mid-sentence
+     * with no terminal chunk: no `finish_reason`, no `[DONE]`, and — when a tool
+     * call was in flight — an interrupted tool use. It happened on long turns,
+     * which is why it looked intermittent.
+     *
+     * A non-streaming request keeps the whole-request ceiling it always had:
+     * there, the setting means what it says, and the reply is one read.
+     */
+    if (!stream) {
+      return await proxyFetch(
+        url,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(transformedBody),
+          // Without a ceiling a hung upstream holds the client socket forever.
+          signal: AbortSignal.timeout(requestTimeoutMs),
+        },
+        proxyConfig
+      );
+    }
+
+    // Streaming: the deadline covers the wait for headers only, and is cleared
+    // as soon as they arrive. After that the body runs unbounded, which is what
+    // a streaming reply needs — a client that stops reading is handled by the
+    // stream's own cancel path, and a dead upstream by the socket timing out.
+    const controller = new AbortController();
+    const deadline = setTimeout(
+      () => controller.abort(new Error(`No response headers within ${streamTimeoutMs}ms`)),
+      streamTimeoutMs
     );
+
+    try {
+      const response = await proxyFetch(
+        url,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(transformedBody),
+          signal: controller.signal,
+        },
+        proxyConfig
+      );
+
+      // Headers are in. The body may take as long as the model needs.
+      clearTimeout(deadline);
+      return response;
+    } catch (error) {
+      clearTimeout(deadline);
+      throw error;
+    }
   }
 }

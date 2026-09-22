@@ -23,6 +23,7 @@ const SCRIPTS = [
   "verify-custom",
   "verify-gateway",
   "verify-stream",
+  "verify-stream-timeout",
   "verify-translate",
   "verify-responses",
   "verify-codex",

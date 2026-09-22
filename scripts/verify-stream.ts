@@ -138,6 +138,24 @@ const claudeToolWire = claudeToolChunks.join("");
 check("Claude stream keeps tool id and name", /"id":"toolu_1"/.test(claudeToolWire) && /"name":"read_file"/.test(claudeToolWire), claudeToolWire);
 check("Claude stream keeps tool JSON and finish reason", /\\"path\\":\\"a.ts\\"/.test(claudeToolWire) && /"finish_reason":"tool_calls"/.test(claudeToolWire), claudeToolWire);
 
+// An Anthropic endpoint that stops without `message_stop` — a dropped
+// connection — used to leave the OpenAI client with a stream that never
+// closed, since `[DONE]` was emitted only on that event.
+const claudeCut = (await collect(transformClaudeStream(
+  sse('event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"half"}}\n\n')
+))).join("");
+check("a truncated Claude stream still terminates", claudeCut.trimEnd().endsWith("data: [DONE]"), claudeCut);
+check("a truncated Claude stream still gets a finish reason", /"finish_reason":"stop"/.test(claudeCut), claudeCut);
+
+// A truncated tool turn resolves as tool_calls, so the calls are not re-issued.
+const claudeToolCut = (await collect(transformClaudeStream(
+  sse(
+    'event: content_block_start\ndata: {"index":0,"content_block":{"type":"tool_use","id":"toolu_9","name":"read_file","input":{}}}\n\n' +
+      'event: content_block_delta\ndata: {"index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}\n\n'
+  )
+))).join("");
+check("a truncated Claude tool turn ends as tool_calls", /"finish_reason":"tool_calls"/.test(claudeToolCut) && claudeToolCut.trimEnd().endsWith("data: [DONE]"), claudeToolCut);
+
 let publicClaudeUsage: any = null;
 const publicClaude = await collect(transformOpenAIToClaudeStream(
   sse(
@@ -294,6 +312,28 @@ check("passthrough extracts usage", openaiUsage?.promptTokens === 89 && openaiUs
 let noUsage: any = "untouched";
 await collect(passOpenAIStream(sse('data: {"choices":[{"delta":{"content":"x"}}]}\n\ndata: [DONE]\n\n'), (u) => (noUsage = u)));
 check("no usage chunk leaves the sink unused", noUsage === "untouched", JSON.stringify(noUsage));
+
+// ── passthrough termination ────────────────────────────────────────────────
+// An upstream that stops without a terminal event leaves an agent client
+// holding a tool call that never resolved, which it shows as an interrupted
+// tool use. The ending is completed when missing.
+
+const truncated = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+const completed = (await collect(passOpenAIStream(sse(truncated)))).join("");
+check("a stream cut off mid-turn still gets a finish_reason", /"finish_reason":"stop"/.test(completed), completed);
+check("a stream cut off mid-turn still gets [DONE]", completed.trimEnd().endsWith("data: [DONE]"), completed);
+
+// A declared reason is not overwritten, and a closed stream is left alone.
+const toolCut = 'data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{}"}}]},"finish_reason":null}]}\n\n' +
+  'data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}\n\n';
+const toolDone = (await collect(passOpenAIStream(sse(toolCut)))).join("");
+check("a truncated tool-call stream gets [DONE] and keeps its reason",
+  toolDone.startsWith(toolCut) && /"finish_reason":"tool_calls"/.test(toolDone) && !/"finish_reason":"stop"/.test(toolDone) && toolDone.includes("[DONE]"), toolDone);
+
+// Nothing is synthesised when the upstream ended properly.
+const cleanWithStop = toolCut + "data: [DONE]\n\n";
+const cleanOut = (await collect(passOpenAIStream(sse(cleanWithStop)))).join("");
+check("a well-formed stream passes through byte for byte", cleanOut === cleanWithStop, `${cleanOut.length} vs ${cleanWithStop.length}`);
 
 // ── include_usage opt-in ───────────────────────────────────────────────────
 
