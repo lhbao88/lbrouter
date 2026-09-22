@@ -6,6 +6,7 @@ import openrouter from "./registry/openrouter.js";
 import groq from "./registry/groq.js";
 import deepseek from "./registry/deepseek.js";
 import glm from "./registry/glm.js";
+import zai from "./registry/zai.js";
 import xai from "./registry/xai.js";
 import grokcli from "./registry/grokcli.js";
 import qwen from "./registry/qwen.js";
@@ -26,6 +27,7 @@ const REGISTRY: RegistryEntry[] = [
   groq,
   deepseek,
   glm,
+  zai,
   xai,
   grokcli,
   qwen,
