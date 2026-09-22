@@ -1,7 +1,8 @@
 import type { Connection, ResolvedTarget } from "../types.js";
 import { getComboByName, getAllConnections } from "../store/repos.js";
 import { REGISTRY, resolveProviderKey, PROVIDER_MODELS } from "../providers/index.js";
-import { orderConnections, type BalanceMode } from "./connectionPool.js";
+import { orderConnections, orderPool, type BalanceMode } from "./connectionPool.js";
+import { getSettings } from "../settings.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { getProxyById } from "../store/repos.js";
 import { servesModel } from "../services/models.js";
@@ -107,11 +108,15 @@ function connectionsByPrefix(prefix: string): Connection[] {
  * Resolve provider/model into one target per healthy connection, ordered by the
  * balance mode. Returning every connection is what lets a 429 on one API key
  * fall through to the next key of the same provider.
+ *
+ * `mode` defaults to the configured `balanceMode` setting, so a request that
+ * does not care — every one through the gateway — honours the operator's choice
+ * on the Settings tab. A caller can still force a mode (a test, say).
  */
 export function resolveDirectAll(
   providerAlias: string,
   modelId: string,
-  mode: BalanceMode = "weighted"
+  mode: BalanceMode = getSettings().balanceMode
 ): ResolvedTarget[] {
   /**
    * Accepts the registry id as well as the alias.
@@ -171,12 +176,12 @@ export function resolveDirectAll(
      *
      * That helper takes a *provider* and returns every connection of it, which
      * for a prefix is the wrong set — it would put the sibling endpoint's keys
-     * back into the list this branch exists to narrow. The few connections here
-     * are the same server, so priority decides, and the balancer's rotation is
-     * not wanted: a prefix names one endpoint, and spreading its keys is what
-     * priority is for.
+     * back into the list this branch exists to narrow. `orderPool` applies the
+     * same balance mode to exactly the connections handed to it, so a prefixed
+     * endpoint's keys are balanced by the operator's chosen mode just like a
+     * registry provider's, rather than always in raw priority order.
      */
-    const ordered = [...usable].sort((a, b) => a.priority - b.priority);
+    const ordered = orderPool(usable, mode, `prefix:${providerAlias}`);
     /**
      * Addressed as the caller wrote it, not as the registry spells it.
      *

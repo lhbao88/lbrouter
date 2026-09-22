@@ -314,6 +314,66 @@ try {
     "the provider alias resolves to the same targets",
     resolveDirectAll("groq", MODEL, "round-robin").length === enabledOnly.length
   );
+
+  // ──────────────────────────────────────────────────────────────────────────────
+  // 8. The default balance mode is the configured setting
+  // ──────────────────────────────────────────────────────────────────────────────
+  // A request that names no mode — every real one — must honour the operator's
+  // choice on the Settings tab, not a hard-coded default. "priority" is the one
+  // whose order is deterministic, so it is what proves the setting is read.
+
+  clear();
+  const restoreMode = getSettings().balanceMode;
+  const lead = add("lead", 1, 0);
+  const spareKey = add("spare", 1, 5);
+
+  updateSetting("balanceMode", "priority");
+  const defaulted = resolveDirectAll(PROVIDER, MODEL).map((t) => t.connection.id);
+  check(
+    "resolveDirectAll with no mode follows the balanceMode setting",
+    defaulted[0] === lead.id && defaulted[defaulted.length - 1] === spareKey.id,
+    `${defaulted.length} target(s)`
+  );
+  updateSetting("balanceMode", restoreMode);
+
+  // ──────────────────────────────────────────────────────────────────────────────
+  // 9. A compatible endpoint's keys balance the same way
+  // ──────────────────────────────────────────────────────────────────────────────
+  // A prefixed endpoint used to order its keys in raw priority regardless of the
+  // mode. It must now go through the same balancer — narrowed to its own keys —
+  // so weight actually spreads traffic across a gateway's accounts.
+
+  for (const c of getAllConnections()) if (c.label?.startsWith("bal-prefix")) deleteConnection(c.id);
+  const endpoint = "http://127.0.0.1:59999/v1/chat/completions";
+  const p1 = createConnection({
+    provider: "custom", label: "bal-prefix-heavy", authType: "apikey",
+    credentials: { apiKey: "k" }, baseUrl: endpoint, modelPrefix: "balgw",
+    weight: 9, priority: 0, models: [{ id: "m", name: "m" }],
+  });
+  const p2 = createConnection({
+    provider: "custom", label: "bal-prefix-light", authType: "apikey",
+    credentials: { apiKey: "k" }, baseUrl: endpoint, modelPrefix: "balgw",
+    weight: 1, priority: 0, models: [{ id: "m", name: "m" }],
+  });
+  made.push(p1.id, p2.id);
+
+  const prefixPool = resolveDirectAll("balgw", "m", "weighted");
+  check("a prefixed endpoint resolves all its keys", prefixPool.length === 2, `${prefixPool.length}`);
+  check(
+    "and addresses them under the prefix",
+    prefixPool.every((t) => t.address === "balgw/m"),
+    prefixPool.map((t) => t.address).join(", ")
+  );
+
+  let heavyFirst = 0;
+  for (let i = 0; i < 400; i++) {
+    if (resolveDirectAll("balgw", "m", "weighted")[0].connection.id === p1.id) heavyFirst++;
+  }
+  check(
+    "weighted balancing biases a prefixed endpoint by weight",
+    heavyFirst > 240,
+    `heavy led ${heavyFirst}/400 (≈360 expected)`
+  );
 } finally {
   updateSetting("maxFailurePenalty", restorePenalty);
   for (const id of made) deleteConnection(id);

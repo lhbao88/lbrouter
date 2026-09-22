@@ -11,15 +11,22 @@
 
 import { getSetting, setSetting } from "./store/repos.js";
 
+export interface SettingOption {
+  value: string;
+  label: string;
+}
+
 export interface SettingDef {
   key: string;
   label: string;
   help: string;
-  type: "number" | "boolean";
-  default: number | boolean;
+  type: "number" | "boolean" | "select";
+  default: number | boolean | string;
   min?: number;
   max?: number;
   unit?: string;
+  /** For `select`: the allowed values, in the order the dashboard lists them. */
+  options?: SettingOption[];
 }
 
 export const SETTING_DEFS: SettingDef[] = [
@@ -42,6 +49,19 @@ export const SETTING_DEFS: SettingDef[] = [
     min: 5_000,
     max: 900_000,
     unit: "ms",
+  },
+  {
+    key: "balanceMode",
+    label: "Load balancing",
+    help: "How the router picks among several accounts of the same provider. Priority follows the per-account priority number strictly (lowest first); Weighted shares traffic by weight; Round-robin rotates evenly; Least latency prefers the fastest-responding account. Every mode falls through to the next account when one fails.",
+    type: "select",
+    default: "weighted",
+    options: [
+      { value: "weighted", label: "Weighted — share by capacity" },
+      { value: "priority", label: "Priority — strict account order" },
+      { value: "round-robin", label: "Round-robin — rotate evenly" },
+      { value: "least-latency", label: "Least latency — prefer the fastest" },
+    ],
   },
   {
     key: "maxFailurePenalty",
@@ -67,9 +87,12 @@ export const SETTING_DEFS: SettingDef[] = [
 
 const DEFS_BY_KEY = new Map(SETTING_DEFS.map((def) => [def.key, def]));
 
+import type { BalanceMode } from "./strategies/connectionPool.js";
+
 export interface Settings {
   requestTimeoutMs: number;
   streamTimeoutMs: number;
+  balanceMode: BalanceMode;
   maxFailurePenalty: number;
   usageRetentionDays: number;
 }
@@ -84,7 +107,7 @@ export interface Settings {
 export function validateSetting(
   key: string,
   raw: unknown
-): { value: number | boolean } | { error: string } {
+): { value: number | boolean | string } | { error: string } {
   const def = DEFS_BY_KEY.get(key);
   if (!def) {
     return {
@@ -97,6 +120,17 @@ export function validateSetting(
     if (raw === "true") return { value: true };
     if (raw === "false") return { value: false };
     return { error: `${def.label} must be true or false` };
+  }
+
+  if (def.type === "select") {
+    const allowed = def.options ?? [];
+    const match = allowed.find((o) => o.value === raw);
+    if (!match) {
+      return {
+        error: `${def.label} must be one of: ${allowed.map((o) => o.value).join(", ")}`,
+      };
+    }
+    return { value: match.value };
   }
 
   const num = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
@@ -131,12 +165,27 @@ export function getSettings(): Settings {
   const value: Settings = {
     requestTimeoutMs: readNumber("requestTimeoutMs"),
     streamTimeoutMs: readNumber("streamTimeoutMs"),
+    balanceMode: readSelect("balanceMode") as BalanceMode,
     maxFailurePenalty: readNumber("maxFailurePenalty"),
     usageRetentionDays: readNumber("usageRetentionDays"),
   };
 
   cache = { value, at: Date.now() };
   return value;
+}
+
+/**
+ * Read one select value, falling back to the default when what is stored is not
+ * one of the declared options — the same defensive stance `readNumber` takes
+ * for a range that shrank under a value written before it.
+ */
+function readSelect(key: keyof Settings): string {
+  const def = DEFS_BY_KEY.get(key)!;
+  const fallback = def.default as string;
+  const stored = getSetting<unknown>(key, fallback);
+  return (def.options ?? []).some((o) => o.value === stored)
+    ? (stored as string)
+    : fallback;
 }
 
 /**
@@ -155,7 +204,7 @@ function readNumber(key: keyof Settings): number {
 }
 
 /** Write one already-validated setting and drop the cache. */
-export function updateSetting(key: string, value: number | boolean): void {
+export function updateSetting(key: string, value: number | boolean | string): void {
   setSetting(key, value);
   cache = null;
 }

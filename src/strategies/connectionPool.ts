@@ -23,15 +23,21 @@ export function getHealthyConnections(provider: string): Connection[] {
 const poolState = new Map<string, number>();
 
 /**
- * Order every healthy connection of a provider by the chosen balance mode.
- * Callers get the whole list so they can fall through to the next connection
- * when one fails, rather than failing the request outright.
+ * Order a specific list of connections by the chosen balance mode.
+ *
+ * Split out from {@link orderConnections} because two callers need it over
+ * different sets: the registry path orders every healthy connection of a
+ * provider, while the compatible-endpoint path has already narrowed to the keys
+ * of one gateway and must not have the sibling gateways pulled back in. Both
+ * want the same tiering and rotation, so the logic lives here once.
+ *
+ * `stateKey` is only read by round-robin, to keep a rotation cursor per pool.
  */
-export function orderConnections(
-  provider: string,
-  mode: BalanceMode = "weighted"
+export function orderPool(
+  healthy: Connection[],
+  mode: BalanceMode,
+  stateKey: string
 ): Connection[] {
-  const healthy = getHealthyConnections(provider);
   if (healthy.length <= 1) return healthy;
 
   // Lower priority number wins; connections outside the best tier are kept as backups.
@@ -44,8 +50,17 @@ export function orderConnections(
 
   switch (mode) {
     case "priority":
-      ordered = primary;
-      break;
+      /**
+       * Strict order: the whole pool by priority, ties broken by weight so a
+       * heavier key in the same tier still leads. Unlike the other modes this
+       * keeps every tier in one flat list rather than treating lower tiers as
+       * mere backups — the point of picking "priority" is that the operator
+       * wants a fixed running order, not a balanced one.
+       */
+      ordered = [...healthy].sort(
+        (a, b) => a.priority - b.priority || (b.weight || 1) - (a.weight || 1)
+      );
+      return ordered;
 
     case "least-latency":
       /**
@@ -72,8 +87,8 @@ export function orderConnections(
 
     case "round-robin":
     default: {
-      const state = poolState.get(provider) || 0;
-      poolState.set(provider, state + 1);
+      const state = poolState.get(stateKey) || 0;
+      poolState.set(stateKey, state + 1);
       const offset = state % primary.length;
       ordered = [...primary.slice(offset), ...primary.slice(0, offset)];
       break;
@@ -81,6 +96,18 @@ export function orderConnections(
   }
 
   return [...ordered, ...backups];
+}
+
+/**
+ * Order every healthy connection of a provider by the chosen balance mode.
+ * Callers get the whole list so they can fall through to the next connection
+ * when one fails, rather than failing the request outright.
+ */
+export function orderConnections(
+  provider: string,
+  mode: BalanceMode = "weighted"
+): Connection[] {
+  return orderPool(getHealthyConnections(provider), mode, provider);
 }
 
 /**

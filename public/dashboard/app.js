@@ -2508,10 +2508,17 @@ async function showSettings() {
   const fields = schema.map((def) => ({
     name: def.key,
     label: def.unit ? `${def.label} (${def.unit})` : def.label,
-    type: def.type === "boolean" ? "select" : "number",
-    value: current[def.key] ?? def.default,
+    type: def.type === "number" ? "number" : "select",
+    // A select stores strings; a boolean is rendered as a two-option select, so
+    // its stored true/false has to become "true"/"false" to preselect it.
+    value:
+      def.type === "boolean"
+        ? String(current[def.key] ?? def.default)
+        : current[def.key] ?? def.default,
     ...(def.type === "boolean"
       ? { options: [{ value: "true", label: "On" }, { value: "false", label: "Off" }] }
+      : def.type === "select"
+      ? { options: def.options ?? [] }
       : { min: def.min, max: def.max, step: 1 }),
     hint:
       Modal.escape(def.help) +

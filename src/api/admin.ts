@@ -335,7 +335,7 @@ admin.patch("/settings", async (c) => {
   // Validated against a declared schema rather than written through blind. An
   // unchecked store silently accepts a typo'd key, and the setting the user
   // thought they changed goes on not existing with no sign anything went wrong.
-  const applied: Record<string, number | boolean> = {};
+  const applied: Record<string, number | boolean | string> = {};
   for (const [key, value] of Object.entries(data)) {
     const result = validateSetting(key, value);
     if ("error" in result) return c.json({ error: result.error }, 400);
