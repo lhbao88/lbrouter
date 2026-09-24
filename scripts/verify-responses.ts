@@ -503,6 +503,22 @@ const refused = fromResponses({
 });
 check("a refusal is surfaced", refused.choices[0].message.refusal === "I cannot", JSON.stringify(refused.choices[0].message));
 
+// Codex declares exec/apply_patch as `custom` tools and returns their calls as
+// `custom_tool_call` items whose payload is a raw `input` string, not
+// `arguments`. The non-streaming parser used to match only `function_call`, so
+// an assembled (non-streamed) Codex reply dropped the call and the agent looped.
+const customCallReply = fromResponses({
+  id: "resp_c",
+  output: [
+    { type: "custom_tool_call", id: "ctc_1", call_id: "call_patch", name: "apply_patch", input: "*** Begin Patch\n..." },
+  ],
+  usage: { input_tokens: 2, output_tokens: 3 },
+});
+check("a custom_tool_call becomes a tool call", customCallReply.choices[0].message.tool_calls?.[0]?.function?.name === "apply_patch", JSON.stringify(customCallReply.choices[0].message));
+check("its raw input is flattened to {input}", JSON.parse(customCallReply.choices[0].message.tool_calls[0].function.arguments).input === "*** Begin Patch\n...");
+check("and it carries call_id, not the item id", customCallReply.choices[0].message.tool_calls[0].id === "call_patch");
+check("a custom-tool-only reply finishes as tool_calls", customCallReply.choices[0].finish_reason === "tool_calls");
+
 // The same object also arrives wrapped inside a terminal stream event.
 check("a wrapped response object is unwrapped", fromResponses({ response: completed }).choices[0].message.content === "Hello there");
 check("wrapped usage is read too", parseResponsesUsage({ response: completed }).promptTokens === 11);

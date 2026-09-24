@@ -890,12 +890,37 @@ export async function* transformOpenAIToResponsesStream(
   yield emit("response.created", { response: base("in_progress") });
   yield emit("response.in_progress", { response: base("in_progress") });
 
+  /**
+   * Whether the inner stream reported a real failure, and how the turn ended.
+   *
+   * The inner OpenAI transformers signal an upstream failure by putting an
+   * `error` field on a chunk (see transformResponsesStream / passOpenAIStream),
+   * and a truncation by a `finish_reason` of `length`/`content_filter`. Ignoring
+   * both — the old behaviour — closed every turn with `response.completed`,
+   * `status:"completed"`, so a Codex/Responses client read a failed or truncated
+   * turn as a clean success: an agent stopped instead of retrying, and fallback
+   * never saw the failure because it was invisible. Tracked here and turned into
+   * the correct terminal event below.
+   */
+  let upstreamError: { message: string; type: string } | null = null;
+  let finishReason: string | null = null;
+
   for await (const { data } of parseSSE(response)) {
     if (data === "[DONE]") break;
     let chunk: any;
     try { chunk = JSON.parse(data); } catch { continue; }
     if (chunk.model) model = chunk.model;
+    // An upstream failure the inner transformer flagged. Recorded and the loop
+    // ended, so the epilogue can emit response.failed rather than a fake success.
+    if (chunk.error) {
+      upstreamError = {
+        message: typeof chunk.error.message === "string" ? chunk.error.message : "upstream stream failed",
+        type: typeof chunk.error.type === "string" ? chunk.error.type : "upstream_error",
+      };
+      break;
+    }
     const choice = chunk.choices?.[0];
+    if (choice?.finish_reason) finishReason = choice.finish_reason;
     const delta = choice?.delta ?? {};
     if (typeof delta.content === "string" && delta.content) {
       yield openMessage();
@@ -1043,7 +1068,44 @@ export async function* transformOpenAIToResponsesStream(
     yield emit("response.output_item.done", { response_id: id, output_index: tool.index, item });
     output.push(item);
   }
-  yield emit("response.completed", { response: { ...base("completed", output), usage: { input_tokens: promptTokens, output_tokens: completionTokens, total_tokens: promptTokens + completionTokens } } });
+
+  /**
+   * The terminal event says what actually happened.
+   *
+   * A real upstream failure closes as `response.failed` with the error, so a
+   * Codex/Responses client surfaces it and fallback (via assembleCompletion,
+   * which throws on it) can move to the next target — not a silent short answer.
+   * A max-tokens/content-filter truncation closes as `response.incomplete` with
+   * the reason. Only a genuinely finished turn is `response.completed`.
+   */
+  const usage = { input_tokens: promptTokens, output_tokens: completionTokens, total_tokens: promptTokens + completionTokens };
+  if (upstreamError) {
+    yield emit("response.failed", {
+      response: {
+        ...base("failed", output),
+        error: { code: upstreamError.type, message: upstreamError.message },
+        usage,
+      },
+    });
+    return;
+  }
+  const incompleteReason =
+    finishReason === "length"
+      ? "max_output_tokens"
+      : finishReason === "content_filter"
+        ? "content_filter"
+        : null;
+  if (incompleteReason) {
+    yield emit("response.incomplete", {
+      response: {
+        ...base("incomplete", output),
+        incomplete_details: { reason: incompleteReason },
+        usage,
+      },
+    });
+    return;
+  }
+  yield emit("response.completed", { response: { ...base("completed", output), usage } });
 }
 
 /**

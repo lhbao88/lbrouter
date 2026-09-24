@@ -59,6 +59,33 @@ check("chat stream becomes Responses lifecycle events", /event: response\.create
 check("Responses stream preserves output text", publicResponsesText.includes('"delta":"Hello"') && publicResponsesText.includes('"delta":" world"'));
 check("Responses stream completes with token usage", publicResponsesText.includes('"input_tokens":3') && publicResponsesText.includes('"output_tokens":2'));
 
+// An upstream failure the inner transformer flagged with an `error` chunk must
+// close as response.failed, not a fake response.completed — otherwise a
+// Codex/Responses client reads a failed turn as a clean success and fallback
+// never sees the failure.
+const responsesFailed = (await collect(transformOpenAIToResponsesStream(
+  sse(
+    'data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"c","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"error":{"message":"upstream exploded","type":"upstream_error"}}\n\n'
+  ),
+  "m"
+))).join("");
+check("an error chunk closes as response.failed", /event: response\.failed/.test(responsesFailed), responsesFailed.slice(-300));
+check("and does not fake a response.completed", !/event: response\.completed/.test(responsesFailed));
+check("the failure message is carried", responsesFailed.includes("upstream exploded"));
+
+// A max-tokens truncation must close as response.incomplete, not completed.
+const responsesTrunc = (await collect(transformOpenAIToResponsesStream(
+  sse(
+    'data: {"id":"c","model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"cut"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"c","model":"m","choices":[{"index":0,"delta":{},"finish_reason":"length"}],"usage":{"prompt_tokens":1,"completion_tokens":9}}\n\n' +
+    'data: [DONE]\n\n'
+  ),
+  "m"
+))).join("");
+check("a length finish closes as response.incomplete", /event: response\.incomplete/.test(responsesTrunc) && /max_output_tokens/.test(responsesTrunc), responsesTrunc.slice(-300));
+check("and not a clean response.completed", !/event: response\.completed/.test(responsesTrunc));
+
 // ── SSE framing ────────────────────────────────────────────────────────────
 // Each of these dropped or corrupted events before.
 

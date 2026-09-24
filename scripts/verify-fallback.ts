@@ -18,7 +18,7 @@ import { executeFallback } from "../src/strategies/fallback.js";
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
-let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "429-then-ok" | "sse-mislabeled" = "ok";
+let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
 const hits: string[] = [];
 /** Every model the fake upstream was asked for, in order. */
 const askedModels: string[] = [];
@@ -88,6 +88,20 @@ const server = createServer((req, res) => {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 7, completion_tokens: 1 } })}\n\n`);
       res.write("data: [DONE]\n\n");
       return res.end();
+    }
+
+    // A 200 with an empty body — some compatible providers do this. .json()
+    // throws; it must be treated as a failed target, not demote a healthy key.
+    if (mode === "empty-200") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end("");
+    }
+
+    // A 200 whose body is an error object with no choices — aggregators
+    // (OpenRouter) do this instead of a non-2xx status.
+    if (mode === "200-error") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "no available model provider" } }));
     }
 
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -401,6 +415,33 @@ try {
   check("and its finish reason survives", json.choices?.[0]?.finish_reason === "stop", String(json.choices?.[0]?.finish_reason));
   await new Promise((r) => setTimeout(r, 30));
   check("the reassembled request logs its tokens", getUsageLogs(1)[0]?.promptTokens === 7, String(getUsageLogs(1)[0]?.promptTokens));
+
+  /**
+   * ── A 200 with an unparseable (empty) body is a failed target, not a crash ──
+   * Before the guard, JSON.parse("") threw into the outer catch, which demoted
+   * the connection with a 10s cooldown and logged a transport failure against a
+   * key that had answered 200.
+   */
+  for (const id of made) tune(id, { cooldownUntil: null, lastError: null, models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
+  clearUsageLogs();
+  mode = "empty-200";
+  const beforeEmpty = getConnectionById(first.id)!.stats.consecutiveFailures;
+  result = await executeFallback([{ provider: "groq", model: "llama-3.3-70b-versatile", connection: getConnectionById(first.id)!, proxy: null }], body);
+  check("an empty 200 body does not crash", result.response.status === 502, `status ${result.response.status}`);
+  check("an empty 200 body does not demote the connection", getConnectionById(first.id)!.stats.consecutiveFailures === beforeEmpty, `${beforeEmpty} → ${getConnectionById(first.id)!.stats.consecutiveFailures}`);
+
+  /**
+   * ── A 200 carrying an error object (aggregators) is a failed target ─────────
+   * OpenRouter and others return HTTP 200 with {"error":...} and no choices;
+   * passed through as success, the client got an empty 200 and fallback never
+   * advanced.
+   */
+  clearUsageLogs();
+  mode = "200-error";
+  result = await executeFallback(targets(), body);
+  check("a 200 with an error body is surfaced as a failure", result.response.status === 502, `status ${result.response.status}`);
+  json = await result.response.json();
+  check("and the upstream message is carried", /no available model provider/.test(json.error?.message ?? ""), JSON.stringify(json.error));
 } finally {
   for (const id of made) deleteConnection(id);
   clearUsageLogs();

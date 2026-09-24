@@ -556,6 +556,31 @@ export function fromResponses(response: any): any {
         },
       });
     }
+
+    /**
+     * A freeform tool call, which was dropped here entirely.
+     *
+     * Codex declares `exec`/`apply_patch` as `custom` tools and returns their
+     * calls as `custom_tool_call` items whose payload is a raw `input` string,
+     * not `arguments`. The streaming transformer and the request-replay path
+     * both handle this shape; the non-streaming response parser matched only
+     * `function_call`, so an assembled (non-streamed) Codex reply lost every
+     * such call — the client saw a turn with no tool call and an agent looped.
+     * Rebuilt in the same flattened `{"input": <raw>}` shape the rest of the
+     * pipeline uses for a custom tool.
+     */
+    if (item.type === "custom_tool_call") {
+      const rawInput =
+        typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "");
+      toolCalls.push({
+        id: item.call_id || item.id,
+        type: "function",
+        function: {
+          name: item.name,
+          arguments: JSON.stringify({ input: rawInput }),
+        },
+      });
+    }
   }
 
   /**

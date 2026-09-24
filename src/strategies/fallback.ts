@@ -16,8 +16,8 @@ import {
   resolveCooldownUntil,
   type FallbackScope,
 } from "./errors.js";
-import { updateConnection, logUsage, recordConnectionResult } from "../store/repos.js";
-import { ensureFreshConnection } from "../oauth/refresh.js";
+import { updateConnection, logUsage, recordConnectionResult, getConnectionById } from "../store/repos.js";
+import { ensureFreshConnection, OAuthRefreshError } from "../oauth/refresh.js";
 
 export interface FallbackResult {
   response: Response;
@@ -69,6 +69,20 @@ function inferScope(targets: ResolvedTarget[]): FallbackScope {
  */
 function targetLabel(target: ResolvedTarget): string {
   return target.address ?? `${target.provider}/${target.model}`;
+}
+
+/**
+ * Whether an HTTP status is the client's/request's fault, not the connection's.
+ *
+ * A 400 (malformed body, unsupported parameter), 404 or 422 (a model this key
+ * does not serve, a bad path) is a property of the request and repeats
+ * identically on the same key — logging it as a connection failure damps a
+ * healthy key's balancing weight for something it did nothing wrong. Auth
+ * (401/403), rate limits (429) and 5xx are deliberately excluded: those are the
+ * credential, the quota or the upstream itself, and should count against health.
+ */
+function isClientFault(status: number): boolean {
+  return status === 400 || status === 404 || status === 422;
 }
 
 /**
@@ -216,7 +230,16 @@ export async function executeFallback(
           lastError: errorText,
         });
 
-        record(response.status, latencyMs, errorText);
+        record(response.status, latencyMs, errorText, undefined, {
+          // A client/request fault is not the connection's health problem, and
+          // must not damp its balancing weight. A 400 (malformed body), 404/422
+          // (a model this key does not serve) repeats identically on the next
+          // key — `classifyError` already refuses to fall back on it — yet the
+          // health hit fired regardless, so a client asking for the wrong model
+          // slowly demoted a perfectly good key. Auth (401/403) and rate limits
+          // (429) and 5xx still count: those are the connection/upstream itself.
+          blameUpstream: isClientFault(response.status) ? false : undefined,
+        });
         errors.push(`${targetLabel(target)}: ${errorText}`);
 
         if (classification.shouldFallback && i < targets.length - 1) {
@@ -350,9 +373,83 @@ export async function executeFallback(
           };
         }
 
-        const responseJson = raw === null ? await response.json() : JSON.parse(raw);
+        /**
+         * A 2xx that is neither SSE nor parseable JSON.
+         *
+         * Some providers answer `200` with an empty body, or an interposed proxy
+         * returns HTML. `JSON.parse` then throws, and — before this guard — the
+         * throw landed in the outer catch, which recorded a transport failure and
+         * put a 10s cooldown on a connection that had actually answered 200,
+         * demoting a healthy key. Treated as an upstream content error for the
+         * client without touching connection health.
+         */
+        let responseJson: any;
+        try {
+          responseJson = raw === null ? await response.json() : JSON.parse(raw);
+        } catch {
+          const detail = (raw ?? "").slice(0, 200) || "empty body";
+          record(502, Date.now() - startTime, `upstream returned a 200 with an unparseable body: ${detail}`, undefined, {
+            blameUpstream: false,
+          });
+          errors.push(`${targetLabel(target)}: upstream returned a 200 with an unparseable body`);
+          if (i < targets.length - 1) continue;
+          return {
+            response: new Response(
+              JSON.stringify({
+                error: {
+                  message: "Upstream returned a 200 response with an unparseable (empty or non-JSON) body.",
+                  type: "upstream_error",
+                  code: 502,
+                  provider: (target.address ?? target.provider).split("/")[0],
+                },
+              }),
+              { status: 502, headers: { "Content-Type": "application/json" } }
+            ),
+            target,
+            attempts: i + 1,
+            errors,
+          };
+        }
         const usage = parseUsage(responseJson, outboundFormat);
         const finalResponse = translateResponse(responseJson, outboundFormat);
+
+        /**
+         * A 200 that carries an error instead of an answer.
+         *
+         * Aggregators (OpenRouter and others) return HTTP 200 with a body of
+         * `{"error": {...}}` and no `choices` rather than a non-2xx status. Passed
+         * through as a success, that reached the client as an empty 200 and
+         * fallback never advanced to the next target because the status said "ok".
+         * fusion already guards this; the direct path did not. Only an
+         * error-shaped body with no usable choice is treated as a failure — a
+         * legitimate tool-only turn has a choice with null content and must pass.
+         */
+        const hasChoice = Array.isArray(finalResponse?.choices) && finalResponse.choices.length > 0;
+        if (!hasChoice && responseJson?.error) {
+          const detail =
+            (typeof responseJson.error === "string" ? responseJson.error : responseJson.error?.message) ||
+            "upstream returned an error with a 200 status";
+          const classification = classifyError(200, detail, response.headers, scope);
+          record(502, latencyMs, `200 with error body: ${detail}`, undefined, { blameUpstream: false });
+          errors.push(`${targetLabel(target)}: ${detail}`);
+          if (classification.shouldFallback && i < targets.length - 1) continue;
+          return {
+            response: new Response(
+              JSON.stringify({
+                error: {
+                  message: detail,
+                  type: "upstream_error",
+                  code: 502,
+                  provider: (target.address ?? target.provider).split("/")[0],
+                },
+              }),
+              { status: 502, headers: { "Content-Type": "application/json" } }
+            ),
+            target,
+            attempts: i + 1,
+            errors,
+          };
+        }
 
         record(200, latencyMs, null, usage);
 
@@ -429,9 +526,24 @@ export async function executeFallback(
       const message = error?.name === "TimeoutError" ? "Request timed out" : error.message;
       errors.push(`${targetLabel(target)}: ${message}`);
 
+      /**
+       * A lower layer may have already parked this connection for a reason it
+       * understands better than we do — a permanent OAuth refresh failure sets a
+       * 15-minute cooldown before throwing (see maybeRefreshConnection). Blindly
+       * writing a 10-second cooldown here overwrote that, so a dead grant came
+       * back into rotation after 10s and was retried on almost every request.
+       * A refresh failure sets `lastError` itself; the short transient cooldown
+       * is only applied when nothing longer is already in effect.
+       */
+      const isRefreshFailure = error instanceof OAuthRefreshError;
+      const existing = getConnectionById(target.connection.id);
+      const parkedUntil = existing?.cooldownUntil ? new Date(existing.cooldownUntil).getTime() : 0;
+      const shortCooldown = calculateCooldownUntil(10_000);
+      const keepExisting = isRefreshFailure || parkedUntil > new Date(shortCooldown).getTime();
+
       updateConnection(target.connection.id, {
         lastError: message,
-        cooldownUntil: calculateCooldownUntil(10_000),
+        ...(keepExisting ? {} : { cooldownUntil: shortCooldown }),
       });
 
       record(0, latencyMs, message);

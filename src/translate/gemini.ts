@@ -682,9 +682,22 @@ export function fromGemini(response: any): any {
 
   const content = candidate.content;
   let text = "";
+  let reasoning = "";
   const toolCalls: any[] = [];
 
   for (const part of content?.parts || []) {
+    /**
+     * A thinking model's reasoning. Gemini marks it `thought: true` with a
+     * `text` body; kept out of `content` so the model's scratchpad is not
+     * returned as the answer, and surfaced as `reasoning_content` for the
+     * clients that show it. The streaming transformer already does this
+     * (see transformGeminiStream); the non-streaming path folded any
+     * `part.text` — thought or not — straight into the reply.
+     */
+    if (part.thought && part.text) {
+      reasoning += part.text;
+      continue;
+    }
     if (part.text) {
       text += part.text;
     }
@@ -717,6 +730,8 @@ export function fromGemini(response: any): any {
     role: "assistant",
     content: text || null,
   };
+
+  if (reasoning) message.reasoning_content = reasoning;
 
   if (toolCalls.length > 0) {
     message.tool_calls = toolCalls;

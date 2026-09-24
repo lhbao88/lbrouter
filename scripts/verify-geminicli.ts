@@ -114,6 +114,7 @@ cloudcode
   .persist();
 
 let generateStatus = 200;
+let mislabelSse = false;
 let generateError = { message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" };
 daily
   .intercept({ path: "/v1internal:generateContent", method: "POST" })
@@ -150,7 +151,15 @@ daily
     return {
       statusCode: 200,
       data: body,
-      responseOptions: { headers: { "content-type": "text/event-stream", "content-length": String(body.length) } },
+      // `mislabelSse` reproduces the reported case: an SSE body served with a
+      // JSON content-type (or none). The unwrap layer must sniff the body rather
+      // than trust the header, or it routes the stream to the JSON path, fails to
+      // strip the `{response:{…}}` wrapper, and the reply comes out blank.
+      responseOptions: {
+        headers: mislabelSse
+          ? { "content-type": "application/json", "content-length": String(body.length) }
+          : { "content-type": "text/event-stream", "content-length": String(body.length) },
+      },
     };
   })
   .persist();
@@ -360,6 +369,26 @@ for await (const chunk of transformGeminiStream(streamed, (u) => (usage = u))) {
 }
 check("the translate layer reads the unwrapped stream", text === "Hello", JSON.stringify(text));
 check("streamed usage survives too", usage?.promptTokens === 3 && usage?.completionTokens === 2, JSON.stringify(usage));
+
+// The reported failure mode: the same SSE body served with a JSON content-type.
+// The unwrap layer must sniff the body, strip the wrapper, and still produce a
+// readable stream — not a blank reply.
+mislabelSse = true;
+const mislabeled = await executor.execute(
+  "gemini-2.5-flash",
+  { contents: [{ role: "user", parts: [{ text: "Say hello" }] }], stream: true },
+  credentials,
+  null
+);
+let misText = "";
+for await (const chunk of transformGeminiStream(mislabeled)) {
+  for (const line of chunk.split("\n")) {
+    if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
+    misText += JSON.parse(line.slice(6)).choices?.[0]?.delta?.content ?? "";
+  }
+}
+check("an SSE body mislabeled as JSON is still unwrapped", misText === "Hello", JSON.stringify(misText));
+mislabelSse = false;
 
 // A failure body must arrive as Google sent it, so parseError finds the message.
 generateStatus = 429;

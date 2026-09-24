@@ -255,6 +255,16 @@ check("claude thinking blocks are surfaced", claudeResp.choices[0].message.reaso
 check("claude tool_use becomes an OpenAI tool call", claudeResp.choices[0].message.tool_calls?.[0]?.function?.arguments === '{"a":1}');
 check("claude usage is mapped", claudeResp.usage.total_tokens === 12);
 
+// A null/non-object Claude body (an upstream that returned nothing) must yield a
+// completion object rather than throwing "Cannot read properties of null".
+check("fromClaude survives a null body", fromClaude(null).choices[0].message.content === null);
+check("fromClaude survives a non-object body", fromClaude("boom").choices[0].finish_reason === "stop");
+
+// toClaudeMessage must surface a refusal, which arrives on its own field with
+// content usually null — otherwise the /v1/messages client sees a blank turn.
+const refusalMsg = toClaudeMessage({ id: "c1", model: "m", choices: [{ message: { role: "assistant", content: null, refusal: "I can't help with that." }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+check("a refusal becomes a visible Anthropic text block", refusalMsg.content.some((b: any) => b.type === "text" && /can't help/.test(b.text)), JSON.stringify(refusalMsg.content));
+
 // ── Gemini ─────────────────────────────────────────────────────────────────
 
 const gemOut = toGemini(fromOpenAI(basic));
@@ -906,6 +916,16 @@ check(
 // the client with a 200 and nothing to read.
 const gemBlocked = fromGemini({ promptFeedback: { blockReason: "SAFETY" }, usageMetadata: { promptTokenCount: 3 } });
 check("a blocked gemini prompt still yields one choice", gemBlocked.choices.length === 1 && gemBlocked.choices[0].finish_reason === "content_filter", JSON.stringify(gemBlocked.choices));
+
+// A thinking Gemini model returns reasoning as parts with `thought: true`; the
+// non-streaming parser used to fold those into content, leaking the scratchpad.
+const gemThought = fromGemini({
+  candidates: [{ content: { parts: [
+    { thought: true, text: "let me think…" },
+    { text: "the answer is 42" },
+  ] }, finishReason: "STOP" }],
+});
+check("gemini thought parts go to reasoning_content, not content", gemThought.choices[0].message.content === "the answer is 42" && gemThought.choices[0].message.reasoning_content === "let me think…", JSON.stringify(gemThought.choices[0].message));
 
 // ── Executor body shaping ──────────────────────────────────────────────────
 // The generateContent endpoint validates against a protobuf schema and rejects

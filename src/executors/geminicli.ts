@@ -146,9 +146,26 @@ function trimBase(url: string): string {
  */
 async function unwrap(response: Response): Promise<Response> {
   const contentType = response.headers.get("content-type") ?? "";
-  return contentType.includes("text/event-stream")
-    ? unwrapStream(response)
-    : unwrapJson(response);
+  // A header that affirmatively says SSE is streamed without draining it.
+  if (contentType.includes("text/event-stream")) return unwrapStream(response);
+
+  /**
+   * The header did not say SSE — but it cannot be trusted to mean JSON. The
+   * Code Assist frontend (or an interposed gateway) sometimes labels an SSE body
+   * `application/json`, or sends no content-type, and routing that to unwrapJson
+   * left the per-event `{response:{…}}` wrapper in place: the downstream Gemini
+   * transformer then found no `candidates` and emitted a blank reply from a
+   * connection the upstream had actually answered. So the body is read once and
+   * sniffed by shape, mirroring the fallback layer's SSE guard.
+   */
+  const text = await response.text();
+  const isSse = /^\s*(?:event|data):/m.test(text);
+  const replayed = new Response(text, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+  return isSse ? unwrapStream(replayed) : unwrapJsonText(text, response);
 }
 
 /**
@@ -163,9 +180,8 @@ function bodyHeaders(response: Response): Headers {
   return headers;
 }
 
-async function unwrapJson(response: Response): Promise<Response> {
-  const text = await response.text();
-
+/** Unwrap an already-read JSON body, reusing the source response's status/headers. */
+function unwrapJsonText(text: string, source: Response): Response {
   let payload: unknown;
   try {
     payload = JSON.parse(text);
@@ -173,16 +189,16 @@ async function unwrapJson(response: Response): Promise<Response> {
     // Not JSON at all — a gateway's HTML, most likely. Hand it back untouched
     // and let the caller's own parse produce the error.
     return new Response(text, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: bodyHeaders(response),
+      status: source.status,
+      statusText: source.statusText,
+      headers: bodyHeaders(source),
     });
   }
 
   return new Response(JSON.stringify(inner(payload)), {
-    status: response.status,
-    statusText: response.statusText,
-    headers: bodyHeaders(response),
+    status: source.status,
+    statusText: source.statusText,
+    headers: bodyHeaders(source),
   });
 }
 

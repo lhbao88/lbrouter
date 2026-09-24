@@ -543,7 +543,21 @@ function mapStopReason(reason: string | null | undefined): string | null {
  */
 export function fromClaude(response: any): any {
   // Claude streaming uses different format — handle in stream.ts
-  // For non-streaming, convert to OpenAI-like format
+  // For non-streaming, convert to OpenAI-like format.
+  // A null/non-object body (an upstream that returned nothing, or an error
+  // shape without `.content`) must not throw `Cannot read properties of null`
+  // here — the caller expects a completion object either way.
+  if (!response || typeof response !== "object") {
+    return {
+      id: `claude-${Date.now()}`,
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model: "claude",
+      choices: [{ index: 0, message: { role: "assistant", content: null }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    };
+  }
+
   const usage = {
     prompt_tokens: response.usage?.input_tokens || 0,
     completion_tokens: response.usage?.output_tokens || 0,
@@ -665,6 +679,16 @@ export function toClaudeMessage(response: any, model?: string): any {
       if (typeof part === "string") content.push({ type: "text", text: part });
       else if (part?.type === "text") content.push({ type: "text", text: part.text ?? "" });
     }
+  }
+
+  /**
+   * A refusal is the model declining, and it arrives on its own `refusal` field
+   * (populated by fromResponses/assembleCompletion) with `content` usually null.
+   * Left unmapped, the Anthropic client saw a blank assistant turn with no
+   * explanation; surfaced as a text block so the refusal is at least visible.
+   */
+  if (typeof message.refusal === "string" && message.refusal.length > 0) {
+    content.push({ type: "text", text: message.refusal });
   }
 
   for (const tc of message.tool_calls ?? []) {
