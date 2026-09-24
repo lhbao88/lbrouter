@@ -750,9 +750,15 @@ export function fromGemini(response: any): any {
 export function parseGeminiUsage(response: any): {
   promptTokens: number;
   completionTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
 } {
   return {
     promptTokens: response.usageMetadata?.promptTokenCount || 0,
     completionTokens: response.usageMetadata?.candidatesTokenCount || 0,
+    // Gemini reports cached prefix tokens as cachedContentTokenCount; it has no
+    // separate write count (an explicit cache is created out of band).
+    cacheReadTokens: response.usageMetadata?.cachedContentTokenCount || 0,
+    cacheWriteTokens: 0,
   };
 }

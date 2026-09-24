@@ -9,6 +9,7 @@ import {
   parseUsage,
 } from "../translate/index.js";
 import { assembleCompletion } from "../translate/stream.js";
+import type { StreamUsage } from "../translate/index.js";
 import {
   classifyError,
   calculateCooldownUntil,
@@ -99,6 +100,8 @@ export async function executeFallback(
       usage?: {
         promptTokens: number;
         completionTokens: number;
+        cacheReadTokens?: number;
+        cacheWriteTokens?: number;
       },
       /**
        * Set when the upstream itself was fine and only the client went away.
@@ -127,6 +130,8 @@ export async function executeFallback(
         latencyMs,
         promptTokens: usage?.promptTokens ?? 0,
         completionTokens: usage?.completionTokens ?? 0,
+        cacheReadTokens: usage?.cacheReadTokens ?? 0,
+        cacheWriteTokens: usage?.cacheWriteTokens ?? 0,
         error,
       });
       const ok = status >= 200 && status < 300;
@@ -285,7 +290,7 @@ export async function executeFallback(
       const upstreamIsSse = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") === true;
       if (!isStreaming && (executor.forcesStream() || retriedWithStream) && upstreamIsSse) {
         const transformer = getStreamTransformer(outboundFormat);
-        let streamUsage: { promptTokens: number; completionTokens: number } | undefined;
+        let streamUsage: StreamUsage | undefined;
         const assembled = await assembleCompletion(
           transformer(response, (u) => (streamUsage = u))
         );
@@ -293,6 +298,11 @@ export async function executeFallback(
         const usage = streamUsage ?? {
           promptTokens: assembled.usage?.prompt_tokens ?? 0,
           completionTokens: assembled.usage?.completion_tokens ?? 0,
+          cacheReadTokens:
+            assembled.usage?.prompt_tokens_details?.cached_tokens ??
+            assembled.usage?.cache_read_input_tokens ??
+            0,
+          cacheWriteTokens: assembled.usage?.cache_creation_input_tokens ?? 0,
         };
         if (!assembled.usage) {
           assembled.usage = {
@@ -338,7 +348,7 @@ export async function executeFallback(
       const transformer = getStreamTransformer(outboundFormat);
       let clientGone = false;
       // Filled in by the transformer as the final chunks arrive.
-      let streamUsage: { promptTokens: number; completionTokens: number } | undefined;
+      let streamUsage: StreamUsage | undefined;
       const stream = new ReadableStream({
         async start(controller) {
           let logged = false;

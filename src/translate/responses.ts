@@ -624,10 +624,16 @@ function mapFinishReason(payload: any, hasToolCalls: boolean): string {
 export function parseResponsesUsage(response: any): {
   promptTokens: number;
   completionTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
 } {
   const payload = response?.usage ? response : response?.response ?? response;
   return {
     promptTokens: payload?.usage?.input_tokens || 0,
     completionTokens: payload?.usage?.output_tokens || 0,
+    // Responses nests the cache read under input_tokens_details; there is no
+    // separate write count on this surface.
+    cacheReadTokens: payload?.usage?.input_tokens_details?.cached_tokens || 0,
+    cacheWriteTokens: 0,
   };
 }

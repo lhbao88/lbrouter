@@ -1,4 +1,4 @@
-import type { CanonicalRequest, CanonicalMessage } from "../types.js";
+import type { CanonicalRequest, CanonicalMessage, TokenUsage } from "../types.js";
 
 /**
  * Fields `fromOpenAI` understands and re-emits itself.
@@ -186,24 +186,39 @@ export function toOpenAI(canonical: CanonicalRequest, defaultReasoningEffort?: s
  * either way), but the alternatives must not mask a real 0 by falling through
  * to the other spelling, so each pair is resolved on `undefined` alone.
  */
-export function readUsage(usage: any): { promptTokens: number; completionTokens: number } {
-  if (!usage || typeof usage !== "object") return { promptTokens: 0, completionTokens: 0 };
+export function readUsage(usage: any): TokenUsage {
+  if (!usage || typeof usage !== "object")
+    return { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 
   const prompt = usage.prompt_tokens ?? usage.input_tokens;
   const completion = usage.completion_tokens ?? usage.output_tokens;
 
+  /**
+   * Prompt-cache hits. OpenAI nests the read count under
+   * `prompt_tokens_details.cached_tokens`; an Anthropic-shaped relay forwarding
+   * an OpenAI-labelled stream sends the flat `cache_read_input_tokens` instead,
+   * and only Anthropic reports a separate cache *write* on a miss. Reading all
+   * three spellings keeps the accounting right whichever backend a compatible
+   * gateway wraps. `input_tokens` on the OpenAI/Anthropic dialects already
+   * excludes these, so they are counted apart rather than folded into prompt.
+   */
+  const cacheRead =
+    usage.prompt_tokens_details?.cached_tokens ??
+    usage.cache_read_input_tokens ??
+    usage.cached_tokens;
+  const cacheWrite = usage.cache_creation_input_tokens;
+
   return {
     promptTokens: typeof prompt === "number" ? prompt : 0,
     completionTokens: typeof completion === "number" ? completion : 0,
+    cacheReadTokens: typeof cacheRead === "number" ? cacheRead : 0,
+    cacheWriteTokens: typeof cacheWrite === "number" ? cacheWrite : 0,
   };
 }
 
 /**
  * Parse OpenAI response → canonical usage
  */
-export function parseOpenAIUsage(response: any): {
-  promptTokens: number;
-  completionTokens: number;
-} {
+export function parseOpenAIUsage(response: any): TokenUsage {
   return readUsage(response?.usage);
 }

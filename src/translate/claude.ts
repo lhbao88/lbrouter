@@ -86,6 +86,8 @@ export function fromClaudeRequest(body: any): CanonicalRequest {
 
   const system = claudeSystemToText(body?.system);
   if (system) canonical.system = system;
+  const systemBlocks = claudeSystemToBlocks(body?.system);
+  if (systemBlocks) canonical.systemBlocks = systemBlocks;
 
   const incoming: any[] = Array.isArray(body?.messages) ? body.messages : [];
   for (const msg of incoming) {
@@ -102,6 +104,10 @@ export function fromClaudeRequest(body: any): CanonicalRequest {
         description: t?.description,
         parameters: t?.input_schema,
       },
+      // A caller may pin a cache breakpoint to a tool (usually the last one), so
+      // the whole tool block is billed as a cached prefix on later turns. Kept
+      // so the Claude output can restore it; ignored by every other dialect.
+      ...(t?.cache_control ? { cacheControl: t.cache_control } : {}),
     }));
   }
 
@@ -123,6 +129,29 @@ function claudeSystemToText(system: unknown): string {
     .map((block: any) => (typeof block === "string" ? block : block?.text ?? ""))
     .filter(Boolean)
     .join("\n\n");
+}
+
+/**
+ * The system prompt as blocks, but only when a caller placed a prompt-cache
+ * breakpoint on one of them.
+ *
+ * A plain string system prompt, or an array with no `cache_control` anywhere,
+ * has nothing the flattened `system` string loses — so this returns undefined
+ * and the string form is used, keeping the common case untouched. When a
+ * breakpoint is present the blocks are kept intact so `toClaude` can re-emit the
+ * exact segmentation the cache keys off; text-only blocks are preserved and any
+ * non-text block is reduced to its text.
+ */
+function claudeSystemToBlocks(
+  system: unknown
+): Array<{ text: string; cacheControl?: unknown }> | undefined {
+  if (!Array.isArray(system)) return undefined;
+  const hasBreakpoint = system.some((b: any) => b && typeof b === "object" && b.cache_control);
+  if (!hasBreakpoint) return undefined;
+  return system.map((block: any) => ({
+    text: typeof block === "string" ? block : block?.text ?? "",
+    ...(block?.cache_control ? { cacheControl: block.cache_control } : {}),
+  }));
 }
 
 function claudeToolChoiceToCanonical(
@@ -159,11 +188,25 @@ function claudeMessageToCanonical(msg: any): CanonicalMessage[] {
   const out: CanonicalMessage[] = [];
   const parts: CanonicalContentPart[] = [];
   const toolCalls: CanonicalToolCall[] = [];
+  /**
+   * A prompt-cache breakpoint seen on one of the current run of user blocks.
+   *
+   * Anthropic pins `cache_control` to a content block — in practice the last of
+   * a stable segment — so it is carried at message level and re-applied to the
+   * flushed message's final block by `toClaude`. The last marker in a run wins,
+   * which is where a caller places it.
+   */
+  let pendingUserCache: unknown;
 
   const flushUserParts = () => {
     if (parts.length === 0) return;
-    out.push({ role, content: parts.length === 1 && parts[0].type === "text" ? parts[0].text ?? "" : [...parts] });
+    out.push({
+      role,
+      content: parts.length === 1 && parts[0].type === "text" ? parts[0].text ?? "" : [...parts],
+      ...(pendingUserCache ? { cacheControl: pendingUserCache } : {}),
+    });
     parts.length = 0;
+    pendingUserCache = undefined;
   };
 
   for (const block of raw) {
@@ -173,6 +216,9 @@ function claudeMessageToCanonical(msg: any): CanonicalMessage[] {
         role: "tool",
         content: claudeToolResultContent(block.content),
         toolCallId: block.tool_use_id,
+        // A tool result is a common cache breakpoint: it is the growing tail of
+        // an agent conversation, so caching everything before it pays off.
+        ...(block.cache_control ? { cacheControl: block.cache_control } : {}),
       });
       continue;
     }
@@ -189,10 +235,12 @@ function claudeMessageToCanonical(msg: any): CanonicalMessage[] {
     }
     if (block?.type === "text") {
       parts.push({ type: "text", text: block.text ?? "" });
+      if (block.cache_control) pendingUserCache = block.cache_control;
       continue;
     }
     if (block?.type === "image") {
       parts.push({ type: "image_url", image_url: { url: claudeImageToDataUrl(block.source) } });
+      if (block.cache_control) pendingUserCache = block.cache_control;
       continue;
     }
     if (block?.type === "thinking" && block.thinking) {
@@ -271,6 +319,8 @@ export function toClaude(canonical: CanonicalRequest): any {
             type: "tool_result",
             tool_use_id: msg.toolCallId,
             content: contentToText(msg.content),
+            // Restore a breakpoint the caller pinned to this tool result.
+            ...(msg.cacheControl ? { cache_control: msg.cacheControl } : {}),
           },
         ],
       });
@@ -348,6 +398,11 @@ export function toClaude(canonical: CanonicalRequest): any {
       }
     }
 
+    // Restore a prompt-cache breakpoint the caller placed on this message.
+    // cache_control attaches to a content block, so a plain string is promoted
+    // to a single text block first; an empty message has nothing to pin it to.
+    applyMessageCacheControl(claudeMsg, msg.cacheControl);
+
     messages.push(claudeMsg);
   }
 
@@ -359,10 +414,24 @@ export function toClaude(canonical: CanonicalRequest): any {
     max_tokens: canonical.max_tokens || DEFAULT_MAX_TOKENS,
   };
 
-  // System prompt
-  const system = [canonical.system, ...extraSystem].filter(Boolean).join("\n\n");
-  if (system) {
-    result.system = system;
+  // System prompt. When the caller set a cache breakpoint on it, the original
+  // blocks are re-emitted so the cache keys off the same segmentation; any
+  // mid-conversation system turns are appended as plain trailing blocks.
+  if (canonical.systemBlocks && canonical.systemBlocks.length > 0) {
+    const blocks = canonical.systemBlocks
+      .filter((b) => b.text)
+      .map((b) => ({
+        type: "text",
+        text: b.text,
+        ...(b.cacheControl ? { cache_control: b.cacheControl } : {}),
+      }));
+    for (const text of extraSystem) blocks.push({ type: "text", text });
+    if (blocks.length > 0) result.system = blocks;
+  } else {
+    const system = [canonical.system, ...extraSystem].filter(Boolean).join("\n\n");
+    if (system) {
+      result.system = system;
+    }
   }
 
   // Temperature
@@ -387,6 +456,7 @@ export function toClaude(canonical: CanonicalRequest): any {
       name: t.function.name,
       description: t.function.description,
       input_schema: t.function.parameters,
+      ...(t.cacheControl ? { cache_control: t.cacheControl } : {}),
     }));
   }
 
@@ -430,6 +500,26 @@ function safeParseArguments(args: unknown): Record<string, unknown> {
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     return {};
+  }
+}
+
+/**
+ * Re-pin a prompt-cache breakpoint to a Claude message's final content block.
+ *
+ * `cache_control` is only valid on a content block, so a message whose content
+ * is a plain string is promoted to a single text block to carry it. A message
+ * with no content at all has nothing to mark and is left untouched — an empty
+ * text block with a `cache_control` is a 400.
+ */
+function applyMessageCacheControl(claudeMsg: any, cacheControl: unknown): void {
+  if (!cacheControl) return;
+  if (typeof claudeMsg.content === "string") {
+    if (!claudeMsg.content) return;
+    claudeMsg.content = [{ type: "text", text: claudeMsg.content, cache_control: cacheControl }];
+    return;
+  }
+  if (Array.isArray(claudeMsg.content) && claudeMsg.content.length > 0) {
+    claudeMsg.content[claudeMsg.content.length - 1].cache_control = cacheControl;
   }
 }
 
@@ -519,10 +609,15 @@ export function fromClaude(response: any): any {
 export function parseClaudeUsage(response: any): {
   promptTokens: number;
   completionTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
 } {
   return {
     promptTokens: response.usage?.input_tokens || 0,
     completionTokens: response.usage?.output_tokens || 0,
+    // Anthropic reports the cache halves apart from input_tokens.
+    cacheReadTokens: response.usage?.cache_read_input_tokens || 0,
+    cacheWriteTokens: response.usage?.cache_creation_input_tokens || 0,
   };
 }
 

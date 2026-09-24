@@ -952,6 +952,119 @@ check("openai responses pass through untouched", translateResponse({ id: "x" }, 
 check("claude responses are converted", translateResponse({ id: "m", content: [{ type: "text", text: "hi" }], usage: {} }, "claude").object === "chat.completion");
 check("gemini responses are converted", translateResponse({ candidates: [{ content: { parts: [{ text: "hi" }] } }] }, "gemini").choices[0].message.content === "hi");
 
+// ── Prompt-cache breakpoints (Anthropic cache_control) ──────────────────────
+// brouter flattened system/content to text and dropped every cache_control
+// marker, so a Claude Code request that had carefully placed its cache
+// breakpoints paid full price on every turn. Markers must survive claude→claude
+// and must NOT leak to a strict OpenAI/Gemini upstream that would 400 on them.
+
+const cached = {
+  model: "claude-sonnet-5",
+  max_tokens: 100,
+  system: [
+    { type: "text", text: "You are a helpful assistant." },
+    { type: "text", text: "Big reference doc…", cache_control: { type: "ephemeral" } },
+  ],
+  tools: [
+    {
+      name: "get_weather",
+      description: "Get weather",
+      input_schema: { type: "object" },
+      cache_control: { type: "ephemeral" },
+    },
+  ],
+  messages: [
+    {
+      role: "user",
+      content: [
+        { type: "text", text: "Here is a long file", cache_control: { type: "ephemeral" } },
+      ],
+    },
+    {
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "toolu_1", content: "result", cache_control: { type: "ephemeral" } },
+      ],
+    },
+  ],
+};
+
+const cachedCanonical = fromClaudeRequest(cached);
+check(
+  "cache_control preserved on system block → canonical",
+  Array.isArray(cachedCanonical.systemBlocks) &&
+    (cachedCanonical.systemBlocks as any[]).some((b) => b.cacheControl)
+);
+check(
+  "cache_control preserved on tool → canonical",
+  !!(cachedCanonical.tools as any[])?.[0]?.cacheControl
+);
+
+const backToClaude = translateRequest(cached, "claude", "claude");
+const sysHasMarker =
+  Array.isArray(backToClaude.system) &&
+  backToClaude.system.some((b: any) => b.cache_control);
+check("cache_control survives claude → claude on system", sysHasMarker);
+check(
+  "cache_control survives claude → claude on tools",
+  !!backToClaude.tools?.[0]?.cache_control
+);
+const toolResultMsg = (backToClaude.messages as any[]).find(
+  (m) => Array.isArray(m.content) && m.content.some((c: any) => c.type === "tool_result")
+);
+check(
+  "cache_control survives claude → claude on tool_result",
+  !!toolResultMsg?.content?.find((c: any) => c.type === "tool_result")?.cache_control
+);
+const userMsg = (backToClaude.messages as any[]).find(
+  (m) => m.role === "user" && Array.isArray(m.content) && m.content.some((c: any) => c.type === "text")
+);
+check(
+  "cache_control survives claude → claude on a user text block",
+  !!userMsg?.content?.some((c: any) => c.cache_control)
+);
+
+// The leak guard: no cache_control anywhere in an OpenAI or Gemini body.
+const toOpenAiBody = translateRequest(cached, "claude", "openai");
+check(
+  "cache_control never leaks into an OpenAI body",
+  !JSON.stringify(toOpenAiBody).includes("cache_control")
+);
+const toGeminiBody = translateRequest(cached, "claude", "gemini");
+check(
+  "cache_control never leaks into a Gemini body",
+  !JSON.stringify(toGeminiBody).includes("cache_control")
+);
+
+// ── Cache-token usage parsing ───────────────────────────────────────────────
+// Providers report cache tokens apart from the prompt count in four different
+// spellings; each must be read into the canonical cacheReadTokens/Write fields.
+check(
+  "claude usage: cache_read/creation read",
+  (() => {
+    const u = parseUsage(
+      { usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 90, cache_creation_input_tokens: 40 } },
+      "claude"
+    );
+    return u.cacheReadTokens === 90 && u.cacheWriteTokens === 40;
+  })()
+);
+check(
+  "openai usage: prompt_tokens_details.cached_tokens read",
+  parseUsage({ usage: { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 80 } } }, "openai")
+    .cacheReadTokens === 80
+);
+check(
+  "gemini usage: cachedContentTokenCount read",
+  parseUsage({ usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, cachedContentTokenCount: 70 } }, "gemini")
+    .cacheReadTokens === 70
+);
+check(
+  "responses usage: input_tokens_details.cached_tokens read",
+  parseUsage({ usage: { input_tokens: 100, output_tokens: 5, input_tokens_details: { cached_tokens: 60 } } }, "openai-responses")
+    .cacheReadTokens === 60
+);
+
 // ── Degenerate input ───────────────────────────────────────────────────────
 // The translator sits in front of everything; it must not be the thing that
 // throws on a body a client got slightly wrong.

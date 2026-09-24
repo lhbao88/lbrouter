@@ -2778,11 +2778,16 @@ async function loadUsage({ silent = false } = {}) {
     ]);
 
     const t = summary.totals;
+    // Cache reads are prompt tokens the upstream served from its prompt cache —
+    // billed at a fraction of a fresh read — so they are the visible saving, and
+    // shown apart from the fresh token total rather than folded into it.
+    const cacheRead = t.cacheReadTokens || 0;
     document.getElementById("usageSummary").innerHTML = `
       <div class="usage-stat"><b>${t.requests}</b><span>requests</span></div>
       <div class="usage-stat"><b>${t.requests ? Math.round((t.successes / t.requests) * 100) : 0}%</b><span>success rate</span></div>
       <div class="usage-stat"><b>${t.avgLatencyMs}ms</b><span>avg latency</span></div>
       <div class="usage-stat"><b>${(t.promptTokens + t.completionTokens).toLocaleString()}</b><span>tokens</span></div>
+      <div class="usage-stat" title="Prompt tokens served from the upstream's prompt cache — billed far cheaper than a fresh read."><b>${cacheRead.toLocaleString()}</b><span>cached tokens</span></div>
       <div class="usage-stat"><b>${t.failures}</b><span>failures</span></div>
     `;
 
@@ -2821,7 +2826,7 @@ async function loadUsage({ silent = false } = {}) {
               <td>${log.keyLabel ? Modal.escape(log.keyLabel) : log.apiKeyId ? "(deleted key)" : "—"}</td>
               <td>${statusBadge(log.status)}</td>
               <td>${log.latencyMs}ms</td>
-              <td>${log.promptTokens + log.completionTokens || "—"}</td>
+              <td${log.cacheReadTokens ? ` title="${log.cacheReadTokens.toLocaleString()} of these were cache reads"` : ""}>${log.promptTokens + log.completionTokens || "—"}${log.cacheReadTokens ? ` <span class="cache-hit">⚡</span>` : ""}</td>
               <td title="${log.error ? Modal.escape(String(log.error)) : ""}">${log.error ? Modal.escape(String(log.error).slice(0, 120)) : "—"}</td>
             </tr>`
             )

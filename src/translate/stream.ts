@@ -96,6 +96,13 @@ export async function* parseSSE(
 export interface StreamUsage {
   promptTokens: number;
   completionTokens: number;
+  /**
+   * Prompt-cache accounting, when the upstream reported it. Optional because a
+   * transformer that never sees a cache count leaves them out entirely rather
+   * than logging a misleading zero; the sink treats absent as unknown.
+   */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
 }
 export type UsageSink = (usage: StreamUsage) => void;
 
@@ -125,6 +132,8 @@ export async function* transformOpenAIToClaudeStream(
   let responseModel = model;
   let inputTokens = 0;
   let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
   let textStarted = false;
   let textStopped = false;
   let nextBlock = 0;
@@ -175,6 +184,8 @@ export async function* transformOpenAIToClaudeStream(
       const counted = readUsage(payload.usage);
       if (counted.promptTokens) inputTokens = counted.promptTokens;
       if (counted.completionTokens) outputTokens = counted.completionTokens;
+      if (counted.cacheReadTokens) cacheReadTokens = counted.cacheReadTokens;
+      if (counted.cacheWriteTokens) cacheWriteTokens = counted.cacheWriteTokens;
     }
 
     const choice = payload.choices?.[0];
@@ -223,7 +234,7 @@ export async function* transformOpenAIToClaudeStream(
         usage: { output_tokens: outputTokens },
       });
       yield emit("message_stop", {});
-      onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens });
+      onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens, cacheReadTokens, cacheWriteTokens });
       return;
     }
   }
@@ -233,7 +244,7 @@ export async function* transformOpenAIToClaudeStream(
   for (const tool of tools.values()) yield emit("content_block_stop", { index: tool.block });
   yield emit("message_delta", { delta: { stop_reason: tools.size ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: outputTokens } });
   yield emit("message_stop", {});
-  onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens });
+  onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens, cacheReadTokens, cacheWriteTokens });
 }
 
 /**
@@ -260,6 +271,8 @@ export async function* transformClaudeStream(
   // message_delta, so both halves have to be stitched together.
   let promptTokens = 0;
   let completionTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
   /** Anthropic content-block index → OpenAI tool_calls array index. */
   const toolIndexes = new Map<number, number>();
   let nextToolIndex = 0;
@@ -302,6 +315,9 @@ export async function* transformClaudeStream(
       if (usage) {
         promptTokens = usage.input_tokens ?? 0;
         completionTokens = usage.output_tokens ?? completionTokens;
+        // Anthropic reports cache tokens apart from input_tokens, on message_start.
+        cacheReadTokens = usage.cache_read_input_tokens ?? cacheReadTokens;
+        cacheWriteTokens = usage.cache_creation_input_tokens ?? cacheWriteTokens;
       }
       continue;
     }
@@ -383,7 +399,7 @@ export async function* transformClaudeStream(
     yield chunk({}, toolIndexes.size > 0 ? "tool_calls" : "stop");
   }
 
-  onUsage?.({ promptTokens, completionTokens });
+  onUsage?.({ promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens });
 }
 
 /**
@@ -409,6 +425,7 @@ export async function* transformGeminiStream(
 
   let promptTokens = 0;
   let completionTokens = 0;
+  let cacheReadTokens = 0;
   let toolIndex = 0;
   let sawToolCall = false;
   /** The last raw Gemini finish reason seen, mapped to OpenAI's set at the end. */
@@ -452,6 +469,7 @@ export async function* transformGeminiStream(
     if (meta) {
       promptTokens = meta.promptTokenCount ?? promptTokens;
       completionTokens = meta.candidatesTokenCount ?? completionTokens;
+      cacheReadTokens = meta.cachedContentTokenCount ?? cacheReadTokens;
     }
 
     const candidate = payload.candidates?.[0];
@@ -547,7 +565,7 @@ export async function* transformGeminiStream(
   yield chunk({}, mapFinishReason(geminiFinish, sawToolCall));
 
   yield "data: [DONE]\n\n";
-  onUsage?.({ promptTokens, completionTokens });
+  onUsage?.({ promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens: 0 });
 }
 
 /**
@@ -576,6 +594,7 @@ export async function* transformResponsesStream(
 
   let promptTokens = 0;
   let completionTokens = 0;
+  let cacheReadTokens = 0;
   /** Whether a `{role:"assistant"}` opener has been sent; clients expect one. */
   let opened = false;
   /**
@@ -735,6 +754,7 @@ export async function* transformResponsesStream(
           promptTokens = counted.promptTokens;
           completionTokens = counted.completionTokens;
         }
+        if (counted.cacheReadTokens) cacheReadTokens = counted.cacheReadTokens;
       }
       const reason = payload.incomplete_details?.reason;
       finishReason =
@@ -796,7 +816,7 @@ export async function* transformResponsesStream(
   if (first) yield first;
   yield chunk({}, finishReason ?? (sawToolCall ? "tool_calls" : "stop"));
   yield "data: [DONE]\n\n";
-  onUsage?.({ promptTokens, completionTokens });
+  onUsage?.({ promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens: 0 });
 }
 
 /**

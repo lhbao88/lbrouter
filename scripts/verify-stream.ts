@@ -124,6 +124,26 @@ check("claude stitches usage from both events", claudeUsage?.promptTokens === 42
 check("claude maps end_turn to stop", claudeChunks.join("").includes('"finish_reason":"stop"'));
 check("claude terminates with [DONE]", claudeChunks.join("").trimEnd().endsWith("data: [DONE]"));
 
+// Cache tokens ride on message_start alongside input_tokens and must surface in
+// the usage sink, so a cached turn's saving is logged rather than lost.
+let claudeCacheUsage: any = null;
+await collect(
+  transformClaudeStream(
+    sse(
+      'event: message_start\ndata: {"message":{"usage":{"input_tokens":5,"output_tokens":0,"cache_read_input_tokens":900,"cache_creation_input_tokens":40}}}\n\n' +
+        'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"hi"}}\n\n' +
+        'event: message_delta\ndata: {"delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\n\n' +
+        "event: message_stop\ndata: {}\n\n"
+    ),
+    (u) => (claudeCacheUsage = u)
+  )
+);
+check(
+  "claude stream reports cache tokens",
+  claudeCacheUsage?.cacheReadTokens === 900 && claudeCacheUsage?.cacheWriteTokens === 40,
+  JSON.stringify(claudeCacheUsage)
+);
+
 const claudeToolChunks = await collect(
   transformClaudeStream(
     sse(

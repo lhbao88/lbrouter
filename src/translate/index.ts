@@ -1,4 +1,4 @@
-import type { ProviderFormat } from "../types.js";
+import type { ProviderFormat, TokenUsage } from "../types.js";
 import { fromOpenAI, toOpenAI, parseOpenAIUsage } from "./openai.js";
 import { fromClaudeRequest, toClaude, fromClaude, parseClaudeUsage } from "./claude.js";
 import { toGemini, fromGemini, parseGeminiUsage } from "./gemini.js";
@@ -99,7 +99,7 @@ export type { UsageSink, StreamUsage } from "./stream.js";
 export function parseUsage(
   response: any,
   providerFormat: ProviderFormat
-): { promptTokens: number; completionTokens: number } {
+): TokenUsage {
   if (providerFormat === "openai") {
     return parseOpenAIUsage(response);
   } else if (providerFormat === "openai-responses") {
@@ -111,5 +111,5 @@ export function parseUsage(
     return parseGeminiUsage(response);
   }
 
-  return { promptTokens: 0, completionTokens: 0 };
+  return { promptTokens: 0, completionTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 }

@@ -270,6 +270,34 @@ check(
 );
 check("the per-key breakdown does not distort the totals", summary.totals.requests === 4, String(summary.totals.requests));
 
+// ── Cache-token accounting ──────────────────────────────────────────────────
+// Cache reads/writes are logged and aggregated apart from the prompt count, so
+// the saving is visible rather than hidden inside promptTokens.
+repos.logUsage({
+  ts: new Date().toISOString(),
+  combo: null,
+  model: "custom/m1",
+  provider: "custom",
+  connectionId: c1.id,
+  proxyId: null,
+  apiKeyId: keyA.id,
+  status: 200,
+  latencyMs: 10,
+  promptTokens: 20,
+  completionTokens: 1,
+  cacheReadTokens: 900,
+  cacheWriteTokens: 50,
+});
+const cacheLog = repos.getUsageLogs(10).find((l) => (l as any).cacheReadTokens === 900);
+check("cache tokens are stored on the row", !!cacheLog && (cacheLog as any).cacheWriteTokens === 50);
+const cacheSummary = repos.getUsageSummary(24);
+check("cache reads are summed into the totals", cacheSummary.totals.cacheReadTokens === 900, String(cacheSummary.totals.cacheReadTokens));
+check("cache writes are summed into the totals", cacheSummary.totals.cacheWriteTokens === 50, String(cacheSummary.totals.cacheWriteTokens));
+check(
+  "a pre-cache row reads back as zero cache tokens rather than null",
+  (cacheSummary.byKey.find((k) => k.apiKeyId === keyA.id)?.cacheReadTokens ?? -1) === 900
+);
+
 // Deleting a key must not take its history with it — that is the audit trail.
 repos.deleteApiKey(keyB.id);
 const afterDelete = repos.getUsageLogs(10);

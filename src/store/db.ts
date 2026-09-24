@@ -80,7 +80,28 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 9");
   }
 
+  if (version < 10) {
+    console.log("Running migration 010...");
+    migration010(db);
+    db.pragma("user_version = 10");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Prompt-cache token accounting on the usage log.
+ *
+ * Providers report cache hits/writes *apart* from the prompt count — Anthropic's
+ * `input_tokens` already excludes them, OpenAI nests `cached_tokens` under
+ * `prompt_tokens_details`, Gemini has `cachedContentTokenCount` — so folding
+ * them into `promptTokens` would both double-count and hide the saving. They get
+ * their own columns, defaulting to 0 for every row written before caching was
+ * tracked.
+ */
+function migration010(db: Database.Database) {
+  addColumn(db, "usage", "cacheReadTokens", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "usage", "cacheWriteTokens", "INTEGER NOT NULL DEFAULT 0");
 }
 
 /**

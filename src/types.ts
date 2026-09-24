@@ -16,6 +16,18 @@ export interface CanonicalMessage {
   name?: string;
   toolCalls?: CanonicalToolCall[];
   toolCallId?: string; // for tool results
+  /**
+   * An Anthropic prompt-cache breakpoint the caller placed on this message's
+   * last content block (`cache_control: {type:"ephemeral"}`).
+   *
+   * Carried out of band rather than inline on a content part on purpose: only
+   * the Claude output re-emits it, and `toOpenAI`/`toGemini` copy `content`
+   * verbatim — a marker left inside a part would be forwarded to an
+   * OpenAI-compatible upstream that has no concept of it and answer a 400. Kept
+   * here, it survives the round trip to an Anthropic upstream (where it saves
+   * up to ~90% on the cached prefix) and is invisible to every other dialect.
+   */
+  cacheControl?: unknown;
 }
 
 export interface CanonicalContentPart {
@@ -32,6 +44,21 @@ export interface CanonicalToolCall {
   function: { name: string; arguments: string };
 }
 
+/**
+ * Token counts read off one upstream reply, in brouter's own vocabulary.
+ *
+ * `cacheReadTokens`/`cacheWriteTokens` are the prompt-cache halves the providers
+ * report apart from `promptTokens` (see `UsageLog`). Every parser fills all four
+ * — 0 where the provider reported nothing — so a caller can sum them without
+ * probing for which dialect produced the reply.
+ */
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
 export interface CanonicalTool {
   type: "function";
   function: {
@@ -39,6 +66,8 @@ export interface CanonicalTool {
     description?: string;
     parameters?: unknown;
   };
+  /** Anthropic prompt-cache breakpoint on this tool; only the Claude output re-emits it. */
+  cacheControl?: unknown;
 }
 
 /**
@@ -70,6 +99,14 @@ export interface CanonicalRequest {
   model: string;
   messages: CanonicalMessage[];
   system?: string;
+  /**
+   * The system prompt as its original blocks, kept only when a caller set an
+   * Anthropic prompt-cache breakpoint the flattened `system` string cannot
+   * carry. `system` is still populated for every other dialect (which read the
+   * string); the Claude output prefers these blocks so a `cache_control` on the
+   * system prefix survives the round trip.
+   */
+  systemBlocks?: Array<{ text: string; cacheControl?: unknown }>;
   tools?: CanonicalTool[];
   tool_choice?: "auto" | "required" | "none" | { type: "function"; function: { name: string } };
   stream?: boolean;
@@ -504,6 +541,19 @@ export interface UsageLog {
   latencyMs: number;
   promptTokens: number;
   completionTokens: number;
+  /**
+   * Prompt-cache accounting, when the upstream reported it.
+   *
+   * `cacheReadTokens` are input tokens served from a cached prefix (billed at a
+   * steep discount); `cacheWriteTokens` are the tokens written into the cache on
+   * a miss (Anthropic charges a small premium for these). Providers report them
+   * apart from `promptTokens` — Anthropic's `input_tokens` already excludes both
+   * — so they are logged separately rather than folded in, which is what lets
+   * the Usage tab show how much a request actually saved. 0 when the provider
+   * said nothing, and absent on rows written before the columns existed.
+   */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   /** Error message when the request failed. */
   error?: string | null;
 }

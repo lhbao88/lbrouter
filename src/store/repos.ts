@@ -936,8 +936,9 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
   db.prepare(`
     INSERT INTO usage (
       id, ts, combo, model, provider, connectionId, proxyId,
-      status, latencyMs, promptTokens, completionTokens, error, apiKeyId
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      status, latencyMs, promptTokens, completionTokens,
+      cacheReadTokens, cacheWriteTokens, error, apiKeyId
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     data.ts,
@@ -950,6 +951,8 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     data.latencyMs,
     data.promptTokens,
     data.completionTokens,
+    data.cacheReadTokens ?? 0,
+    data.cacheWriteTokens ?? 0,
     data.error ?? null,
     data.apiKeyId ?? null
   );
@@ -984,6 +987,8 @@ export interface UsageSummary {
     failures: number;
     promptTokens: number;
     completionTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
     avgLatencyMs: number;
   };
   byProvider: Array<{
@@ -992,6 +997,8 @@ export interface UsageSummary {
     failures: number;
     promptTokens: number;
     completionTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
     avgLatencyMs: number;
   }>;
   byModel: Array<{ model: string; requests: number; failures: number }>;
@@ -1003,6 +1010,8 @@ export interface UsageSummary {
     failures: number;
     promptTokens: number;
     completionTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
   }>;
   daily: Array<{ day: string; requests: number; failures: number }>;
 }
@@ -1021,6 +1030,8 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
         SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(promptTokens), 0) AS promptTokens,
         COALESCE(SUM(completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(cacheWriteTokens), 0) AS cacheWriteTokens,
         COALESCE(AVG(latencyMs), 0) AS avgLatencyMs
       FROM usage WHERE ts >= ?
     `)
@@ -1033,6 +1044,8 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
         SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(promptTokens), 0) AS promptTokens,
         COALESCE(SUM(completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(cacheWriteTokens), 0) AS cacheWriteTokens,
         COALESCE(AVG(latencyMs), 0) AS avgLatencyMs
       FROM usage WHERE ts >= ?
       GROUP BY provider ORDER BY requests DESC
@@ -1055,7 +1068,9 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
         COUNT(*) AS requests,
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
-        COALESCE(SUM(u.completionTokens), 0) AS completionTokens
+        COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens
       FROM usage u LEFT JOIN api_keys k ON k.id = u.apiKeyId
       WHERE u.ts >= ?
       GROUP BY u.apiKeyId ORDER BY requests DESC LIMIT 20
@@ -1079,6 +1094,8 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
       failures: totals?.failures ?? 0,
       promptTokens: totals?.promptTokens ?? 0,
       completionTokens: totals?.completionTokens ?? 0,
+      cacheReadTokens: totals?.cacheReadTokens ?? 0,
+      cacheWriteTokens: totals?.cacheWriteTokens ?? 0,
       avgLatencyMs: Math.round(totals?.avgLatencyMs ?? 0),
     },
     byProvider: byProvider.map((r) => ({ ...r, avgLatencyMs: Math.round(r.avgLatencyMs) })),
