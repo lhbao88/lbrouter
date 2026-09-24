@@ -18,7 +18,7 @@ import { executeFallback } from "../src/strategies/fallback.js";
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
-let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "429-then-ok" = "ok";
+let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "429-then-ok" | "sse-mislabeled" = "ok";
 const hits: string[] = [];
 /** Every model the fake upstream was asked for, in order. */
 const askedModels: string[] = [];
@@ -73,6 +73,19 @@ const server = createServer((req, res) => {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hel" } }] })}\n\n`);
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "lo" } }] })}\n\n`);
       res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 2 } })}\n\n`);
+      res.write("data: [DONE]\n\n");
+      return res.end();
+    }
+
+    // A non-streaming request answered with an SSE body — but mislabeled as
+    // JSON (or with no content-type). Reading it with .json() throws
+    // "Unexpected token 'e', \"event: res\"...". This is what a Codex-style
+    // upstream reached through a combo produced.
+    if (mode === "sse-mislabeled") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write(`event: response.created\ndata: ${JSON.stringify({ choices: [{ delta: { role: "assistant" } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hi" } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 7, completion_tokens: 1 } })}\n\n`);
       res.write("data: [DONE]\n\n");
       return res.end();
     }
@@ -365,6 +378,29 @@ try {
   );
   check("a 401 stops a combo too", result.attempts === 1, `attempts=${result.attempts}`);
   check("and a single failure is not wrapped in an 'All n failed' list", !/All \d+ targets failed/.test(((await result.response.clone().json()) as any).error?.message ?? ""));
+
+  /**
+   * ── A non-streaming request whose upstream answers in SSE ─────────────────
+   *
+   * The reported bug: "Unexpected token 'e', \"event: res\"... is not valid
+   * JSON". A Codex-style upstream (or any gateway) answered a `stream:false`
+   * request with an SSE body but labeled it `application/json` (or sent no
+   * content-type), so the strategy's `.json()` threw on the first `event:`
+   * line. The fix sniffs the body when the header does not already say SSE and
+   * reassembles a stream into the completion the client asked for.
+   */
+  askedModels.length = 0;
+  hits.length = 0;
+  clearUsageLogs();
+  for (const id of made) tune(id, { cooldownUntil: null, lastError: null, models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
+  mode = "sse-mislabeled";
+  result = await executeFallback(targets(), body);
+  check("an SSE body mislabeled as JSON does not throw", result.response.status === 200, `status ${result.response.status}`);
+  json = await result.response.json();
+  check("the mislabeled stream is reassembled into a completion", json.choices?.[0]?.message?.content === "Hi", JSON.stringify(json.choices?.[0]?.message));
+  check("and its finish reason survives", json.choices?.[0]?.finish_reason === "stop", String(json.choices?.[0]?.finish_reason));
+  await new Promise((r) => setTimeout(r, 30));
+  check("the reassembled request logs its tokens", getUsageLogs(1)[0]?.promptTokens === 7, String(getUsageLogs(1)[0]?.promptTokens));
 } finally {
   for (const id of made) deleteConnection(id);
   clearUsageLogs();

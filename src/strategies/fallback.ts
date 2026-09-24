@@ -282,51 +282,75 @@ export async function executeFallback(
       /**
        * The client wants one object but the upstream only speaks SSE.
        *
-       * Reading such a response with .json() throws on the first `data:` line,
-       * so the stream is translated to OpenAI chunks and folded back into the
-       * completion the client asked for. Usage comes from the transformer's sink
-       * because streamed counts only appear in the final events.
+       * Reading such a response with .json() throws on the first `data:`/`event:`
+       * line — the "Unexpected token 'e', \"event: res\"..." failure — so an SSE
+       * body is translated to OpenAI chunks and folded back into the completion
+       * the client asked for. Usage comes from the transformer's sink because
+       * streamed counts only appear in the final events.
+       *
+       * A `forceStream` endpoint (Codex) answers a 2xx only in SSE, and a stream
+       * retry re-requested one, so those are streams whatever the content-type
+       * header says — some gateways label an SSE body `application/json` or omit
+       * the header, and gating the assemble path on the header alone sent that
+       * stream straight to `.json()`. The header, and a body sniff, only add the
+       * case of an endpoint that streamed without being asked to.
        */
-      const upstreamIsSse = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream") === true;
-      if (!isStreaming && (executor.forcesStream() || retriedWithStream) && upstreamIsSse) {
-        const transformer = getStreamTransformer(outboundFormat);
-        let streamUsage: StreamUsage | undefined;
-        const assembled = await assembleCompletion(
-          transformer(response, (u) => (streamUsage = u))
-        );
+      if (!isStreaming) {
+        const upstreamSaysSse = response.headers
+          .get("content-type")
+          ?.toLowerCase()
+          .includes("text/event-stream") === true;
 
-        const usage = streamUsage ?? {
-          promptTokens: assembled.usage?.prompt_tokens ?? 0,
-          completionTokens: assembled.usage?.completion_tokens ?? 0,
-          cacheReadTokens:
-            assembled.usage?.prompt_tokens_details?.cached_tokens ??
-            assembled.usage?.cache_read_input_tokens ??
-            0,
-          cacheWriteTokens: assembled.usage?.cache_creation_input_tokens ?? 0,
-        };
-        if (!assembled.usage) {
-          assembled.usage = {
-            prompt_tokens: usage.promptTokens,
-            completion_tokens: usage.completionTokens,
-            total_tokens: usage.promptTokens + usage.completionTokens,
+        // Known-stream endpoints need no sniff; otherwise read the body once and
+        // decide by its shape rather than trusting the header.
+        let raw: string | null = null;
+        let treatAsSse = executor.forcesStream() || retriedWithStream || upstreamSaysSse;
+        if (!treatAsSse) {
+          raw = await response.text();
+          treatAsSse = /^\s*(?:event|data):/m.test(raw);
+        }
+
+        if (treatAsSse) {
+          const transformer = getStreamTransformer(outboundFormat);
+          let streamUsage: StreamUsage | undefined;
+          // Feed the sniffed text back in when the body was already drained;
+          // otherwise the untouched stream is read directly.
+          const source = raw === null ? response : new Response(raw, { headers: response.headers });
+          const assembled = await assembleCompletion(
+            transformer(source, (u) => (streamUsage = u))
+          );
+
+          const usage = streamUsage ?? {
+            promptTokens: assembled.usage?.prompt_tokens ?? 0,
+            completionTokens: assembled.usage?.completion_tokens ?? 0,
+            cacheReadTokens:
+              assembled.usage?.prompt_tokens_details?.cached_tokens ??
+              assembled.usage?.cache_read_input_tokens ??
+              0,
+            cacheWriteTokens: assembled.usage?.cache_creation_input_tokens ?? 0,
+          };
+          if (!assembled.usage) {
+            assembled.usage = {
+              prompt_tokens: usage.promptTokens,
+              completion_tokens: usage.completionTokens,
+              total_tokens: usage.promptTokens + usage.completionTokens,
+            };
+          }
+
+          record(200, Date.now() - startTime, null, usage);
+
+          return {
+            response: new Response(JSON.stringify(assembled), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }),
+            target,
+            attempts: i + 1,
+            errors,
           };
         }
 
-        record(200, Date.now() - startTime, null, usage);
-
-        return {
-          response: new Response(JSON.stringify(assembled), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-          target,
-          attempts: i + 1,
-          errors,
-        };
-      }
-
-      if (!isStreaming) {
-        const responseJson = await response.json();
+        const responseJson = raw === null ? await response.json() : JSON.parse(raw);
         const usage = parseUsage(responseJson, outboundFormat);
         const finalResponse = translateResponse(responseJson, outboundFormat);
 
