@@ -29,3 +29,10 @@ Thumbs.db
 # Claude Code local settings are per-machine; the shared .claude/settings.json
 # and launch.json are not ignored.
 .claude/settings.local.json
+
+# Scratch UI mockups and scratch tooling — seeded with example connection data
+# that names local accounts. Not part of the app; kept out of the public repo.
+.tmp-ui/
+.tmp-grok/
+.kilo/
+.preview.log
