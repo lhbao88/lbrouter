@@ -1,17 +1,38 @@
 # brouter
 
-Lightweight AI model router with fallback, round-robin, and fusion strategies.
+Lightweight AI model router with fallback, round-robin, weighted, and fusion
+strategies.
 
 ## Features
 
-- **Multiple providers** — OpenAI, Anthropic, Gemini, OpenRouter, Groq, DeepSeek, GLM, Claude Code, Copilot, Codex
-- **Load balancing** — Fallback (sequential), Round-robin (rotate), Fusion (parallel + judge)
-- **Outbound proxy** — Assign HTTP/HTTPS/SOCKS5 proxies per connection with round-robin/random rotation
-- **OAuth flows** — Authorization code (PKCE) and device code for subscription services
-- **Client API compatibility** — OpenAI Chat Completions, OpenAI Responses (`POST /v1/responses`) and Anthropic Messages (`POST /v1/messages`), with request, response, tool, image, and SSE translation
+- **Many providers** — OpenAI, Anthropic, Google Gemini, Gemini CLI, OpenRouter,
+  Groq, DeepSeek, GLM (智谱AI), Z.AI (GLM), xAI Grok, Grok Build, Qwen, Claude
+  Code, GitHub Copilot, OpenAI Codex, plus generic OpenAI-compatible and
+  Anthropic-compatible endpoints
+- **Load balancing** — Fallback (sequential), Round-robin (rotate), Weighted
+  (traffic split by weight), Fusion (parallel panel + judge)
+- **Combo health** — Every combo tracks its own end-to-end success rate, latency
+  and a recent-activity sparkline, so the dashboard shows at a glance whether a
+  combo is healthy, degraded, or failing
+- **Account load balancing** — A `balanceMode` setting picks how several accounts
+  of one provider share traffic (per-account priority and weight, or plain
+  round-robin), applied to combos and prefixed endpoints alike
+- **Outbound proxy** — Assign HTTP/HTTPS/SOCKS5 proxies per connection with
+  round-robin/random rotation
+- **OAuth flows** — Authorization code (PKCE) and device code for subscription
+  services
+- **Client API compatibility** — OpenAI Chat Completions
+  (`POST /v1/chat/completions`), OpenAI Responses (`POST /v1/responses`) and
+  Anthropic Messages (`POST /v1/messages`), with request, response, tool, image,
+  and SSE translation
+- **Prompt-cache accounting** — Cache read/write tokens are parsed from every
+  provider that reports them and shown apart from fresh tokens in the Usage tab,
+  so the saving from a cache hit is visible
 - **Credential encryption** — AES-256-GCM for stored credentials
-- **Durable reply state** — Gemini thought signatures and xAI reasoning items are cached in the database, so a tool exchange survives a server restart instead of failing on its second turn
-- **Zero dependencies dashboard** — Single-page vanilla JS UI
+- **Durable reply state** — Gemini thought signatures and xAI reasoning items are
+  cached in the database, so a tool exchange survives a server restart instead of
+  failing on its second turn
+- **Zero-dependency dashboard** — Single-page vanilla JS UI
 
 ## Quick Start
 
@@ -33,13 +54,13 @@ open http://127.0.0.1:20180
 ## Architecture
 
 ```
-client (OpenAI/Claude/Gemini format)
+client (OpenAI / Anthropic format)
   ↓
-/v1/chat/completions  /v1/messages  /v1beta/...
+/v1/chat/completions   /v1/responses   /v1/messages   /v1/models
   ↓
 translate → canonical format (hub)
   ↓
-strategy (fallback | round-robin | fusion)
+strategy (fallback | round-robin | weighted | fusion)
   ↓
 connection pool (pick healthy account + proxy)
   ↓
@@ -49,6 +70,16 @@ proxyFetch (undici ProxyAgent | socks)
   ↓
 upstream provider
 ```
+
+## Addressing models
+
+A client's `model` field is one of:
+
+- `alias/model-id` — a specific provider model, e.g. `oai/gpt-4o-mini`,
+  `groq/llama-3.3-70b-versatile`. Self-hosted endpoints use the prefix assigned
+  to the connection instead of the registry alias.
+- `@combo-name` — a combo, routed by its strategy across every healthy account of
+  the models it bundles.
 
 ## Anthropic-compatible clients
 
@@ -86,22 +117,30 @@ Optional:
 - `DATA_DIR` — SQLite database location (default: `~/.brouter`)
 - `HOST` — Bind address (default: `127.0.0.1`)
 - `PORT` — Listen port (default: `20180`)
-- `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` — Fallback proxy when connection has no assigned proxy
+- `PUBLIC_URL` — Public HTTPS origin when deployed behind a reverse proxy; used
+  for dashboard links and to fall back to device-code sign-in when a localhost
+  redirect is unreachable
+- `LOG_LEVEL` — `debug`, `info`, `warn`, `error` (default: `info`)
+- `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` — Fallback proxy when a connection has
+  no assigned proxy
 
 ## Security
 
 - Binds to `127.0.0.1` by default (localhost only)
 - API keys required for all `/v1` endpoints
-- Admin password required for dashboard
+- Admin password required for the dashboard and `/api` routes
+  (`Authorization: Bearer <ADMIN_PASSWORD>`)
 - Credentials encrypted at rest with AES-256-GCM
-- Proxy `strictProxy` defaults to `true` (fail hard if proxy unavailable, no silent IP leak)
+- Proxy `strictProxy` defaults to `true` (fail hard if proxy unavailable, no
+  silent IP leak)
 
 ## Development
 
 ```bash
-npm run dev     # Watch mode with tsx
-npm run build   # Compile TypeScript
-npm test        # Run vitest
+npm run dev        # Watch mode with tsx
+npm run build      # Compile TypeScript
+npm run typecheck  # Type-check src and scripts without emitting
+npm test           # Run the verification suite
 ```
 
 ## License

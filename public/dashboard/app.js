@@ -9,6 +9,9 @@ const state = {
   // Sort order for the provider grid: "name" | "recent" | "oldest".
   connectionsSortOrder: (() => { try { const s = localStorage.getItem("brouter_conn_sort"); return ["name","recent","oldest"].includes(s) ? s : "name"; } catch { return "name"; } })(),
   combos: [],
+  // Recent per-combo activity (sparkline + TPS), keyed by combo name. Fetched
+  // alongside the combo list; empty until the first refresh returns.
+  comboActivity: {},
   proxies: [],
   keys: [],
   meta: null,
@@ -162,11 +165,12 @@ document.querySelectorAll(".tab").forEach((tab) => {
 
 async function refreshAll() {
   try {
-    const [registry, meta, connections, combos, proxies, keys, stats] = await Promise.all([
+    const [registry, meta, connections, combos, comboActivity, proxies, keys, stats] = await Promise.all([
       apiGet("/registry"),
       apiGet("/meta"),
       apiGet("/connections"),
       apiGet("/combos"),
+      apiGet("/combos/activity"),
       apiGet("/proxies"),
       apiGet("/keys"),
       apiGet("/stats"),
@@ -176,6 +180,7 @@ async function refreshAll() {
     state.meta = meta;
     state.connections = connections;
     state.combos = combos;
+    state.comboActivity = comboActivity || {};
     state.proxies = proxies;
     state.keys = keys;
 
@@ -1840,6 +1845,7 @@ function renderCombos() {
           <button class="btn btn-danger btn-sm" onclick="removeCombo('${Modal.escape(combo.name)}')">Delete</button>
         </div>
       </div>
+      ${comboActivityStrip(state.comboActivity[combo.name])}
       <div class="chips">
         ${combo.models
           .map(
@@ -1860,6 +1866,42 @@ function renderCombos() {
     </div>`;
     })
     .join("");
+}
+
+/**
+ * A recent-activity strip for a combo card: a "Status / Lat. / TPS" row over a
+ * row of per-request ticks, coloured by outcome. Mirrors the connection view's
+ * health strip. Renders nothing when the combo has no recent traffic, so an
+ * unused combo stays clean rather than showing an empty bar.
+ */
+function comboActivityStrip(activity) {
+  if (!activity || !activity.ticks || activity.ticks.length === 0) return "";
+
+  const ticks = activity.ticks
+    .map((t) => {
+      // A slow-but-ok request is amber, so the strip shows degradation the
+      // success rate alone hides — the same read the topbar sparkline gives.
+      const cls = !t.ok ? "tick-err" : t.latencyMs > 20000 ? "tick-warn" : "tick-ok";
+      const title = `${t.ok ? "ok" : "failed"} · ${t.latencyMs}ms`;
+      return `<span class="tick ${cls}" title="${title}"></span>`;
+    })
+    .join("");
+
+  const rate = activity.successRate;
+  const rateCls = rate === null ? "" : rate >= 90 ? "spark-ok" : rate >= 50 ? "spark-warn" : "spark-err";
+  const lat = activity.avgLatencyMs >= 1000
+    ? `${(activity.avgLatencyMs / 1000).toFixed(2)}s`
+    : `${activity.avgLatencyMs}ms`;
+
+  return `
+      <div class="combo-activity">
+        <div class="combo-activity-head">
+          <span class="combo-activity-label">Status <b class="${rateCls}">${rate === null ? "—" : `${rate}%`}</b></span>
+          <span class="combo-activity-label">Lat. <b>${lat}</b></span>
+          <span class="combo-activity-label">TPS <b>${activity.tps ? `${activity.tps}t/s` : "—"}</b></span>
+        </div>
+        <div class="spark">${ticks}</div>
+      </div>`;
 }
 
 async function loadAvailableModels() {

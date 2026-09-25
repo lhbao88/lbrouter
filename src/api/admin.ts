@@ -24,6 +24,7 @@ import {
   deleteCombo,
   getUsageLogs,
   getUsageSummary,
+  getComboActivity,
   clearUsageLogs,
 } from "../store/repos.js";
 import type { ApiKeyPolicy } from "../store/repos.js";
@@ -1158,6 +1159,15 @@ admin.post("/proxies/:id/test", async (c) => {
 // ────────────────────────────────────────────────────────────────────────────────
 
 admin.get("/combos", (c) => c.json(getAllCombos()));
+
+/**
+ * Recent per-combo activity for the Combos tab sparkline.
+ *
+ * Kept apart from `/combos` so the list stays a cheap read of stored rows: the
+ * activity is a heavier scan of the usage log, and the dashboard fetches it once
+ * per render alongside the list rather than folding it into every row.
+ */
+admin.get("/combos/activity", (c) => c.json(getComboActivity(24)));
 
 /**
  * A free model prefix for a new endpoint, and the prefixes already taken.

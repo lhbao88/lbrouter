@@ -1153,6 +1153,69 @@ export function clearUsageLogs(): number {
 }
 
 /**
+ * Recent per-combo request activity, for the Combos tab's health sparkline.
+ *
+ * The combo's stored `stats` are all-time counters — enough for a badge, but a
+ * sparkline needs the individual recent outcomes, which only the usage log has.
+ * One window-function query pulls the last `perCombo` rows for every combo at
+ * once (SQLite ≥ 3.25), so the dashboard renders every combo's strip without a
+ * query per card.
+ *
+ * `status`/`latencyMs` are per upstream call, which is what the log records; a
+ * fallback that tried two members shows two ticks. That is the honest picture of
+ * what the combo's members are doing, and it is what the connection view already
+ * shows. `tps` is completion tokens per second of upstream latency, averaged
+ * over the window — a throughput figure, not a rate the client saw.
+ */
+export interface ComboActivity {
+  /** Oldest→newest, so the strip reads left to right like the connection view. */
+  ticks: Array<{ ok: boolean; latencyMs: number }>;
+  successRate: number | null;
+  avgLatencyMs: number;
+  /** Completion tokens per second across the window. 0 when nothing measurable. */
+  tps: number;
+}
+
+export function getComboActivity(perCombo = 24): Record<string, ComboActivity> {
+  const db = getDb();
+  const limit = Number.isFinite(perCombo) && perCombo > 0 ? Math.floor(perCombo) : 24;
+
+  const rows = db
+    .prepare(`
+      SELECT combo, status, latencyMs, completionTokens, ts FROM (
+        SELECT combo, status, latencyMs, completionTokens, ts,
+          ROW_NUMBER() OVER (PARTITION BY combo ORDER BY ts DESC) AS rn
+        FROM usage WHERE combo IS NOT NULL AND combo != ''
+      ) WHERE rn <= ?
+      ORDER BY combo ASC, ts ASC
+    `)
+    .all(limit) as Array<{ combo: string; status: number; latencyMs: number; completionTokens: number }>;
+
+  const out: Record<string, ComboActivity> = {};
+  for (const row of rows) {
+    const ok = row.status >= 200 && row.status <= 299;
+    const entry =
+      out[row.combo] ??
+      (out[row.combo] = { ticks: [], successRate: null, avgLatencyMs: 0, tps: 0 });
+    entry.ticks.push({ ok, latencyMs: row.latencyMs });
+  }
+
+  for (const [name, entry] of Object.entries(out)) {
+    const relevant = rows.filter((r) => r.combo === name);
+    const total = relevant.length;
+    const oks = relevant.filter((r) => r.status >= 200 && r.status <= 299).length;
+    const totalLatencyMs = relevant.reduce((s, r) => s + (r.latencyMs || 0), 0);
+    const totalTokens = relevant.reduce((s, r) => s + (r.completionTokens || 0), 0);
+    entry.successRate = total ? Math.round((oks / total) * 100) : null;
+    entry.avgLatencyMs = total ? Math.round(totalLatencyMs / total) : 0;
+    // tokens / (latency in seconds). Guards a zero-latency window from dividing.
+    entry.tps = totalLatencyMs > 0 ? Math.round((totalTokens / (totalLatencyMs / 1000)) * 10) / 10 : 0;
+  }
+
+  return out;
+}
+
+/**
  * Drop usage rows older than `days`.
  *
  * The table is append-only on every request and had no expiry at all, so the
