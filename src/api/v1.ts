@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { validateApiKey, getAllConnections, getAllCombos, getComboByName } from "../store/repos.js";
+import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
@@ -218,6 +218,14 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
       );
     }
 
+    /**
+     * When the combo, as one unit, started answering. The end-to-end outcome is
+     * folded into the combo's own stats once — from the final response status,
+     * not the per-upstream calls — so a fallback that failed over to a live
+     * member still counts as the one success the caller experienced.
+     */
+    const comboStarted = Date.now();
+
     switch (combo.strategy) {
       case "fallback": {
         const { executeFallback } = await import("../strategies/fallback.js");
@@ -230,7 +238,7 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
           // exists and it should not depend on the members happening to differ.
           scope: "distinct-models",
         });
-        return passthrough(result.response);
+        return finishCombo(combo.name, comboStarted, result.response);
       }
 
       case "round-robin": {
@@ -243,7 +251,7 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
           inboundFormat,
           { apiKeyId }
         );
-        return passthrough(result.response);
+        return finishCombo(combo.name, comboStarted, result.response);
       }
 
       case "weighted": {
@@ -251,7 +259,7 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
         const result = await executeWeighted(combo.name, resolved.targets, body, inboundFormat, {
           apiKeyId,
         });
-        return passthrough(result.response);
+        return finishCombo(combo.name, comboStarted, result.response);
       }
 
       case "fusion": {
@@ -289,7 +297,7 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
           inboundFormat,
           { combo: combo.name, apiKeyId }
         );
-        return passthrough(result.response);
+        return finishCombo(combo.name, comboStarted, result.response);
       }
 
       default:
@@ -482,6 +490,25 @@ function passthrough(response: Response): Response {
     status: response.status,
     headers,
   });
+}
+
+/**
+ * Fold the combo's end-to-end outcome into its rolling stats, then forward the
+ * response untouched. A 2xx is the success the caller saw; anything else — a
+ * combo that exhausted every member, a 4xx from bad input — is the failure the
+ * combo delivered as one unit. Best effort: a stats write must never change the
+ * bytes the client receives, so the recording is fire-and-forget.
+ */
+function finishCombo(comboName: string, startedAt: number, response: Response): Response {
+  try {
+    recordComboResult(comboName, {
+      ok: response.status >= 200 && response.status < 300,
+      latencyMs: Date.now() - startedAt,
+    });
+  } catch (error) {
+    console.error("[recordComboResult]", error);
+  }
+  return passthrough(response);
 }
 
 // GET /v1/models — every routable model id, so clients can populate a picker

@@ -475,9 +475,41 @@ export interface Combo {
   /** Per-model weights for the weighted strategy, index-aligned with models. */
   weights?: number[];
   description?: string;
+  /** Rolling health/telemetry counters, per client request through this combo. */
+  stats: ComboStats;
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * A combo's outcome counters, folded once per *client* request — not once per
+ * upstream call.
+ *
+ * A combo makes several upstream calls per request (fallback tries the next
+ * member, fusion fans out to a whole panel), and those per-call outcomes are
+ * already the connection's stats and the usage log's job. What a combo does not
+ * have anywhere is a "did the caller get an answer" figure: whether the combo,
+ * as one unit, delivered. That is what these count, so a combo whose members
+ * keep failing over into each other still reads as healthy while the fallback is
+ * doing its job, and only turns red when the whole combo stops answering.
+ */
+export interface ComboStats {
+  totalRequests: number;
+  totalFailures: number;
+  /** Exponential moving average of end-to-end request latency, ms. */
+  avgLatencyMs: number;
+  lastUsedAt: string | null;
+  /** Consecutive failed requests — a combo currently not answering. */
+  consecutiveFailures: number;
+}
+
+export const DEFAULT_COMBO_STATS: ComboStats = {
+  totalRequests: 0,
+  totalFailures: 0,
+  avgLatencyMs: 0,
+  lastUsedAt: null,
+  consecutiveFailures: 0,
+};
 
 export interface FusionTuning {
   minPanel?: number; // quorum size (default 2)

@@ -86,7 +86,31 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 10");
   }
 
+  if (version < 11) {
+    console.log("Running migration 011...");
+    migration011(db);
+    db.pragma("user_version = 11");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Per-combo health counters.
+ *
+ * Combos, unlike connections, had no rolling stats of their own — the only
+ * per-combo signal was the usage log, which is time-bounded and resets when it
+ * is cleared. This adds a `stats` column holding the same JSON shape as a
+ * connection's, folded once per client request rather than per upstream call,
+ * so the Combos tab can show a success rate and a "failing" state without a
+ * scan of the log on every render.
+ *
+ * A pure additive `ADD COLUMN` with no default: existing rows read back NULL,
+ * which `rowToCombo` turns into `DEFAULT_COMBO_STATS`. No data is rewritten, so
+ * a running deployment keeps every combo exactly as it was.
+ */
+function migration011(db: Database.Database) {
+  addColumn(db, "combos", "stats", "TEXT");
 }
 
 /**

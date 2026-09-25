@@ -1795,19 +1795,42 @@ function renderCombos() {
   }
 
   host.innerHTML = state.combos
-    .map(
-      (combo) => `
+    .map((combo) => {
+      const stats = combo.stats || {};
+      const total = stats.totalRequests || 0;
+      const failures = stats.totalFailures || 0;
+      const successRate = total ? Math.round(((total - failures) / total) * 100) : null;
+
+      // Health badge, mirroring the connection card: a combo with a live failure
+      // streak is "failing", one that has served traffic without a current streak
+      // is "healthy", and one never used says so rather than faking a rate.
+      const badge =
+        total === 0
+          ? '<span class="badge badge-off">Unused</span>'
+          : stats.consecutiveFailures > 0
+          ? '<span class="badge badge-err">Failing</span>'
+          : successRate !== null && successRate < 90
+          ? '<span class="badge badge-warn">Degraded</span>'
+          : '<span class="badge badge-ok">Healthy</span>';
+
+      return `
     <div class="card">
       <div class="card-top">
         <div>
           <div class="card-title">
             @${Modal.escape(combo.name)}
             <span class="badge badge-info">${Modal.escape(combo.strategy)}</span>
+            ${badge}
           </div>
           <div class="card-meta">
             <span>${combo.models.length} model${combo.models.length === 1 ? "" : "s"}</span>
             ${combo.judgeModel ? `<span>judge: ${Modal.escape(combo.judgeModel)}</span>` : ""}
             ${combo.strategy === "round-robin" ? `<span>sticky ${combo.stickyLimit || 1}</span>` : ""}
+            ${
+              total
+                ? `<span>${successRate}% ok over ${total} req</span>${stats.avgLatencyMs ? `<span>~${stats.avgLatencyMs}ms</span>` : ""}`
+                : "<span>never used</span>"
+            }
           </div>
           ${combo.description ? `<div class="card-meta"><span>${Modal.escape(combo.description)}</span></div>` : ""}
         </div>
@@ -1834,8 +1857,8 @@ function renderCombos() {
           )
           .join("")}
       </div>
-    </div>`
-    )
+    </div>`;
+    })
     .join("");
 }
 

@@ -1,13 +1,14 @@
 import { getDb } from "./db.js";
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from "node:crypto";
 import { config } from "../config.js";
-import { DEFAULT_CONNECTION_STATS } from "../types.js";
+import { DEFAULT_CONNECTION_STATS, DEFAULT_COMBO_STATS } from "../types.js";
 import type {
   Connection,
   ConnectionStats,
   ConnectionPacing,
   Proxy,
   Combo,
+  ComboStats,
   ApiKey,
   UsageLog,
   ModelInfo,
@@ -570,6 +571,7 @@ function rowToCombo(row: any): Combo {
     tuning: row.tuning ? safeParseJson(row.tuning, undefined) : undefined,
     weights: row.weights ? safeParseJson<number[]>(row.weights, []) : undefined,
     description: row.description ?? undefined,
+    stats: { ...DEFAULT_COMBO_STATS, ...safeParseJson(row.stats, {}) },
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -588,19 +590,20 @@ export function getComboByName(name: string): Combo | null {
   return rowToCombo(row);
 }
 
-export function createCombo(data: Omit<Combo, "createdAt" | "updatedAt">): Combo {
+export function createCombo(data: Omit<Combo, "createdAt" | "updatedAt" | "stats"> & { stats?: ComboStats }): Combo {
   const db = getDb();
   const now = new Date().toISOString();
 
   const combo: Combo = {
     ...data,
+    stats: data.stats ?? { ...DEFAULT_COMBO_STATS },
     createdAt: now,
     updatedAt: now,
   };
 
   db.prepare(`
-    INSERT INTO combos (name, strategy, models, judgeModel, stickyLimit, tuning, weights, description, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO combos (name, strategy, models, judgeModel, stickyLimit, tuning, weights, description, stats, createdAt, updatedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     data.name,
     data.strategy,
@@ -610,6 +613,7 @@ export function createCombo(data: Omit<Combo, "createdAt" | "updatedAt">): Combo
     data.tuning ? JSON.stringify(data.tuning) : null,
     data.weights ? JSON.stringify(data.weights) : null,
     data.description || null,
+    JSON.stringify(combo.stats),
     now,
     now
   );
@@ -640,7 +644,7 @@ export function updateCombo(name: string, data: Partial<Combo>): Combo | null {
   db.prepare(`
     UPDATE combos SET
       name = ?, strategy = ?, models = ?, judgeModel = ?, stickyLimit = ?, tuning = ?,
-      weights = ?, description = ?, updatedAt = ?
+      weights = ?, description = ?, stats = ?, updatedAt = ?
     WHERE name = ?
   `).run(
     nextName,
@@ -651,11 +655,49 @@ export function updateCombo(name: string, data: Partial<Combo>): Combo | null {
     updated.tuning ? JSON.stringify(updated.tuning) : null,
     updated.weights ? JSON.stringify(updated.weights) : null,
     updated.description || null,
+    JSON.stringify(updated.stats ?? DEFAULT_COMBO_STATS),
     now,
     name
   );
 
   return updated;
+}
+
+/**
+ * Fold one client request's end-to-end outcome into the combo's rolling stats.
+ *
+ * Mirrors `recordConnectionResult`, but counts per *client* request rather than
+ * per upstream call: a fallback combo that failed over from a dead member to a
+ * live one delivered an answer, so it records one success, not one failure and
+ * one success. `consecutiveFailures` therefore tracks "the combo is not
+ * answering right now", which is what the Combos tab's badge reflects.
+ */
+export function recordComboResult(
+  name: string,
+  outcome: { ok: boolean; latencyMs: number }
+): void {
+  const existing = getComboByName(name);
+  if (!existing) return;
+
+  const prev = existing.stats;
+  // EMA with alpha=0.3 — recent requests dominate without erasing history.
+  const avgLatencyMs = prev.avgLatencyMs
+    ? Math.round(prev.avgLatencyMs * 0.7 + outcome.latencyMs * 0.3)
+    : outcome.latencyMs;
+
+  const stats: ComboStats = {
+    totalRequests: prev.totalRequests + 1,
+    totalFailures: prev.totalFailures + (outcome.ok ? 0 : 1),
+    avgLatencyMs,
+    lastUsedAt: new Date().toISOString(),
+    consecutiveFailures: outcome.ok ? 0 : prev.consecutiveFailures + 1,
+  };
+
+  const db = getDb();
+  db.prepare("UPDATE combos SET stats = ? WHERE name = ?").run(
+    JSON.stringify(stats),
+    name
+  );
 }
 
 export function deleteCombo(name: string): boolean {
