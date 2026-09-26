@@ -394,6 +394,27 @@ a, .linklike {
   font-size: 12px; padding: 0.25rem 0.6rem; border-radius: 999px;
   background: var(--ink-700); color: var(--text-dim); margin: 0.15rem 0.15rem 0 0;
 }
+.chip-all { background: transparent; border: 1px dashed var(--line); color: var(--text-faint); }
+
+/* Combo health status, mirroring the admin Combos tab. */
+.catalog-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 0.8rem; margin-top: 0.9rem; flex-wrap: wrap;
+}
+.status {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  font-size: 12px; color: var(--text-dim);
+}
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
+.status-ok { color: var(--signal); }
+.status-ok .status-dot { background: var(--signal); box-shadow: 0 0 0 3px var(--signal-glow); }
+.status-warn { color: var(--amber); }
+.status-warn .status-dot { background: var(--amber); box-shadow: 0 0 0 3px rgba(245,181,68,0.18); }
+.status-err { color: var(--rose); }
+.status-err .status-dot { background: var(--rose); box-shadow: 0 0 0 3px rgba(255,107,129,0.18); }
+.status-idle { color: var(--text-faint); }
+
+.field-note { font-size: 12px; margin-top: 0.5rem; }
 
 .tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .tbl th { text-align: left; color: var(--text-faint); font-weight: 500; padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--line-soft); }

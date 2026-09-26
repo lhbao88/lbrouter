@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
-import { getCatalogEntry, hasCredit } from "../store/userRepos.js";
+import { getCatalogEntry, getPublishedCatalog, hasCredit } from "../store/userRepos.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
@@ -196,6 +196,43 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
     const violation = scopeViolation(apiKey, resolved);
     if (violation) {
       return jsonError({ error: { message: violation, type: "permission_error" } }, 403);
+    }
+
+    /**
+     * A portal user's key may only reach the public catalogue.
+     *
+     * Operator keys (no `userId`) keep the original behaviour — an empty scope
+     * means "everything". A portal key is different: an empty `allowedCombos`
+     * means "all public models", NOT "all models", so it must never resolve to a
+     * bare/direct model or to a combo that is not published. With a non-empty
+     * list, `scopeViolation` above already restricted it to those combos; here we
+     * additionally require the target to be a published combo, so a user can
+     * never address raw provider models or an unpublished/hidden combo.
+     */
+    if (apiKey.userId) {
+      if (resolved.type !== "combo" || !resolved.comboName) {
+        return jsonError(
+          {
+            error: {
+              message: "This key can only call shared models, addressed as @name.",
+              type: "permission_error",
+            },
+          },
+          403
+        );
+      }
+      const published = getPublishedCatalog().some((e) => e.comboName === resolved.comboName);
+      if (!published) {
+        return jsonError(
+          {
+            error: {
+              message: `The model '@${resolved.comboName}' is not available.`,
+              type: "permission_error",
+            },
+          },
+          403
+        );
+      }
     }
 
     /**

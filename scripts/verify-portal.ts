@@ -144,6 +144,20 @@ await adminReq("/catalog/freecombo", { method: "PUT", body: JSON.stringify({ acc
 const catalog = await (await portalReq("/catalog", {}, userToken)).json();
 check("portal catalogue lists published combos", catalog.length === 2, `got ${catalog.length}`);
 check("catalogue prices are USD", catalog.some((c: any) => c.comboName === "paidcombo" && c.priceInputPerMTokensUsd === 3));
+check("catalogue carries a health status", catalog.every((c: any) => typeof c.status === "string"));
+check("a never-used combo reads as unused", catalog.find((c: any) => c.comboName === "paidcombo")?.status === "unused");
+
+// An empty scope on a portal key means "all public models" (NOT all models).
+const openKeyRes = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "open" }) }, userToken);
+const openKey = await openKeyRes.json();
+check("a key with no combos is allowed (empty scope)", openKeyRes.status === 201 && openKey.apiKey.allowedCombos.length === 0);
+// That empty-scope key must still be blocked from a bare/direct model at the gateway.
+const bareViaOpen = await app.request("/v1/chat/completions", {
+  method: "POST",
+  headers: { Authorization: `Bearer ${openKey.key}`, "Content-Type": "application/json" },
+  body: JSON.stringify({ model: "openai/gpt-4o", messages: [{ role: "user", content: "hi" }] }),
+});
+check("empty-scope portal key cannot call a bare/direct model", bareViaOpen.status === 403, `got ${bareViaOpen.status}`);
 
 // Create a key and try to attach an unpublished combo — it must be dropped.
 const keyRes = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "app", allowedCombos: ["paidcombo", "freecombo", "secretcombo"] }) }, userToken);

@@ -281,8 +281,8 @@ async function renderKeys(target) {
 
 function keyCard(k) {
   const combos = (k.allowedCombos || []).length
-    ? k.allowedCombos.map((c) => `<span class="chip">@${esc(c)}</span>`).join("")
-    : `<span class="muted">No models attached — this key can't call anything yet.</span>`;
+    ? k.allowedCombos.map((c) => `<span class="chip">${esc(catalogTitle(c))}</span>`).join("")
+    : `<span class="chip chip-all">All public models</span>`;
   return `
     <div class="card">
       <div class="card-row">
@@ -302,21 +302,51 @@ function keyCard(k) {
   `;
 }
 
-window.openCreateKey = function () {
+window.openCreateKey = async function () {
+  const catalog = state.catalog.length ? state.catalog : await api("GET", "/catalog");
+  state.catalog = catalog;
+
   modal({
     title: "Create an API key",
-    sub: "Give it a name. You can attach models after it's made.",
-    fields: `<label class="field"><span>Label</span><input id="mKeyLabel" placeholder="Production app" autofocus></label>`,
+    sub: "Name the key and pick which models it may call. Leave everything unchecked to allow every public model.",
+    fields: `
+      <label class="field"><span>Label</span><input id="mKeyLabel" placeholder="Production app" autofocus></label>
+      <div class="field">
+        <span>Models</span>
+        ${comboChecklist(catalog, new Set())}
+        <div class="field-note muted">Unchecked = all public models.</div>
+      </div>`,
     confirmLabel: "Create key",
     onConfirm: async () => {
       const label = $("#mKeyLabel").value.trim() || "My key";
-      const data = await api("POST", "/keys", { label });
+      const allowedCombos = [...document.querySelectorAll(".checklist input:checked")].map((i) => i.value);
+      const data = await api("POST", "/keys", { label, allowedCombos });
       closeModal();
       revealKey(data.key);
       renderView("keys");
     },
   });
 };
+
+/**
+ * A checklist of catalog combos, showing display title + access, for both the
+ * create-key and attach-models dialogs. `attached` pre-checks current members.
+ */
+function comboChecklist(catalog, attached) {
+  if (!catalog.length) {
+    return `<div class="muted" style="padding:.6rem 0">No models are published yet.</div>`;
+  }
+  return `<div class="checklist">${catalog
+    .map((c) => `
+      <label class="checkitem">
+        <input type="checkbox" value="${esc(c.comboName)}" ${attached.has(c.comboName) ? "checked" : ""}>
+        <div style="flex:1">
+          <div>${esc(c.title || c.comboName)} <span class="pill ${c.access}">${c.access}</span></div>
+          <div class="muted mono">${c.access === "paid" ? `${usd(c.priceInputPerMTokensUsd)}/${usd(c.priceOutputPerMTokensUsd)} per M in/out` : "Free"}</div>
+        </div>
+      </label>`)
+    .join("")}</div>`;
+}
 
 function revealKey(key) {
   modal({
@@ -340,19 +370,11 @@ window.openAttach = async function (keyId) {
     return;
   }
   const attached = new Set(key?.allowedCombos || []);
-  const items = catalog.map((c) => `
-    <label class="checkitem">
-      <input type="checkbox" value="${esc(c.comboName)}" ${attached.has(c.comboName) ? "checked" : ""}>
-      <div style="flex:1">
-        <div>${esc(c.title || c.comboName)} <span class="pill ${c.access}">${c.access}</span></div>
-        <div class="muted mono">@${esc(c.comboName)}${c.access === "paid" ? ` · ${usd(c.priceInputPerMTokensUsd)}/${usd(c.priceOutputPerMTokensUsd)} per M in/out` : ""}</div>
-      </div>
-    </label>`).join("");
 
   modal({
     title: "Attach models",
-    sub: "The key can call any model checked here, addressed as @name.",
-    fields: `<div class="checklist">${items}</div>`,
+    sub: "The key can call any model checked here. Leave all unchecked to allow every public model.",
+    fields: `${comboChecklist(catalog, attached)}<div class="field-note muted">Unchecked = all public models.</div>`,
     confirmLabel: "Save",
     onConfirm: async () => {
       const chosen = [...document.querySelectorAll(".checklist input:checked")].map((i) => i.value);
@@ -383,6 +405,19 @@ window.deleteKey = function (keyId) {
 
 // ── Catalog ──────────────────────────────────────────────────────────────
 
+const STATUS_META = {
+  healthy: { label: "Healthy", cls: "ok" },
+  degraded: { label: "Degraded", cls: "warn" },
+  failing: { label: "Failing", cls: "err" },
+  unused: { label: "Idle", cls: "idle" },
+  missing: { label: "Unavailable", cls: "err" },
+};
+
+function statusPill(status) {
+  const m = STATUS_META[status] || STATUS_META.unused;
+  return `<span class="status status-${m.cls}"><span class="status-dot"></span>${m.label}</span>`;
+}
+
 async function renderCatalog(target) {
   const catalog = await api("GET", "/catalog");
   state.catalog = catalog;
@@ -390,21 +425,23 @@ async function renderCatalog(target) {
     ? catalog.map((c) => `
       <div class="card">
         <div class="card-row">
-          <div>
-            <h3>${esc(c.title || c.comboName)}</h3>
-            <div class="mono muted">@${esc(c.comboName)}</div>
-          </div>
+          <h3>${esc(c.title || c.comboName)}</h3>
           <span class="pill ${c.access}">${c.access}</span>
         </div>
         ${c.description ? `<p class="muted" style="margin:.6rem 0 0">${esc(c.description)}</p>` : ""}
-        ${c.access === "paid"
-          ? `<div class="muted" style="margin-top:.7rem;font-size:12.5px">${usd(c.priceInputPerMTokensUsd)} / M input · ${usd(c.priceOutputPerMTokensUsd)} / M output</div>`
-          : `<div class="muted" style="margin-top:.7rem;font-size:12.5px">Free to use</div>`}
+        <div class="catalog-foot">
+          ${statusPill(c.status)}
+          <span class="muted" style="font-size:12.5px">${
+            c.access === "paid"
+              ? `${usd(c.priceInputPerMTokensUsd)} / ${usd(c.priceOutputPerMTokensUsd)} per M`
+              : "Free to use"
+          }</span>
+        </div>
       </div>`).join("")
     : `<div class="empty-state"><h3>No models published</h3><p>The operator hasn't shared any models yet. Check back soon.</p></div>`;
 
   target.innerHTML = `
-    <div class="view-head"><h2>Models</h2><p>Shared model combos you can attach to a key. Call them as <span class="mono">@name</span>.</p></div>
+    <div class="view-head"><h2>Models</h2><p>Shared models you can attach to a key.</p></div>
     <div class="cards grid grid-2">${cards}</div>
   `;
 }
@@ -471,6 +508,12 @@ async function renderWallet(target) {
 
 function txLabel(type) {
   return { topup: "Top-up", debit: "Usage", adjustment: "Adjustment", signup_grant: "Welcome credit" }[type] || type;
+}
+
+/** The display title for a combo name, from the loaded catalog; falls back to @name. */
+function catalogTitle(comboName) {
+  const entry = state.catalog.find((c) => c.comboName === comboName);
+  return entry ? entry.title || entry.comboName : `@${comboName}`;
 }
 
 // ── Modal helpers ──────────────────────────────────────────────────────────

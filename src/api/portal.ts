@@ -45,6 +45,7 @@ import {
   updateApiKey,
   rotateApiKey,
   deleteApiKey,
+  getComboByName,
 } from "../store/repos.js";
 import type { ApiKeyPolicy } from "../store/repos.js";
 import type { OAuthProviderId, User } from "../types.js";
@@ -246,16 +247,35 @@ portal.patch("/me", async (c) => {
   return c.json(meView(updated));
 });
 
-/** The catalogue a user may browse and attach: published, with prices. */
+/** The catalogue a user may browse and attach: published, with prices + health. */
 portal.get("/catalog", (c) => {
-  const entries = getPublishedCatalog().map((e) => ({
-    comboName: e.comboName,
-    title: e.title || e.comboName,
-    description: e.description,
-    access: e.access,
-    priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
-    priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
-  }));
+  const entries = getPublishedCatalog().map((e) => {
+    const combo = getComboByName(e.comboName);
+    const stats = combo?.stats;
+    const total = stats?.totalRequests ?? 0;
+    const failures = stats?.totalFailures ?? 0;
+    const successRate = total ? Math.round(((total - failures) / total) * 100) : null;
+    // Same health read as the admin Combos tab: a live failure streak is
+    // "failing", low success rate is "degraded", never-used is "unused".
+    const status =
+      !combo ? "missing"
+      : total === 0 ? "unused"
+      : (stats?.consecutiveFailures ?? 0) > 0 ? "failing"
+      : successRate !== null && successRate < 90 ? "degraded"
+      : "healthy";
+
+    return {
+      comboName: e.comboName,
+      title: e.title || e.comboName,
+      description: e.description,
+      access: e.access,
+      priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
+      priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
+      status,
+      successRate,
+      avgLatencyMs: stats?.avgLatencyMs ?? 0,
+    };
+  });
   return c.json(entries);
 });
 
