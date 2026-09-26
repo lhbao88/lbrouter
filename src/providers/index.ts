@@ -3,6 +3,7 @@ import anthropic from "./registry/anthropic.js";
 import gemini from "./registry/gemini.js";
 import geminicli from "./registry/geminicli.js";
 import openrouter from "./registry/openrouter.js";
+import cline from "./registry/cline.js";
 import groq from "./registry/groq.js";
 import deepseek from "./registry/deepseek.js";
 import glm from "./registry/glm.js";
@@ -24,6 +25,7 @@ const REGISTRY: RegistryEntry[] = [
   gemini,
   geminicli,
   openrouter,
+  cline,
   groq,
   deepseek,
   glm,
