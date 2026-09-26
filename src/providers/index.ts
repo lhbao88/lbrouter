@@ -4,11 +4,21 @@ import gemini from "./registry/gemini.js";
 import geminicli from "./registry/geminicli.js";
 import openrouter from "./registry/openrouter.js";
 import cline from "./registry/cline.js";
+import requesty from "./registry/requesty.js";
+import chutes from "./registry/chutes.js";
+import deepinfra from "./registry/deepinfra.js";
+import novita from "./registry/novita.js";
+import hyperbolic from "./registry/hyperbolic.js";
+import nebius from "./registry/nebius.js";
 import groq from "./registry/groq.js";
 import together from "./registry/together.js";
 import fireworks from "./registry/fireworks.js";
 import mistral from "./registry/mistral.js";
 import moonshot from "./registry/moonshot.js";
+import sambanova from "./registry/sambanova.js";
+import nvidia from "./registry/nvidia.js";
+import cerebras from "./registry/cerebras.js";
+import githubmodels from "./registry/githubmodels.js";
 import deepseek from "./registry/deepseek.js";
 import glm from "./registry/glm.js";
 import zai from "./registry/zai.js";
@@ -30,11 +40,21 @@ const REGISTRY: RegistryEntry[] = [
   geminicli,
   openrouter,
   cline,
+  requesty,
+  chutes,
+  deepinfra,
+  novita,
+  hyperbolic,
+  nebius,
   groq,
   together,
   fireworks,
   mistral,
   moonshot,
+  sambanova,
+  nvidia,
+  cerebras,
+  githubmodels,
   deepseek,
   glm,
   zai,
