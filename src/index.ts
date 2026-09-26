@@ -47,15 +47,31 @@ app.route("/v1", v1);
 app.route("/api", admin);
 
 /**
- * The user portal is a second single-page app served from /app. Its deep links
- * (e.g. /app#wallet, or a bare /app) must all resolve to its index.html, so a
- * reload on a sub-view does not 404. Served before the dashboard static handler.
+ * Two single-page apps share this origin. The **user portal** is the front door
+ * at `/` — that is what a visitor to the domain should see — and the operator
+ * **admin dashboard** lives at `/admin`.
+ *
+ * Asset paths are absolute and unchanged by where the HTML is served from: the
+ * portal's index.html references `/app/style.css` and `/app/app.js`, and the
+ * admin's references `/dashboard/*`. So the portal assets keep their own `/app/*`
+ * handler (needed whether the page was opened at `/` or `/app`), the admin assets
+ * come from the `public/` static handler, and only which index.html answers `/`
+ * vs `/admin` changed. Both apps route internally by hash/tabs, so no server-side
+ * deep-link handling is required.
  */
 const PORTAL_DIR = fileURLToPath(new URL("../public/portal", import.meta.url));
+
+// Portal assets, addressed as /app/* by its index.html.
 app.use("/app/*", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: (p) => p.replace(/^\/app/, "") || "/" }));
+// The portal is the front door: "/" and the legacy "/app" both open it.
+app.get("/", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/index.html" }));
 app.get("/app", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/index.html" }));
 
-// Dashboard
+// The admin dashboard moves to /admin (its assets stay under /dashboard/*).
+app.get("/admin", serveStatic({ root: PUBLIC_DIR, rewriteRequestPath: () => "/index.html" }));
+app.get("/admin/", serveStatic({ root: PUBLIC_DIR, rewriteRequestPath: () => "/index.html" }));
+
+// Remaining static files (dashboard assets, favicon, …) from public/.
 app.use("/*", serveStatic({ root: PUBLIC_DIR }));
 
 // Any unhandled throw must still return JSON — clients parse error bodies.
