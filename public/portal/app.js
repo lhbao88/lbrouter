@@ -418,6 +418,39 @@ function statusPill(status) {
   return `<span class="status status-${m.cls}"><span class="status-dot"></span>${m.label}</span>`;
 }
 
+/**
+ * The recent-activity strip, mirroring the admin Combos tab: a row of per-call
+ * ticks (green ok / amber slow / red failed) under a success-rate, latency and
+ * TPS summary. Returns "" when there is nothing to show yet.
+ */
+function activityStrip(activity) {
+  if (!activity || !activity.ticks || activity.ticks.length === 0) return "";
+
+  const ticks = activity.ticks
+    .map((t) => {
+      const cls = !t.ok ? "tick-err" : t.latencyMs > 20000 ? "tick-warn" : "tick-ok";
+      return `<span class="tick ${cls}" title="${t.ok ? "ok" : "failed"} · ${t.latencyMs}ms"></span>`;
+    })
+    .join("");
+
+  const rate = activity.successRate;
+  const rateCls = rate === null ? "" : rate >= 90 ? "spark-ok" : rate >= 50 ? "spark-warn" : "spark-err";
+  const lat =
+    activity.avgLatencyMs >= 1000
+      ? `${(activity.avgLatencyMs / 1000).toFixed(2)}s`
+      : `${activity.avgLatencyMs}ms`;
+
+  return `
+    <div class="activity">
+      <div class="activity-head">
+        <span>Status <b class="${rateCls}">${rate === null ? "—" : `${rate}%`}</b></span>
+        <span>Lat. <b>${lat}</b></span>
+        <span>TPS <b>${activity.tps ? `${activity.tps}t/s` : "—"}</b></span>
+      </div>
+      <div class="spark">${ticks}</div>
+    </div>`;
+}
+
 async function renderCatalog(target) {
   const catalog = await api("GET", "/catalog");
   state.catalog = catalog;
@@ -437,6 +470,7 @@ async function renderCatalog(target) {
               : "Free to use"
           }</span>
         </div>
+        ${activityStrip(c.activity)}
       </div>`).join("")
     : `<div class="empty-state"><h3>No models published</h3><p>The operator hasn't shared any models yet. Check back soon.</p></div>`;
 

@@ -416,6 +416,25 @@ a, .linklike {
 
 .field-note { font-size: 12px; margin-top: 0.5rem; }
 
+/* Recent-activity strip, mirroring the admin Combos tab. */
+.activity { margin-top: 0.9rem; }
+.activity-head {
+  display: flex; gap: 1.2rem; align-items: baseline;
+  margin-bottom: 0.4rem; font-size: 11.5px; color: var(--text-dim);
+}
+.activity-head b { color: var(--text); font-weight: 600; margin-left: 0.25rem; font-variant-numeric: tabular-nums; }
+.activity-head b.spark-ok { color: var(--signal); }
+.activity-head b.spark-warn { color: var(--amber); }
+.activity-head b.spark-err { color: var(--rose); }
+.spark { display: flex; gap: 2px; align-items: flex-end; height: 18px; }
+.spark .tick {
+  flex: 1 1 0; min-width: 3px; max-width: 10px; height: 100%;
+  border-radius: 2px; background: var(--ink-600);
+}
+.spark .tick-ok { background: var(--signal-deep); }
+.spark .tick-warn { background: var(--amber); }
+.spark .tick-err { background: var(--rose); }
+
 .tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .tbl th { text-align: left; color: var(--text-faint); font-weight: 500; padding: 0.5rem 0.6rem; border-bottom: 1px solid var(--line-soft); }
 .tbl td { padding: 0.55rem 0.6rem; border-bottom: 1px solid var(--line-soft); color: var(--text-dim); }

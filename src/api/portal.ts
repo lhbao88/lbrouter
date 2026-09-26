@@ -46,6 +46,7 @@ import {
   rotateApiKey,
   deleteApiKey,
   getComboByName,
+  getComboActivity,
 } from "../store/repos.js";
 import type { ApiKeyPolicy } from "../store/repos.js";
 import type { OAuthProviderId, User } from "../types.js";
@@ -249,6 +250,10 @@ portal.patch("/me", async (c) => {
 
 /** The catalogue a user may browse and attach: published, with prices + health. */
 portal.get("/catalog", (c) => {
+  // Recent per-combo activity, keyed by combo name — the same source the admin
+  // Combos tab's sparkline reads, so the portal strip matches it.
+  const activity = getComboActivity(24);
+
   const entries = getPublishedCatalog().map((e) => {
     const combo = getComboByName(e.comboName);
     const stats = combo?.stats;
@@ -264,6 +269,7 @@ portal.get("/catalog", (c) => {
       : successRate !== null && successRate < 90 ? "degraded"
       : "healthy";
 
+    const act = activity[e.comboName];
     return {
       comboName: e.comboName,
       title: e.title || e.comboName,
@@ -272,8 +278,15 @@ portal.get("/catalog", (c) => {
       priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
       priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
       status,
-      successRate,
-      avgLatencyMs: stats?.avgLatencyMs ?? 0,
+      /**
+       * The recent-activity strip, exactly as the admin tab shows it: per-call
+       * ticks (ok + latency), rolling success rate, average latency and TPS. The
+       * portal renders the same sparkline from these so a user sees live health,
+       * not just a one-word label.
+       */
+      activity: act
+        ? { ticks: act.ticks, successRate: act.successRate, avgLatencyMs: act.avgLatencyMs, tps: act.tps }
+        : null,
     };
   });
   return c.json(entries);
