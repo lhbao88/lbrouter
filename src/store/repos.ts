@@ -736,6 +736,7 @@ function rowToApiKey(row: any): ApiKey {
     requestLimit: row.requestLimit ?? null,
     tokenLimit: row.tokenLimit ?? null,
     tokensUsed: row.tokensUsed ?? 0,
+    userId: row.userId ?? null,
     createdAt: row.createdAt,
   };
 }
@@ -747,6 +748,8 @@ export interface ApiKeyPolicy {
   allowedCombos?: string[];
   requestLimit?: number | null;
   tokenLimit?: number | null;
+  /** Owner of the key: a portal user's id, or null/undefined for an operator key. */
+  userId?: string | null;
 }
 
 /** Keep only sane, positive integer limits; anything else means "no limit". */
@@ -790,13 +793,14 @@ export function createApiKey(
   const allowedCombos = normaliseStringList(policy.allowedCombos);
   const requestLimit = normaliseLimit(policy.requestLimit);
   const tokenLimit = normaliseLimit(policy.tokenLimit);
+  const userId = policy.userId ?? null;
 
   db.prepare(`
     INSERT INTO api_keys (
       id, keyHash, label, keyPreview, lastUsedAt, requestCount, enabled,
-      expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, tokensUsed, createdAt
+      expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, tokensUsed, userId, createdAt
     )
-    VALUES (?, ?, ?, ?, NULL, 0, 1, ?, ?, ?, ?, ?, 0, ?)
+    VALUES (?, ?, ?, ?, NULL, 0, 1, ?, ?, ?, ?, ?, 0, ?, ?)
   `).run(
     id,
     keyHash,
@@ -807,6 +811,7 @@ export function createApiKey(
     JSON.stringify(allowedCombos),
     requestLimit,
     tokenLimit,
+    userId,
     now
   );
 
@@ -826,6 +831,7 @@ export function createApiKey(
       requestLimit,
       tokenLimit,
       tokensUsed: 0,
+      userId,
       createdAt: now,
     },
   };
@@ -885,6 +891,23 @@ export function getAllApiKeys(): ApiKey[] {
   const db = getDb();
   const rows = db.prepare("SELECT * FROM api_keys ORDER BY createdAt DESC").all();
   return rows.map(rowToApiKey);
+}
+
+/** The API keys owned by one portal user, newest first. */
+export function getApiKeysByUser(userId: string): ApiKey[] {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM api_keys WHERE userId = ? ORDER BY createdAt DESC")
+    .all(userId);
+  return rows.map(rowToApiKey);
+}
+
+/** One key by id, or null. Used by the portal to check ownership before a change. */
+export function getApiKeyById(id: string): ApiKey | null {
+  const db = getDb();
+  const row = db.prepare("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
+  if (!row) return null;
+  return rowToApiKey(row);
 }
 
 export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
@@ -1003,6 +1026,51 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
   // here — once per upstream call — is what the per-key token cap is meant to
   // measure: the total the key actually caused, not the number of requests.
   addApiKeyTokens(data.apiKeyId ?? null, (data.promptTokens ?? 0) + (data.completionTokens ?? 0));
+
+  /**
+   * Draw down the owning user's credit wallet for a paid combo.
+   *
+   * The one place every upstream call passes through with its token counts, its
+   * combo, and the key that caused it — so it is where per-token billing belongs.
+   * Deferred-required to avoid a static import cycle (userRepos imports repos),
+   * and fully guarded: a billing write must never break a response that already
+   * succeeded upstream, exactly like the token accounting above.
+   */
+  try {
+    if (data.apiKeyId && data.combo) {
+      chargeUsageHook?.(
+        data.apiKeyId,
+        data.combo,
+        data.promptTokens ?? 0,
+        data.completionTokens ?? 0,
+        id
+      );
+    }
+  } catch {
+    /* ignore — never let billing break a delivered response */
+  }
+}
+
+/**
+ * The wallet-debit callback, installed by the portal layer at startup.
+ *
+ * Kept as a hook rather than a direct import so `repos.ts` has no dependency on
+ * `userRepos.ts` (which imports back into `repos.ts`). Null until
+ * {@link setChargeUsageHook} runs, so a build that never loads the portal — a
+ * translation test, say — logs usage without attempting to bill.
+ */
+type ChargeUsageHook = (
+  apiKeyId: string,
+  comboName: string,
+  promptTokens: number,
+  completionTokens: number,
+  usageId: string
+) => void;
+
+let chargeUsageHook: ChargeUsageHook | null = null;
+
+export function setChargeUsageHook(hook: ChargeUsageHook | null): void {
+  chargeUsageHook = hook;
 }
 
 /** A usage row plus the label of the key that made the request, for display. */

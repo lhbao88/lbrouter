@@ -53,6 +53,8 @@
     <button class="tab active" data-tab="connections">Connections</button>
     <button class="tab" data-tab="combos">Combos</button>
     <button class="tab" data-tab="keys">API Keys</button>
+    <button class="tab" data-tab="catalog">Catalog</button>
+    <button class="tab" data-tab="users">Users</button>
     <button class="tab" data-tab="proxies">Proxies</button>
     <button class="tab" data-tab="usage">Usage</button>
   </nav>
@@ -102,6 +104,29 @@
       </div>
       <div class="endpoint-box" id="endpointBox"></div>
       <div id="keysList" class="cards"></div>
+    </section>
+
+    <section id="tab-catalog" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Catalog</h2>
+          <p class="panel-sub">Publish combos to the user portal. A published combo is a "model" your users can attach to a key — free, or paid by the token.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-primary" onclick="showPublishCombo()">Publish a combo</button>
+        </div>
+      </div>
+      <div id="catalogList" class="cards"></div>
+    </section>
+
+    <section id="tab-users" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Users</h2>
+          <p class="panel-sub">Portal accounts. Top up a user's credit, change their role, or disable an account.</p>
+        </div>
+      </div>
+      <div id="usersList" class="cards"></div>
     </section>
 
     <section id="tab-proxies" class="panel">

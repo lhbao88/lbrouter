@@ -1,0 +1,534 @@
+/* brouter developer portal — vanilla JS SPA */
+
+const state = {
+  token: sessionStorage.getItem("brouter_portal_token") || "",
+  me: null,
+  meta: null,
+  keys: [],
+  catalog: [],
+  wallet: null,
+  usage: null,
+  authMode: "login", // "login" | "register"
+};
+
+// ── API ──────────────────────────────────────────────────────────────────
+
+async function api(method, path, body, auth = true) {
+  const headers = {};
+  if (auth && state.token) headers.Authorization = `Bearer ${state.token}`;
+  if (body) headers["Content-Type"] = "application/json";
+
+  const res = await fetch(`/api/portal${path}`, {
+    method,
+    headers,
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+
+  if (res.status === 401 && auth) {
+    sessionStorage.removeItem("brouter_portal_token");
+    state.token = "";
+    showAuth();
+    throw new Error("Session expired — sign in again.");
+  }
+
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  return data;
+}
+
+// The base URL for client requests comes from the portal meta endpoint (no
+// admin auth needed) — falls back to the current origin.
+async function loadMeta() {
+  try {
+    state.meta = await api("GET", "/meta", null, false);
+  } catch {
+    /* fall back to origin below */
+  }
+  if (!state.meta) state.meta = { baseUrl: `${location.origin}/v1` };
+}
+
+// ── Utilities ──────────────────────────────────────────────────────────────
+
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, html) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (html !== undefined) n.innerHTML = html;
+  return n;
+};
+function esc(s) {
+  return String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
+}
+function usd(n) {
+  return `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+function num(n) {
+  return Number(n || 0).toLocaleString();
+}
+function relTime(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  const diff = (Date.now() - d.getTime()) / 1000;
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return d.toLocaleDateString();
+}
+
+function toast(message, isError = false) {
+  const t = el("div", `toast${isError ? " error" : ""}`, esc(message));
+  $("#toasts").appendChild(t);
+  setTimeout(() => t.remove(), 4200);
+}
+
+// ── Auth screen ──────────────────────────────────────────────────────────
+
+const PROVIDER_ICONS = {
+  google:
+    '<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.74 3.27-8.1Z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23Z"/><path fill="#FBBC05" d="M5.84 14.1a6.6 6.6 0 0 1 0-4.2V7.06H2.18a11 11 0 0 0 0 9.88l3.66-2.84Z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84C6.71 7.3 9.14 5.38 12 5.38Z"/></svg>',
+  github:
+    '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 1a11 11 0 0 0-3.48 21.44c.55.1.75-.24.75-.53v-1.86c-3.06.67-3.7-1.47-3.7-1.47-.5-1.28-1.23-1.62-1.23-1.62-1-.68.08-.67.08-.67 1.1.08 1.68 1.14 1.68 1.14.98 1.68 2.57 1.2 3.2.91.1-.71.38-1.2.7-1.47-2.44-.28-5.01-1.22-5.01-5.44 0-1.2.43-2.18 1.13-2.95-.11-.28-.49-1.4.11-2.92 0 0 .93-.3 3.05 1.13a10.6 10.6 0 0 1 5.56 0c2.12-1.43 3.04-1.13 3.04-1.13.6 1.52.22 2.64.11 2.92.7.77 1.13 1.75 1.13 2.95 0 4.23-2.58 5.16-5.03 5.43.4.34.75 1.01.75 2.04v3.03c0 .3.2.64.76.53A11 11 0 0 0 12 1Z"/></svg>',
+};
+
+function renderSocial() {
+  const wrap = $("#socialButtons");
+  wrap.innerHTML = "";
+  const providers = (state.providers && state.providers.social) || [];
+  if (providers.length === 0) {
+    $("#socialDivider").hidden = true;
+    return;
+  }
+  $("#socialDivider").hidden = false;
+  for (const p of providers) {
+    const b = el("button", "social-btn");
+    b.type = "button";
+    b.innerHTML = `${PROVIDER_ICONS[p] || ""}<span>Continue with ${p[0].toUpperCase() + p.slice(1)}</span>`;
+    b.onclick = () => { location.href = `/api/portal/oauth/${p}/start`; };
+    wrap.appendChild(b);
+  }
+}
+
+function showAuth() {
+  $("#auth").classList.remove("hidden");
+  $("#app").classList.add("hidden");
+}
+
+function setAuthMode(mode) {
+  state.authMode = mode;
+  const register = mode === "register";
+  $("#authTitle").textContent = register ? "Create your account" : "Welcome back";
+  $("#authLead").textContent = register
+    ? "Start routing to every model with one key."
+    : "Sign in to manage your keys and credit.";
+  $("#authSubmit").textContent = register ? "Create account" : "Sign in";
+  $("#nameField").hidden = !register;
+  $("#switchPrompt").textContent = register ? "Already have an account?" : "New here?";
+  $("#authToggle").textContent = register ? "Sign in" : "Create an account";
+  $("#authPassword").autocomplete = register ? "new-password" : "current-password";
+  $("#authError").textContent = "";
+}
+
+$("#authToggle").addEventListener("click", () => setAuthMode(state.authMode === "login" ? "register" : "login"));
+
+$("#authForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#authError").textContent = "";
+  const email = $("#authEmail").value.trim();
+  const password = $("#authPassword").value;
+  const displayName = $("#authName").value.trim();
+  try {
+    const path = state.authMode === "register" ? "/register" : "/login";
+    const body = state.authMode === "register" ? { email, password, displayName } : { email, password };
+    const data = await api("POST", path, body, false);
+    onAuthenticated(data.token);
+  } catch (err) {
+    $("#authError").textContent = err.message;
+  }
+});
+
+function onAuthenticated(token) {
+  state.token = token;
+  sessionStorage.setItem("brouter_portal_token", token);
+  $("#auth").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  bootApp();
+}
+
+function logout() {
+  sessionStorage.removeItem("brouter_portal_token");
+  state.token = "";
+  state.me = null;
+  showAuth();
+}
+window.logout = logout;
+
+// ── App shell / navigation ──────────────────────────────────────────────
+
+document.querySelectorAll(".nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => switchView(btn.dataset.view));
+});
+
+function switchView(view) {
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
+  location.hash = view;
+  renderView(view);
+}
+
+async function bootApp() {
+  await loadMeta();
+  try {
+    state.me = await api("GET", "/me");
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  renderRailUser();
+  const initial = (location.hash || "#overview").replace("#", "");
+  switchView(["overview", "keys", "catalog", "usage", "wallet"].includes(initial) ? initial : "overview");
+}
+
+function renderRailUser() {
+  $("#railUser").textContent = state.me?.email || state.me?.displayName || "Signed in";
+}
+
+async function renderView(view) {
+  const target = $(`#view-${view}`);
+  target.innerHTML = '<div class="empty-state">Loading…</div>';
+  try {
+    if (view === "overview") await renderOverview(target);
+    else if (view === "keys") await renderKeys(target);
+    else if (view === "catalog") await renderCatalog(target);
+    else if (view === "usage") await renderUsage(target);
+    else if (view === "wallet") await renderWallet(target);
+  } catch (err) {
+    target.innerHTML = `<div class="empty-state"><h3>Could not load</h3><p>${esc(err.message)}</p></div>`;
+  }
+}
+
+// ── Overview ─────────────────────────────────────────────────────────────
+
+async function renderOverview(target) {
+  state.me = await api("GET", "/me");
+  const m = state.me;
+  const bal = m.wallet.balanceUsd;
+  const [dollars, cents] = usd(bal).replace("$", "").split(".");
+  const spend24 = m.usage.last24.spendUsd;
+  const runway = m.usage.runwayDays;
+  let dotClass = "";
+  let statusText = "Healthy";
+  if (bal <= 0) { dotClass = "empty"; statusText = "Empty"; }
+  else if (runway !== null && runway < 7) { dotClass = "low"; statusText = "Low"; }
+
+  const keys = await api("GET", "/keys");
+  const firstKey = keys[0];
+  const catalog = await api("GET", "/catalog");
+  state.catalog = catalog;
+  const base = state.meta?.baseUrl || `${location.origin}/v1`;
+  const model = catalog[0]?.comboName ? `@${catalog[0].comboName}` : "@combo-name";
+  const keyToken = firstKey ? firstKey.keyPreview : "br_…";
+
+  target.innerHTML = `
+    <div class="view-head">
+      <h2>Hello${m.displayName ? `, ${esc(m.displayName.split(" ")[0])}` : ""}</h2>
+      <p>Your gateway at a glance.</p>
+    </div>
+
+    <div class="hero">
+      <p class="hero-label">Credit remaining</p>
+      <div class="hero-amount">$${esc(dollars)}<span class="cents">.${esc(cents)}</span></div>
+      <div class="hero-meta">
+        <span class="hero-status"><span class="dot ${dotClass}"></span>${statusText}</span>
+        <span>Last 24h · <b>${usd(spend24)}</b></span>
+        <span>Runway · <b>${runway === null ? "—" : `~${runway}d`}</b></span>
+      </div>
+    </div>
+
+    <div class="grid grid-3">
+      <div class="stat"><p class="stat-label">Requests (24h)</p><div class="stat-value">${num(m.usage.last24.requests)}</div><p class="stat-sub">${num(m.usage.last24.failures)} failed</p></div>
+      <div class="stat"><p class="stat-label">Tokens (24h)</p><div class="stat-value">${num(m.usage.last24.promptTokens + m.usage.last24.completionTokens)}</div><p class="stat-sub">in + out</p></div>
+      <div class="stat"><p class="stat-label">Total spend</p><div class="stat-value">${usd(m.usage.total.spendUsd)}</div><p class="stat-sub">${num(m.usage.total.requests)} requests all-time</p></div>
+    </div>
+
+    <div class="panel quickstart">
+      <div class="panel-title">First request${firstKey ? "" : " — create a key to begin"}</div>
+      <pre>curl <span class="tok">${esc(base)}</span>/chat/completions \\
+  -H "Authorization: Bearer <span class="tok">${esc(keyToken)}</span>" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"<span class="tok">${esc(model)}</span>","messages":[{"role":"user","content":"Hello"}]}'</pre>
+    </div>
+  `;
+}
+
+// ── API keys ─────────────────────────────────────────────────────────────
+
+async function renderKeys(target) {
+  const [keys, catalog] = await Promise.all([api("GET", "/keys"), api("GET", "/catalog")]);
+  state.keys = keys;
+  state.catalog = catalog;
+
+  const list = keys.length
+    ? keys.map((k) => keyCard(k)).join("")
+    : `<div class="empty-state"><h3>No keys yet</h3><p>Create a key, attach a model, and start routing.</p></div>`;
+
+  target.innerHTML = `
+    <div class="view-head"><h2>API keys</h2><p>Each key carries the models you attach to it. A key is shown once — copy it then.</p></div>
+    <div class="toolbar"><span></span><button class="btn btn-primary" onclick="openCreateKey()">Create key</button></div>
+    <div class="cards">${list}</div>
+  `;
+}
+
+function keyCard(k) {
+  const combos = (k.allowedCombos || []).length
+    ? k.allowedCombos.map((c) => `<span class="chip">@${esc(c)}</span>`).join("")
+    : `<span class="muted">No models attached — this key can't call anything yet.</span>`;
+  return `
+    <div class="card">
+      <div class="card-row">
+        <div>
+          <h3>${esc(k.label)} ${k.enabled ? "" : '<span class="pill off">disabled</span>'}</h3>
+          <div class="mono muted">${esc(k.keyPreview)}</div>
+        </div>
+        <div style="display:flex;gap:.4rem;flex-wrap:wrap">
+          <button class="btn btn-sm" onclick="openAttach('${esc(k.id)}')">Models</button>
+          <button class="btn btn-sm btn-ghost" onclick="rotateKey('${esc(k.id)}')">Rotate</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteKey('${esc(k.id)}')">Delete</button>
+        </div>
+      </div>
+      <div style="margin-top:.7rem">${combos}</div>
+      <div class="muted" style="margin-top:.7rem;font-size:12.5px">${num(k.requestCount)} requests · last used ${relTime(k.lastUsedAt)}</div>
+    </div>
+  `;
+}
+
+window.openCreateKey = function () {
+  modal({
+    title: "Create an API key",
+    sub: "Give it a name. You can attach models after it's made.",
+    fields: `<label class="field"><span>Label</span><input id="mKeyLabel" placeholder="Production app" autofocus></label>`,
+    confirmLabel: "Create key",
+    onConfirm: async () => {
+      const label = $("#mKeyLabel").value.trim() || "My key";
+      const data = await api("POST", "/keys", { label });
+      closeModal();
+      revealKey(data.key);
+      renderView("keys");
+    },
+  });
+};
+
+function revealKey(key) {
+  modal({
+    title: "Key created",
+    sub: "Copy it now — it will not be shown again.",
+    fields: `<div class="reveal" id="revealKey">${esc(key)}</div>`,
+    confirmLabel: "Copy & close",
+    onConfirm: async () => {
+      try { await navigator.clipboard.writeText(key); toast("Key copied to clipboard"); } catch { /* ignore */ }
+      closeModal();
+    },
+  });
+}
+
+window.openAttach = async function (keyId) {
+  const key = state.keys.find((k) => k.id === keyId);
+  const catalog = state.catalog.length ? state.catalog : await api("GET", "/catalog");
+  state.catalog = catalog;
+  if (!catalog.length) {
+    toast("No models are published yet. Ask the admin to publish a combo.", true);
+    return;
+  }
+  const attached = new Set(key?.allowedCombos || []);
+  const items = catalog.map((c) => `
+    <label class="checkitem">
+      <input type="checkbox" value="${esc(c.comboName)}" ${attached.has(c.comboName) ? "checked" : ""}>
+      <div style="flex:1">
+        <div>${esc(c.title || c.comboName)} <span class="pill ${c.access}">${c.access}</span></div>
+        <div class="muted mono">@${esc(c.comboName)}${c.access === "paid" ? ` · ${usd(c.priceInputPerMTokensUsd)}/${usd(c.priceOutputPerMTokensUsd)} per M in/out` : ""}</div>
+      </div>
+    </label>`).join("");
+
+  modal({
+    title: "Attach models",
+    sub: "The key can call any model checked here, addressed as @name.",
+    fields: `<div class="checklist">${items}</div>`,
+    confirmLabel: "Save",
+    onConfirm: async () => {
+      const chosen = [...document.querySelectorAll(".checklist input:checked")].map((i) => i.value);
+      await api("PATCH", `/keys/${keyId}`, { allowedCombos: chosen });
+      closeModal();
+      toast("Models updated");
+      renderView("keys");
+    },
+  });
+};
+
+window.rotateKey = function (keyId) {
+  confirmModal("Rotate this key?", "The old secret stops working immediately. You'll get a new one to copy.", async () => {
+    const data = await api("POST", `/keys/${keyId}/rotate`);
+    closeModal();
+    revealKey(data.key);
+  });
+};
+
+window.deleteKey = function (keyId) {
+  confirmModal("Delete this key?", "Any app using it will stop working. This can't be undone.", async () => {
+    await api("DELETE", `/keys/${keyId}`);
+    closeModal();
+    toast("Key deleted");
+    renderView("keys");
+  });
+};
+
+// ── Catalog ──────────────────────────────────────────────────────────────
+
+async function renderCatalog(target) {
+  const catalog = await api("GET", "/catalog");
+  state.catalog = catalog;
+  const cards = catalog.length
+    ? catalog.map((c) => `
+      <div class="card">
+        <div class="card-row">
+          <div>
+            <h3>${esc(c.title || c.comboName)}</h3>
+            <div class="mono muted">@${esc(c.comboName)}</div>
+          </div>
+          <span class="pill ${c.access}">${c.access}</span>
+        </div>
+        ${c.description ? `<p class="muted" style="margin:.6rem 0 0">${esc(c.description)}</p>` : ""}
+        ${c.access === "paid"
+          ? `<div class="muted" style="margin-top:.7rem;font-size:12.5px">${usd(c.priceInputPerMTokensUsd)} / M input · ${usd(c.priceOutputPerMTokensUsd)} / M output</div>`
+          : `<div class="muted" style="margin-top:.7rem;font-size:12.5px">Free to use</div>`}
+      </div>`).join("")
+    : `<div class="empty-state"><h3>No models published</h3><p>The operator hasn't shared any models yet. Check back soon.</p></div>`;
+
+  target.innerHTML = `
+    <div class="view-head"><h2>Models</h2><p>Shared model combos you can attach to a key. Call them as <span class="mono">@name</span>.</p></div>
+    <div class="cards grid grid-2">${cards}</div>
+  `;
+}
+
+// ── Usage ────────────────────────────────────────────────────────────────
+
+async function renderUsage(target) {
+  const data = await api("GET", "/usage?hours=168");
+  const s = data.summary;
+  const rows = data.logs.length
+    ? data.logs.map((r) => `
+      <tr>
+        <td>${relTime(r.ts)}</td>
+        <td class="mono">${esc(r.combo ? "@" + r.combo : r.model)}</td>
+        <td class="${r.status >= 200 && r.status < 300 ? "pos" : "neg"}">${r.status}</td>
+        <td class="num">${num(r.promptTokens + r.completionTokens)}</td>
+        <td class="num">${num(r.latencyMs)}ms</td>
+      </tr>`).join("")
+    : `<tr><td colspan="5" class="muted" style="text-align:center;padding:2rem">No requests in the last 7 days.</td></tr>`;
+
+  target.innerHTML = `
+    <div class="view-head"><h2>Usage</h2><p>Your requests over the last 7 days.</p></div>
+    <div class="grid grid-3">
+      <div class="stat"><p class="stat-label">Requests</p><div class="stat-value">${num(s.requests)}</div><p class="stat-sub">${num(s.failures)} failed</p></div>
+      <div class="stat"><p class="stat-label">Tokens</p><div class="stat-value">${num(s.promptTokens + s.completionTokens)}</div><p class="stat-sub">${num(s.promptTokens)} in · ${num(s.completionTokens)} out</p></div>
+      <div class="stat"><p class="stat-label">Spend</p><div class="stat-value">${usd(s.spendMicros / 1e6)}</div><p class="stat-sub">on paid models</p></div>
+    </div>
+    <div class="panel">
+      <div class="panel-title">Recent requests</div>
+      <table class="tbl"><thead><tr><th>When</th><th>Model</th><th>Status</th><th class="num">Tokens</th><th class="num">Latency</th></tr></thead><tbody>${rows}</tbody></table>
+    </div>
+  `;
+}
+
+// ── Wallet ───────────────────────────────────────────────────────────────
+
+async function renderWallet(target) {
+  const w = await api("GET", "/wallet");
+  state.wallet = w;
+  const rows = w.transactions.length
+    ? w.transactions.map((t) => `
+      <tr>
+        <td>${relTime(t.createdAt)}</td>
+        <td>${esc(txLabel(t.type))}</td>
+        <td class="mono muted">${esc(t.ref || "")}</td>
+        <td class="num ${t.amountUsd >= 0 ? "pos" : "neg"}">${t.amountUsd >= 0 ? "+" : ""}${usd(t.amountUsd)}</td>
+        <td class="num">${usd(t.balanceAfterUsd)}</td>
+      </tr>`).join("")
+    : `<tr><td colspan="5" class="muted" style="text-align:center;padding:2rem">No transactions yet.</td></tr>`;
+
+  target.innerHTML = `
+    <div class="view-head"><h2>Wallet</h2><p>Your credit balance and its history.</p></div>
+    <div class="hero">
+      <p class="hero-label">Balance</p>
+      <div class="hero-amount">${usd(w.balanceUsd)}</div>
+      <div class="hero-meta"><span>Need more credit? Ask your operator to top up your account.</span></div>
+    </div>
+    <div class="panel">
+      <div class="panel-title">Transactions</div>
+      <table class="tbl"><thead><tr><th>When</th><th>Type</th><th>Note</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead><tbody>${rows}</tbody></table>
+    </div>
+  `;
+}
+
+function txLabel(type) {
+  return { topup: "Top-up", debit: "Usage", adjustment: "Adjustment", signup_grant: "Welcome credit" }[type] || type;
+}
+
+// ── Modal helpers ──────────────────────────────────────────────────────────
+
+function modal({ title, sub, fields, confirmLabel, onConfirm }) {
+  const root = $("#modalRoot");
+  root.innerHTML = `
+    <div class="modal-backdrop" id="modalBackdrop">
+      <div class="modal" role="dialog" aria-modal="true">
+        <h3>${esc(title)}</h3>
+        ${sub ? `<p class="modal-sub">${esc(sub)}</p>` : ""}
+        <form id="modalForm">${fields}<div class="modal-error" id="modalError"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+            <button type="submit" class="btn btn-primary">${esc(confirmLabel)}</button>
+          </div>
+        </form>
+      </div>
+    </div>`;
+  $("#modalBackdrop").addEventListener("click", (e) => { if (e.target.id === "modalBackdrop") closeModal(); });
+  $("#modalForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("#modalError").textContent = "";
+    try { await onConfirm(); } catch (err) { $("#modalError").textContent = err.message; }
+  });
+}
+
+function confirmModal(title, sub, onConfirm) {
+  modal({ title, sub, fields: "", confirmLabel: "Confirm", onConfirm });
+}
+
+function closeModal() { $("#modalRoot").innerHTML = ""; }
+window.closeModal = closeModal;
+
+// ── Boot ─────────────────────────────────────────────────────────────────
+
+(async function init() {
+  // A social login redirect delivers the token in the URL fragment.
+  if (location.hash.startsWith("#token=")) {
+    const token = decodeURIComponent(location.hash.slice("#token=".length));
+    history.replaceState(null, "", location.pathname);
+    onAuthenticated(token);
+    return;
+  }
+
+  try {
+    state.providers = await api("GET", "/providers", null, false);
+  } catch {
+    state.providers = { social: [] };
+  }
+  renderSocial();
+  setAuthMode("login");
+
+  if (state.token) {
+    $("#auth").classList.add("hidden");
+    $("#app").classList.remove("hidden");
+    bootApp();
+  } else {
+    showAuth();
+  }
+})();

@@ -92,7 +92,98 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 11");
   }
 
+  if (version < 12) {
+    console.log("Running migration 012...");
+    migration012(db);
+    db.pragma("user_version = 12");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Multi-tenant user portal: accounts, social logins, a credit wallet, a ledger,
+ * and a public combo catalogue.
+ *
+ * brouter began as a single-operator tool — one ADMIN_PASSWORD, and API keys the
+ * operator minted for their own apps. This turns it into an API backend end users
+ * sign up for: they register (email/password, Google, GitHub), create their own
+ * `br_...` keys, and attach admin-published combos that may be free or paid. Paid
+ * usage draws down a wallet measured in micro-USD (integer math, so no float
+ * drift on money).
+ *
+ * Every table is additive and every existing row is untouched:
+ *  - `api_keys.userId` is nullable, so an operator key created before this (or by
+ *    the admin dashboard) reads back NULL and behaves exactly as before — no
+ *    wallet, no catalogue restriction.
+ *  - The wallet lives apart from `users` and all money moves through
+ *    `credit_transactions`, so a payment gateway added later only has to insert a
+ *    ledger row and adjust the balance — no schema reshaping.
+ *  - `combo_catalog` is a projection over `combos`, not a replacement: the admin's
+ *    routing config (`combos`) and the public storefront stay decoupled, and a
+ *    combo that is never published simply has no catalogue row.
+ */
+function migration012(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE,
+      passwordHash TEXT,
+      passwordSalt TEXT,
+      displayName TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','admin')),
+      emailVerified INTEGER NOT NULL DEFAULT 0,
+      disabled INTEGER NOT NULL DEFAULT 0,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS user_oauth (
+      provider TEXT NOT NULL CHECK(provider IN ('google','github')),
+      providerUserId TEXT NOT NULL,
+      userId TEXT NOT NULL,
+      email TEXT,
+      createdAt TEXT NOT NULL,
+      PRIMARY KEY (provider, providerUserId)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_oauth_user ON user_oauth(userId);
+
+    CREATE TABLE IF NOT EXISTS wallets (
+      userId TEXT PRIMARY KEY,
+      balanceMicros INTEGER NOT NULL DEFAULT 0,
+      updatedAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS credit_transactions (
+      id TEXT PRIMARY KEY,
+      userId TEXT NOT NULL,
+      amountMicros INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK(type IN ('topup','debit','adjustment','signup_grant')),
+      ref TEXT,
+      balanceAfterMicros INTEGER NOT NULL,
+      createdAt TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_credit_tx_user ON credit_transactions(userId, createdAt);
+
+    CREATE TABLE IF NOT EXISTS combo_catalog (
+      comboName TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      visibility TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','hidden')),
+      access TEXT NOT NULL DEFAULT 'free' CHECK(access IN ('free','paid')),
+      priceInputPerMTokensMicros INTEGER NOT NULL DEFAULT 0,
+      priceOutputPerMTokensMicros INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+  `);
+
+  // NULL userId = an operator/admin key, which is every key that predates the
+  // portal. A user's own keys carry their id, which is what scopes the wallet
+  // gate and the per-user key list.
+  addColumn(db, "api_keys", "userId", "TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(userId)");
 }
 
 /**

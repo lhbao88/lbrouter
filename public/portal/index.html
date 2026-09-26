@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>brouter — developer portal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+
+<!-- ── Auth screen ─────────────────────────────────────────────────────── -->
+<div id="auth" class="auth">
+  <div class="auth-panel">
+    <div class="auth-brand">
+      <span class="logo">br</span>
+      <span>brouter</span>
+    </div>
+    <h1 class="auth-title" id="authTitle">Welcome back</h1>
+    <p class="auth-lead" id="authLead">Sign in to manage your keys and credit.</p>
+
+    <div class="social" id="socialButtons"></div>
+    <div class="divider" id="socialDivider"><span>or with email</span></div>
+
+    <form id="authForm" class="auth-form">
+      <label class="field" id="nameField" hidden>
+        <span>Name</span>
+        <input type="text" id="authName" autocomplete="name" placeholder="Ada Lovelace">
+      </label>
+      <label class="field">
+        <span>Email</span>
+        <input type="email" id="authEmail" autocomplete="email" placeholder="you@example.com" required>
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input type="password" id="authPassword" autocomplete="current-password" placeholder="••••••••" required>
+      </label>
+      <div class="auth-error" id="authError"></div>
+      <button type="submit" class="btn btn-primary btn-block" id="authSubmit">Sign in</button>
+    </form>
+
+    <p class="auth-switch">
+      <span id="switchPrompt">New here?</span>
+      <button type="button" class="linklike" id="authToggle">Create an account</button>
+    </p>
+  </div>
+  <aside class="auth-aside">
+    <div class="aside-inner">
+      <p class="aside-kicker">One endpoint, every model</p>
+      <p class="aside-copy">Point your OpenAI or Anthropic client at brouter, pick a model combo, and pay only for what you route.</p>
+      <pre class="aside-code" aria-hidden="true">curl https://…/v1/chat/completions \
+  -H "Authorization: Bearer br_…" \
+  -d '{"model":"@balanced","messages":[…]}'</pre>
+    </div>
+  </aside>
+</div>
+
+<!-- ── App shell ───────────────────────────────────────────────────────── -->
+<div id="app" class="shell hidden">
+  <aside class="rail">
+    <div class="rail-brand">
+      <span class="logo">br</span>
+      <span>brouter</span>
+    </div>
+    <nav class="rail-nav">
+      <button class="nav-item active" data-view="overview">Overview</button>
+      <button class="nav-item" data-view="keys">API keys</button>
+      <button class="nav-item" data-view="catalog">Models</button>
+      <button class="nav-item" data-view="usage">Usage</button>
+      <button class="nav-item" data-view="wallet">Wallet</button>
+    </nav>
+    <div class="rail-foot">
+      <div class="rail-user" id="railUser"></div>
+      <button class="linklike" onclick="logout()">Sign out</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <section id="view-overview" class="view active"></section>
+    <section id="view-keys" class="view"></section>
+    <section id="view-catalog" class="view"></section>
+    <section id="view-usage" class="view"></section>
+    <section id="view-wallet" class="view"></section>
+  </main>
+</div>
+
+<div id="toasts" class="toasts"></div>
+<div id="modalRoot"></div>
+
+<script src="/app/app.js"></script>
+</body>
+</html>

@@ -549,7 +549,102 @@ export interface ApiKey {
   tokenLimit: number | null;
   /** Running total of prompt+completion tokens, for the tokenLimit check. */
   tokensUsed: number;
+  /**
+   * The portal user who owns this key, or null for an operator/admin key.
+   *
+   * Null is every key that predates the portal and every key the admin dashboard
+   * mints — those have no wallet and no catalogue restriction. A user's own key
+   * carries their id, which scopes the per-user key list and the wallet/credit
+   * gate on paid combos.
+   */
+  userId: string | null;
   createdAt: string;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// User portal (multi-tenant accounts, wallet, catalogue)
+// ────────────────────────────────────────────────────────────────────────────────
+
+export type UserRole = "user" | "admin";
+export type OAuthProviderId = "google" | "github";
+
+export interface User {
+  id: string;
+  /** Lower-cased. Null for an account that only ever signed in with Google/GitHub. */
+  email: string | null;
+  displayName: string;
+  role: UserRole;
+  emailVerified: boolean;
+  disabled: boolean;
+  /** True when a password is set — an OAuth-only account has none. Never the hash itself. */
+  hasPassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A social identity linked to a {@link User}. */
+export interface UserOAuthIdentity {
+  provider: OAuthProviderId;
+  providerUserId: string;
+  userId: string;
+  email: string | null;
+  createdAt: string;
+}
+
+/**
+ * A user's credit balance, in **micro-USD** (1 USD = 1_000_000 micros).
+ *
+ * Integer math on purpose: money in floating point accumulates rounding error
+ * over many small per-request debits. Kept apart from the `users` row so a
+ * payment gateway can post to it through the ledger without touching the profile.
+ */
+export interface Wallet {
+  userId: string;
+  balanceMicros: number;
+  updatedAt: string;
+}
+
+export type CreditTxType = "topup" | "debit" | "adjustment" | "signup_grant";
+
+/**
+ * One immutable entry in the credit ledger — the audit trail every balance change
+ * flows through, and the seam a future payment gateway plugs into (a Stripe
+ * webhook inserts a `topup` row and adjusts the wallet; nothing else changes).
+ */
+export interface CreditTransaction {
+  id: string;
+  userId: string;
+  /** Signed: positive for a top-up/grant, negative for a debit. */
+  amountMicros: number;
+  type: CreditTxType;
+  /** Free-form context: a usage row id, a combo name, or an admin note. */
+  ref: string | null;
+  balanceAfterMicros: number;
+  createdAt: string;
+}
+
+export type CatalogVisibility = "public" | "hidden";
+export type CatalogAccess = "free" | "paid";
+
+/**
+ * A combo published to the user-facing storefront.
+ *
+ * A projection over a `combos` row — it does not affect routing, only whether end
+ * users can see the combo, whether it costs credit, and at what rate. Prices are
+ * micro-USD per million tokens, split input/output so the two halves can be
+ * priced apart the way providers bill them.
+ */
+export interface CatalogEntry {
+  comboName: string;
+  title: string;
+  description: string;
+  visibility: CatalogVisibility;
+  access: CatalogAccess;
+  priceInputPerMTokensMicros: number;
+  priceOutputPerMTokensMicros: number;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface UsageLog {

@@ -104,6 +104,23 @@ export const config = {
   // Logging
   LOG_LEVEL: getEnv("LOG_LEVEL", "info") as "debug" | "info" | "warn" | "error",
 
+  /**
+   * Portal social sign-in. Empty when a provider is not configured, in which case
+   * the portal simply hides that button — email/password still works. These are
+   * public client ids and their paired secrets for an installed web app; the
+   * redirect URI is derived from PUBLIC_URL/HOST at request time.
+   */
+  GOOGLE_CLIENT_ID: getEnv("GOOGLE_CLIENT_ID"),
+  GOOGLE_CLIENT_SECRET: getEnv("GOOGLE_CLIENT_SECRET"),
+  GITHUB_CLIENT_ID: getEnv("GITHUB_CLIENT_ID"),
+  GITHUB_CLIENT_SECRET: getEnv("GITHUB_CLIENT_SECRET"),
+
+  /**
+   * Credit granted to a brand-new account, in USD. 0 means no signup bonus. Lets
+   * an operator hand out a little free trial credit without a manual top-up.
+   */
+  SIGNUP_GRANT_USD: Number(getEnv("SIGNUP_GRANT_USD", "0")) || 0,
+
   // Memory limits
   PROXY_DISPATCHER_MAX: 50, // max cached proxy agents
   DNS_CACHE_TTL_MS: 300_000, // 5 minutes

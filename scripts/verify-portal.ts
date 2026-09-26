@@ -1,0 +1,231 @@
+/**
+ * Regressions for the user portal — accounts, sessions, catalogue, wallet, and
+ * the per-token credit gate on paid combos.
+ *
+ * Runs against a throwaway database (DATA_DIR is redirected before any src
+ * import), so the wallet/ledger assertions are deterministic and the developer's
+ * real data is never touched. Mirrors the style of verify-admin.ts.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const TEMP_DATA_DIR = mkdtempSync(join(tmpdir(), "brouter-portal-"));
+process.env.DATA_DIR = TEMP_DATA_DIR;
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "test-admin-pw";
+
+const { config } = await import("../src/config.js");
+const { app } = await import("../src/index.js");
+const repos = await import("../src/store/repos.js");
+const userRepos = await import("../src/store/userRepos.js");
+const { closeDb } = await import("../src/store/db.js");
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+type JsonResponse = Omit<Response, "json"> & { json(): Promise<any> };
+const ADMIN = { Authorization: `Bearer ${config.ADMIN_PASSWORD}`, "Content-Type": "application/json" };
+
+function portalReq(path: string, init: RequestInit = {}, token?: string): Promise<JsonResponse> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...(init.headers as any) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return app.request(`/api/portal${path}`, { ...init, headers }) as Promise<JsonResponse>;
+}
+function adminReq(path: string, init: RequestInit = {}): Promise<JsonResponse> {
+  return app.request(`/api${path}`, { ...init, headers: { ...ADMIN, ...(init.headers as any) } }) as Promise<JsonResponse>;
+}
+
+// The billing hook is installed by start(); tests import the app without calling
+// start(), so wire it up explicitly.
+userRepos.installBilling();
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 1. Registration + login
+// ────────────────────────────────────────────────────────────────────────────────
+
+const email = "ada@example.com";
+const password = "hunter2hunter2";
+
+let reg = await portalReq("/register", { method: "POST", body: JSON.stringify({ email, password, displayName: "Ada" }) });
+check("register returns 201", reg.status === 201, `got ${reg.status}`);
+let regBody = await reg.json();
+const userToken: string = regBody.token;
+check("register returns a token", typeof userToken === "string" && userToken.length > 20);
+check("register never returns a password/hash", !JSON.stringify(regBody).toLowerCase().includes("passwordhash"));
+
+check(
+  "duplicate email is rejected",
+  (await portalReq("/register", { method: "POST", body: JSON.stringify({ email, password }) })).status === 409
+);
+check(
+  "short password is rejected",
+  (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "b@example.com", password: "short" }) })).status === 400
+);
+
+const login = await portalReq("/login", { method: "POST", body: JSON.stringify({ email, password }) });
+check("login succeeds with the right password", login.status === 200);
+check(
+  "login fails with a wrong password",
+  (await portalReq("/login", { method: "POST", body: JSON.stringify({ email, password: "nope" }) })).status === 401
+);
+check(
+  "login for an unknown email fails the same way (401)",
+  (await portalReq("/login", { method: "POST", body: JSON.stringify({ email: "ghost@example.com", password: "whatever" }) })).status === 401
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 2. Session middleware
+// ────────────────────────────────────────────────────────────────────────────────
+
+check("no token is rejected", (await portalReq("/me")).status === 401);
+check("a garbage token is rejected", (await portalReq("/me", {}, "not.a.token")).status === 401);
+check("a tampered token is rejected", (await portalReq("/me", {}, userToken.slice(0, -3) + "aaa")).status === 401);
+check("the admin password is NOT a portal token", (await portalReq("/me", {}, config.ADMIN_PASSWORD)).status === 401);
+
+const me = await (await portalReq("/me", {}, userToken)).json();
+check("/me returns the wallet", me.wallet && typeof me.wallet.balanceUsd === "number");
+check("new wallet starts at zero", me.wallet.balanceMicros === 0);
+
+const userId: string = regBody.user.id;
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 3. Admin: publish a paid combo, seed a connection so the combo resolves
+// ────────────────────────────────────────────────────────────────────────────────
+
+// A combo needs a real member; use the fake-ollama-style custom path is overkill
+// here — a combo over a registry model is enough for catalogue + gate tests.
+await adminReq("/connections", {
+  method: "POST",
+  body: JSON.stringify({ provider: "openai", label: "test", credentials: { apiKey: "sk-test" } }),
+});
+const comboRes = await adminReq("/combos", {
+  method: "POST",
+  body: JSON.stringify({ name: "paidcombo", strategy: "fallback", models: ["openai/gpt-4o"] }),
+});
+check("combo created for catalogue test", comboRes.status === 201, `got ${comboRes.status}`);
+
+// Publishing a combo that does not exist is refused.
+check(
+  "cannot publish a nonexistent combo",
+  (await adminReq("/catalog/ghostcombo", { method: "PUT", body: JSON.stringify({ access: "free" }) })).status === 404
+);
+
+const pub = await adminReq("/catalog/paidcombo", {
+  method: "PUT",
+  body: JSON.stringify({
+    title: "Paid Combo",
+    access: "paid",
+    visibility: "public",
+    priceInputPerMTokensUsd: 3,
+    priceOutputPerMTokensUsd: 6,
+  }),
+});
+check("publish paid combo succeeds", pub.status === 200);
+const pubBody = await pub.json();
+check("price stored as micro-USD", pubBody.priceInputPerMTokensMicros === 3_000_000, `got ${pubBody.priceInputPerMTokensMicros}`);
+
+// A free combo too, to prove the gate ignores it.
+await adminReq("/combos", { method: "POST", body: JSON.stringify({ name: "freecombo", strategy: "fallback", models: ["openai/gpt-4o"] }) });
+await adminReq("/catalog/freecombo", { method: "PUT", body: JSON.stringify({ access: "free", visibility: "public" }) });
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 4. Portal catalogue + key scoping
+// ────────────────────────────────────────────────────────────────────────────────
+
+const catalog = await (await portalReq("/catalog", {}, userToken)).json();
+check("portal catalogue lists published combos", catalog.length === 2, `got ${catalog.length}`);
+check("catalogue prices are USD", catalog.some((c: any) => c.comboName === "paidcombo" && c.priceInputPerMTokensUsd === 3));
+
+// Create a key and try to attach an unpublished combo — it must be dropped.
+const keyRes = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "app", allowedCombos: ["paidcombo", "freecombo", "secretcombo"] }) }, userToken);
+check("key creation returns the plaintext once", keyRes.status === 201);
+const keyBody = await keyRes.json();
+const plaintextKey: string = keyBody.key;
+check("plaintext key looks like a brouter key", plaintextKey.startsWith("br_"));
+check(
+  "a key cannot scope to an unpublished combo",
+  !keyBody.apiKey.allowedCombos.includes("secretcombo") && keyBody.apiKey.allowedCombos.includes("paidcombo")
+);
+
+// A user cannot touch another user's key.
+const other = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "c@example.com", password: password }) })).json();
+check(
+  "a user cannot see another user's key",
+  (await portalReq(`/keys/${keyBody.apiKey.id}`, { method: "PATCH", body: JSON.stringify({ label: "hijack" }) }, other.token)).status === 404
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 5. Wallet + billing
+// ────────────────────────────────────────────────────────────────────────────────
+
+// Admin tops up 5 USD.
+const topup = await adminReq(`/users/${userId}/credit`, { method: "POST", body: JSON.stringify({ amountUsd: 5, note: "test" }) });
+check("admin top-up succeeds", topup.status === 200);
+check("balance is now 5 USD", (await topup.json()).balanceUsd === 5);
+check("wallet has credit", userRepos.hasCredit(userId) === true);
+
+// Simulate usage on the paid combo through the same hook logUsage uses.
+repos.logUsage({
+  ts: new Date().toISOString(),
+  combo: "paidcombo",
+  model: "openai/gpt-4o",
+  provider: "openai",
+  connectionId: "x",
+  proxyId: null,
+  apiKeyId: keyBody.apiKey.id,
+  status: 200,
+  latencyMs: 100,
+  promptTokens: 1_000_000, // 1M in @ $3
+  completionTokens: 500_000, // 0.5M out @ $6 = $3
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  error: null,
+});
+const walletAfter = userRepos.getWallet(userId);
+// $3 in + $3 out = $6 charged against $5 → clamps to 0.
+check("debit clamps at zero, not negative", walletAfter.balanceMicros === 0, `got ${walletAfter.balanceMicros}`);
+const txs = userRepos.getTransactions(userId);
+check("a debit ledger row was written", txs.some((t) => t.type === "debit"));
+check("credit is now exhausted", userRepos.hasCredit(userId) === false);
+
+// Free combo never debits.
+const before = userRepos.getWallet(userId).balanceMicros;
+repos.logUsage({
+  ts: new Date().toISOString(), combo: "freecombo", model: "openai/gpt-4o", provider: "openai",
+  connectionId: "x", proxyId: null, apiKeyId: keyBody.apiKey.id, status: 200, latencyMs: 10,
+  promptTokens: 1_000_000, completionTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0, error: null,
+});
+check("free combo does not debit", userRepos.getWallet(userId).balanceMicros === before);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 6. Admin guards
+// ────────────────────────────────────────────────────────────────────────────────
+
+check("portal token cannot reach admin endpoints", (await app.request("/api/users", { headers: { Authorization: `Bearer ${userToken}` } })).status === 401);
+check("admin can list users", (await adminReq("/users")).status === 200);
+
+// ────────────────────────────────────────────────────────────────────────────────
+
+console.log(`\n${pass} passed, ${fail} failed`);
+// Close the DB handle before removing the dir, or Windows refuses to delete the
+// still-open SQLite file. Best-effort: a failed cleanup must not fail the run.
+try {
+  closeDb();
+} catch {
+  /* ignore */
+}
+try {
+  rmSync(TEMP_DATA_DIR, { recursive: true, force: true });
+} catch {
+  /* the OS will reap the temp dir eventually */
+}
+if (fail > 0) process.exit(1);

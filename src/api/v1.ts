@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
+import { getCatalogEntry, hasCredit } from "../store/userRepos.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
@@ -195,6 +196,31 @@ async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" |
     const violation = scopeViolation(apiKey, resolved);
     if (violation) {
       return jsonError({ error: { message: violation, type: "permission_error" } }, 403);
+    }
+
+    /**
+     * Credit gate for a portal user's paid combo.
+     *
+     * Only bites when three things line up: the key belongs to a portal user, the
+     * request is for a combo, and that combo is published as `paid`. A free combo,
+     * an operator key (no `userId`), or a direct/bare model all pass untouched — so
+     * the gate never affects the router's original single-operator use. A user
+     * whose wallet has run dry gets a 402 (Payment Required), which is the honest
+     * status: the credential is valid, the balance is not.
+     */
+    if (apiKey.userId && resolved.type === "combo" && resolved.comboName) {
+      const catalog = getCatalogEntry(resolved.comboName);
+      if (catalog?.access === "paid" && !hasCredit(apiKey.userId)) {
+        return jsonError(
+          {
+            error: {
+              message: "Your credit balance is empty. Top up your wallet to keep using paid models.",
+              type: "insufficient_credit",
+            },
+          },
+          402
+        );
+      }
     }
 
     /**

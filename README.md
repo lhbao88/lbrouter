@@ -32,7 +32,34 @@ strategies.
 - **Durable reply state** — Gemini thought signatures and xAI reasoning items are
   cached in the database, so a tool exchange survives a server restart instead of
   failing on its second turn
+- **User portal** — A self-service portal at `/app` where end users register
+  (email/password, Google, or GitHub), create their own API keys, attach
+  admin-published model combos (free or paid), and watch a credit wallet metered
+  in USD. Admins publish combos, set per-token prices, manage users, and top up
+  credit from new **Catalog** and **Users** tabs on the dashboard
 - **Zero-dependency dashboard** — Single-page vanilla JS UI
+
+## User portal
+
+The portal turns brouter into a multi-tenant API backend. It is entirely
+additive — leave it unconfigured and brouter runs exactly as before, admin-only.
+
+- **Accounts** — Users sign up at `/app` with email/password, Google, or GitHub.
+  Auth is built on Node builtins only: `scrypt` password hashing and HMAC-signed
+  session tokens, with hand-rolled OAuth reusing the existing PKCE helpers.
+- **Model catalog** — An admin publishes a combo to the storefront and marks it
+  free or paid, with input/output prices per million tokens. Users attach
+  published combos to their own keys and call them as `@name`.
+- **Credit wallet** — Paid usage is metered per token and drawn down from a
+  per-user credit balance (micro-USD integer math). Every balance change is
+  recorded in a `credit_transactions` ledger, and a request on an empty wallet is
+  refused with `402`. Top-ups are done by the admin in phase 1; the ledger + wallet
+  schema are structured so a payment gateway (Stripe, etc.) can post top-ups later
+  without any schema change.
+- **Config** — See `.env.example`: `SIGNUP_GRANT_USD`, optional
+  `PORTAL_JWT_SECRET`, and `GOOGLE_/GITHUB_CLIENT_ID/SECRET`. Social buttons hide
+  automatically when a provider is not configured. Redirect URIs are
+  `<PUBLIC_URL>/api/portal/oauth/{google,github}/callback`.
 
 ## Quick Start
 

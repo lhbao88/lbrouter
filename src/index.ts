@@ -9,7 +9,9 @@ import { pruneUsageLogs } from "./store/repos.js";
 import { getSettings } from "./settings.js";
 import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
+import portal from "./api/portal.js";
 import { pruneReplayState } from "./store/replayStore.js";
+import { installBilling } from "./store/userRepos.js";
 
 const app = new Hono();
 
@@ -37,9 +39,21 @@ if (config.LOG_LEVEL === "debug") {
 // Health check
 app.get("/health", (c) => c.json({ status: "ok", version: "0.1.0" }));
 
-// Mount API routes before static so they always win
+// Mount API routes before static so they always win. The portal API is mounted
+// under /api/portal, ahead of the admin router so its own session auth applies
+// instead of the admin bearer.
+app.route("/api/portal", portal);
 app.route("/v1", v1);
 app.route("/api", admin);
+
+/**
+ * The user portal is a second single-page app served from /app. Its deep links
+ * (e.g. /app#wallet, or a bare /app) must all resolve to its index.html, so a
+ * reload on a sub-view does not 404. Served before the dashboard static handler.
+ */
+const PORTAL_DIR = fileURLToPath(new URL("../public/portal", import.meta.url));
+app.use("/app/*", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: (p) => p.replace(/^\/app/, "") || "/" }));
+app.get("/app", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/index.html" }));
 
 // Dashboard
 app.use("/*", serveStatic({ root: PUBLIC_DIR }));
@@ -183,6 +197,8 @@ export function start(): void {
 
   // Initialize database (runs migrations)
   getDb();
+  // Wire the wallet-debit hook into the usage-logging path.
+  installBilling();
   startUsagePruning();
 
   server = serve(

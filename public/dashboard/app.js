@@ -158,6 +158,8 @@ document.querySelectorAll(".tab").forEach((tab) => {
       // The ticker only runs while the tab is on screen; see `syncUsageTicker`.
       syncUsageTicker();
     }
+    if (tab.dataset.tab === "catalog") loadCatalog();
+    if (tab.dataset.tab === "users") loadUsers();
   });
 });
 
@@ -2997,7 +2999,6 @@ async function clearUsage() {
 function article(name) {
   return /^[aeiou]/i.test(String(name).trim()) ? "An" : "A";
 }
-
 async function copyText(text, message) {
   try {
     await navigator.clipboard.writeText(text);
@@ -3005,6 +3006,244 @@ async function copyText(text, message) {
   } catch {
     // Clipboard needs a secure context; show the value so it can be copied by hand.
     await Modal.info("Copy this", `<div class="code-block">${Modal.escape(text)}</div>`);
+  }
+}
+
+// ── Catalog (publish combos to the user portal) ──────────────────────────────
+
+let catalogState = [];
+
+async function loadCatalog() {
+  const host = document.getElementById("catalogList");
+  try {
+    catalogState = await apiGet("/catalog");
+  } catch (error) {
+    host.innerHTML = `<div class="empty-state">Could not load the catalog: ${Modal.escape(error.message)}</div>`;
+    return;
+  }
+  renderCatalog();
+}
+
+function renderCatalog() {
+  const host = document.getElementById("catalogList");
+  if (!catalogState.length) {
+    host.innerHTML = `<div class="empty-state"><h3>Nothing published yet</h3><p>Publish a combo to make it a model your portal users can attach to a key.</p></div>`;
+    return;
+  }
+  host.innerHTML = catalogState
+    .map((e) => {
+      const missing = !e.comboExists;
+      const price =
+        e.access === "paid"
+          ? `$${e.priceInputPerMTokensUsd.toFixed(2)} / M in · $${e.priceOutputPerMTokensUsd.toFixed(2)} / M out`
+          : "Free to use";
+      return `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>${Modal.escape(e.title || e.comboName)}
+              <span class="badge ${e.access === "paid" ? "badge-info" : "badge-ok"}">${e.access}</span>
+              ${e.enabled ? "" : '<span class="badge">hidden</span>'}
+              ${missing ? '<span class="badge badge-warn">combo deleted</span>' : ""}
+            </h3>
+            <div class="mono muted">@${Modal.escape(e.comboName)}</div>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-sm" onclick="editCatalog('${Modal.escape(e.comboName)}')">Edit</button>
+            <button class="btn btn-sm btn-ghost" onclick="unpublishCombo('${Modal.escape(e.comboName)}')">Unpublish</button>
+          </div>
+        </div>
+        ${e.description ? `<p class="muted">${Modal.escape(e.description)}</p>` : ""}
+        <div class="muted" style="margin-top:.5rem">${price}</div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function showPublishCombo() {
+  const combos = state.combos.length ? state.combos : await apiGet("/combos");
+  state.combos = combos;
+  const published = new Set(catalogState.map((e) => e.comboName));
+  const options = combos
+    .filter((c) => !published.has(c.name))
+    .map((c) => ({ value: c.name, label: `@${c.name} (${c.strategy})` }));
+  if (!options.length) {
+    Modal.alert("Nothing to publish", "Every combo is already published, or you have no combos yet. Create one on the Combos tab first.");
+    return;
+  }
+  const values = await Modal.form(
+    "Publish a combo",
+    catalogFields({ comboOptions: options }),
+    { submitLabel: "Publish", subtitle: "Users will see this as a model they can attach to a key.", onMount: catalogOnMount }
+  );
+  if (!values) return;
+  await saveCatalog(values.comboName, values);
+}
+
+async function editCatalog(comboName) {
+  const entry = catalogState.find((e) => e.comboName === comboName);
+  if (!entry) return;
+  const values = await Modal.form(
+    `Edit @${comboName}`,
+    catalogFields({ entry }),
+    { submitLabel: "Save", onMount: catalogOnMount }
+  );
+  if (!values) return;
+  await saveCatalog(comboName, values);
+}
+
+/** The shared field spec for publish/edit. Prices are shown in USD per million tokens. */
+function catalogFields({ comboOptions, entry }) {
+  const fields = [];
+  if (comboOptions) {
+    fields.push({ type: "select", name: "comboName", label: "Combo", options: comboOptions });
+  }
+  fields.push(
+    { name: "title", label: "Display title", value: entry?.title || "", placeholder: "e.g. Balanced (fast + smart)" },
+    { type: "textarea", name: "description", label: "Description", rows: 2, value: entry?.description || "" },
+    {
+      type: "select", name: "access", label: "Access",
+      value: entry?.access || "free",
+      options: [{ value: "free", label: "Free" }, { value: "paid", label: "Paid (charge credit)" }],
+    },
+    {
+      type: "select", name: "visibility", label: "Visibility",
+      value: entry?.visibility || "public",
+      options: [{ value: "public", label: "Public — listed to users" }, { value: "hidden", label: "Hidden — not listed" }],
+    },
+    { type: "number", name: "priceIn", label: "Input price (USD per 1M tokens)", value: entry ? entry.priceInputPerMTokensUsd : 0, min: 0, step: "0.01" },
+    { type: "number", name: "priceOut", label: "Output price (USD per 1M tokens)", value: entry ? entry.priceOutputPerMTokensUsd : 0, min: 0, step: "0.01" }
+  );
+  return fields;
+}
+
+/** Grey out the price fields unless access is "paid". */
+function catalogOnMount(body, { fields }) {
+  const sync = () => {
+    const access = body.querySelector('[data-field="access"] select')?.value;
+    const paid = access === "paid";
+    for (const key of ["priceIn", "priceOut"]) {
+      const wrap = fields[key];
+      if (wrap) wrap.style.opacity = paid ? "1" : "0.45";
+      const input = wrap?.querySelector("input");
+      if (input) input.disabled = !paid;
+    }
+  };
+  body.querySelector('[data-field="access"] select')?.addEventListener("change", sync);
+  sync();
+}
+
+async function saveCatalog(comboName, values) {
+  try {
+    await apiPut(`/catalog/${encodeURIComponent(comboName)}`, {
+      title: values.title,
+      description: values.description,
+      access: values.access,
+      visibility: values.visibility,
+      enabled: values.visibility !== "hidden",
+      priceInputPerMTokensUsd: Number(values.priceIn) || 0,
+      priceOutputPerMTokensUsd: Number(values.priceOut) || 0,
+    });
+    Toast.ok(`@${comboName} published.`);
+    await loadCatalog();
+  } catch (error) {
+    Modal.alert("Could not publish", error.message);
+  }
+}
+
+async function unpublishCombo(comboName) {
+  const ok = await Modal.confirm("Unpublish this combo?", `Users will no longer see @${comboName}. Keys already using it keep working until you remove it from them.`, { danger: true, confirmLabel: "Unpublish" });
+  if (!ok) return;
+  try {
+    await apiDelete(`/catalog/${encodeURIComponent(comboName)}`);
+    Toast.ok("Unpublished.");
+    await loadCatalog();
+  } catch (error) {
+    Toast.err(error.message);
+  }
+}
+
+// ── Users (portal accounts) ───────────────────────────────────────────────────
+
+let usersState = [];
+
+async function loadUsers() {
+  const host = document.getElementById("usersList");
+  try {
+    usersState = await apiGet("/users");
+  } catch (error) {
+    host.innerHTML = `<div class="empty-state">Could not load users: ${Modal.escape(error.message)}</div>`;
+    return;
+  }
+  renderUsers();
+}
+
+function renderUsers() {
+  const host = document.getElementById("usersList");
+  if (!usersState.length) {
+    host.innerHTML = `<div class="empty-state"><h3>No portal accounts yet</h3><p>Users appear here once they register at <span class="mono">/app</span>.</p></div>`;
+    return;
+  }
+  host.innerHTML = usersState
+    .map((u) => `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>${Modal.escape(u.displayName || u.email || "User")}
+              ${u.role === "admin" ? '<span class="badge badge-info">admin</span>' : ""}
+              ${u.disabled ? '<span class="badge badge-warn">disabled</span>' : ""}
+            </h3>
+            <div class="muted">${Modal.escape(u.email || "no email (social login)")}</div>
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-sm btn-primary" onclick="topUpUser('${Modal.escape(u.id)}')">Add credit</button>
+            <button class="btn btn-sm" onclick="editUser('${Modal.escape(u.id)}')">Manage</button>
+          </div>
+        </div>
+        <div class="muted" style="margin-top:.5rem">Balance <b>$${u.balanceUsd.toFixed(2)}</b> · joined ${new Date(u.createdAt).toLocaleDateString()}</div>
+      </div>`)
+    .join("");
+}
+
+async function topUpUser(userId) {
+  const user = usersState.find((u) => u.id === userId);
+  const values = await Modal.form(
+    `Add credit — ${user?.email || user?.displayName || "user"}`,
+    [
+      { type: "info", html: `<p class="muted">Current balance: <b>$${(user?.balanceUsd || 0).toFixed(2)}</b>. Enter a positive amount to top up, or a negative amount to deduct.</p>` },
+      { type: "number", name: "amountUsd", label: "Amount (USD)", value: 10, step: "0.01" },
+      { name: "note", label: "Note (optional)", placeholder: "e.g. monthly grant" },
+    ],
+    { submitLabel: "Apply", validate: (v) => (Number(v.amountUsd) ? null : "Enter a non-zero amount.") }
+  );
+  if (!values) return;
+  try {
+    const res = await apiPost(`/users/${userId}/credit`, { amountUsd: Number(values.amountUsd), note: values.note });
+    Toast.ok(`New balance: $${res.balanceUsd.toFixed(2)}`);
+    await loadUsers();
+  } catch (error) {
+    Modal.alert("Could not adjust credit", error.message);
+  }
+}
+
+async function editUser(userId) {
+  const user = usersState.find((u) => u.id === userId);
+  if (!user) return;
+  const values = await Modal.form(
+    `Manage — ${user.email || user.displayName}`,
+    [
+      { type: "select", name: "role", label: "Role", value: user.role, options: [{ value: "user", label: "User" }, { value: "admin", label: "Admin" }] },
+      { type: "select", name: "disabled", label: "Status", value: user.disabled ? "1" : "0", options: [{ value: "0", label: "Active" }, { value: "1", label: "Disabled" }] },
+    ],
+    { submitLabel: "Save" }
+  );
+  if (!values) return;
+  try {
+    await apiPatch(`/users/${userId}`, { role: values.role, disabled: values.disabled === "1" });
+    Toast.ok("User updated.");
+    await loadUsers();
+  } catch (error) {
+    Modal.alert("Could not update user", error.message);
   }
 }
 

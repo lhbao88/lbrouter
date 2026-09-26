@@ -1,0 +1,381 @@
+/**
+ * The user-facing portal API, gated by a session token (NOT the admin password).
+ *
+ * End users register (email/password or Google/GitHub), mint their own `br_...`
+ * keys, attach admin-published combos, and watch their credit wallet. Everything
+ * a user can reach here is scoped to their own account: their keys, their usage,
+ * their wallet — never anyone else's, and never the router's config.
+ *
+ * Mounted at `/api/portal` in `index.ts`. Auth middleware sets `user` on the
+ * context from a valid session token; a handful of routes (register, login, the
+ * OAuth dance, provider list) are public and skip it.
+ */
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { config, publicBaseUrl } from "../config.js";
+import { hashPassword, verifyPassword } from "../auth/password.js";
+import { issueToken, verifyToken } from "../auth/session.js";
+import {
+  availableProviders,
+  beginLogin,
+  completeLogin,
+  isProviderAvailable,
+} from "../auth/socialOauth.js";
+import {
+  getUserById,
+  getUserByEmail,
+  getPasswordHash,
+  createUser,
+  updateUser,
+  findOrCreateOAuthUser,
+  getWallet,
+  adjustWallet,
+  getTransactions,
+  getPublishedCatalog,
+  getCatalogEntry,
+  getUserUsage,
+  getUserUsageLogs,
+  usdToMicros,
+  microsToUsd,
+} from "../store/userRepos.js";
+import {
+  createApiKey,
+  getApiKeysByUser,
+  getApiKeyById,
+  updateApiKey,
+  rotateApiKey,
+  deleteApiKey,
+} from "../store/repos.js";
+import type { ApiKeyPolicy } from "../store/repos.js";
+import type { OAuthProviderId, User } from "../types.js";
+
+type Vars = { Variables: { user: User } };
+const portal = new Hono<Vars>();
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Helpers
+// ────────────────────────────────────────────────────────────────────────────────
+
+async function readJson(c: Context): Promise<Record<string, any> | { __error: string }> {
+  let parsed: unknown;
+  try {
+    parsed = await c.req.json();
+  } catch {
+    return { __error: "Request body must be valid JSON" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { __error: "Request body must be a JSON object" };
+  }
+  return parsed as Record<string, any>;
+}
+function isBodyError(v: any): v is { __error: string } {
+  return typeof v?.__error === "string";
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Public shape of the signed-in user plus wallet, for the portal to render. */
+function meView(user: User) {
+  const wallet = getWallet(user.id);
+  const last24 = getUserUsage(user.id, 24);
+  const allTime = getUserUsage(user.id, 24 * 365 * 20);
+  const spend24Usd = microsToUsd(last24.spendMicros);
+  const balanceUsd = microsToUsd(wallet.balanceMicros);
+  // A crude runway: at the last 24h's burn, how many days of credit remain.
+  const runwayDays = spend24Usd > 0 ? Math.floor(balanceUsd / spend24Usd) : null;
+  return {
+    id: user.id,
+    email: user.email,
+    displayName: user.displayName,
+    role: user.role,
+    hasPassword: user.hasPassword,
+    createdAt: user.createdAt,
+    wallet: { balanceMicros: wallet.balanceMicros, balanceUsd },
+    usage: {
+      last24: { ...last24, spendUsd: spend24Usd },
+      total: { requests: allTime.requests, spendUsd: microsToUsd(allTime.spendMicros) },
+      runwayDays,
+    },
+  };
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Public routes (no session): auth
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** Providers available for social sign-in, so the portal knows which buttons to show. */
+portal.get("/providers", (c) => {
+  return c.json({ social: availableProviders() });
+});
+
+/**
+ * Public connection info the portal shows in its quick-start — the base URL a
+ * client points at. Kept on the portal (not the admin `/api/meta`, which needs
+ * the admin password) so a signed-out visitor's page can render without a 401.
+ */
+portal.get("/meta", (c) => {
+  return c.json({ baseUrl: `${publicBaseUrl()}/v1` });
+});
+
+portal.post("/register", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const email = String(data.email ?? "").trim().toLowerCase();
+  const password = String(data.password ?? "");
+  const displayName = String(data.displayName ?? "").trim();
+
+  if (!EMAIL_RE.test(email)) return c.json({ error: "Enter a valid email address." }, 400);
+  if (password.length < 8) return c.json({ error: "Password must be at least 8 characters." }, 400);
+  if (getUserByEmail(email)) return c.json({ error: "An account with this email already exists." }, 409);
+
+  const passwordHash = await hashPassword(password);
+  const user = createUser({ email, passwordHash, displayName });
+
+  // Optional signup credit, so a new account can try a paid combo without a top-up.
+  if (config.SIGNUP_GRANT_USD > 0) {
+    adjustWallet(user.id, usdToMicros(config.SIGNUP_GRANT_USD), "signup_grant", "signup");
+  }
+
+  return c.json({ token: issueToken(user), user: meView(user) }, 201);
+});
+
+portal.post("/login", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const email = String(data.email ?? "").trim().toLowerCase();
+  const password = String(data.password ?? "");
+
+  const user = getUserByEmail(email);
+  const hash = user ? getPasswordHash(user.id) : null;
+
+  // Run a verify even when the user is unknown, so a missing account and a wrong
+  // password take about the same time — no account-enumeration oracle.
+  const ok = hash ? await verifyPassword(password, hash) : await verifyPassword(password, "0".repeat(32) + ":" + "0".repeat(128));
+
+  if (!user || !hash || !ok) return c.json({ error: "Wrong email or password." }, 401);
+  if (user.disabled) return c.json({ error: "This account is disabled." }, 403);
+
+  return c.json({ token: issueToken(user), user: meView(user) });
+});
+
+// ── Social OAuth ─────────────────────────────────────────────────────────────
+
+portal.get("/oauth/:provider/start", (c) => {
+  const provider = c.req.param("provider") as OAuthProviderId;
+  if (provider !== "google" && provider !== "github") return c.json({ error: "Unknown provider" }, 404);
+  const begun = beginLogin(provider);
+  if (!begun) return c.json({ error: `${provider} sign-in is not configured.` }, 404);
+  return c.redirect(begun.url);
+});
+
+/**
+ * OAuth redirect target. Finishes the login, then bounces to the portal with the
+ * session token in the URL fragment (`/app#token=…`), which the SPA reads and
+ * stores. A fragment never reaches the server or the logs.
+ */
+portal.get("/oauth/:provider/callback", async (c) => {
+  const provider = c.req.param("provider") as OAuthProviderId;
+  if (provider !== "google" && provider !== "github") return c.html(errorPage("Unknown provider"));
+
+  const code = c.req.query("code");
+  const state = c.req.query("state");
+  const err = c.req.query("error_description") || c.req.query("error");
+  if (err) return c.html(errorPage(err));
+  if (!code || !state) return c.html(errorPage("Missing code or state"));
+
+  try {
+    const profile = await completeLogin(provider, code, state);
+    const user = findOrCreateOAuthUser(provider, profile.providerUserId, profile.email, profile.displayName);
+    if (user.disabled) return c.html(errorPage("This account is disabled."));
+    const token = issueToken(user);
+    // Redirect with the token in the fragment; the portal app stores it and cleans the URL.
+    return c.redirect(`${publicBaseUrl()}/app#token=${encodeURIComponent(token)}`);
+  } catch (error: any) {
+    return c.html(errorPage(error.message || "Sign-in failed"));
+  }
+});
+
+function errorPage(message: string): string {
+  const safe = String(message).replace(/[<>&]/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[ch]!));
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Sign-in failed</title>
+<style>body{font-family:system-ui;background:#0b0d12;color:#e6e9ef;display:grid;place-items:center;height:100vh;margin:0}
+.card{max-width:28rem;padding:2rem;text-align:center}a{color:#7aa2ff}</style></head>
+<body><div class="card"><h1>Sign-in failed</h1><p>${safe}</p><p><a href="/app">Return to the portal</a></p></div></body></html>`;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Session middleware — everything below requires a valid token
+// ────────────────────────────────────────────────────────────────────────────────
+
+portal.use("*", async (c, next) => {
+  if (c.req.method === "OPTIONS") return next();
+  const path = c.req.path;
+  // Public routes handled above are matched before this middleware would run for
+  // them because Hono runs matching middleware in order; but /oauth and the auth
+  // routes are declared above, so anything reaching here is a guarded route.
+  const auth = c.req.header("Authorization");
+  const token = auth?.startsWith("Bearer ") ? auth.slice(7) : null;
+  const session = token ? verifyToken(token) : null;
+  if (!session) return c.json({ error: "Sign in to continue." }, 401);
+
+  const user = getUserById(session.userId);
+  if (!user) return c.json({ error: "Account no longer exists." }, 401);
+  if (user.disabled) return c.json({ error: "This account is disabled." }, 403);
+
+  c.set("user", user);
+  await next();
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Guarded routes
+// ────────────────────────────────────────────────────────────────────────────────
+
+portal.get("/me", (c) => c.json(meView(c.get("user"))));
+
+portal.patch("/me", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const user = c.get("user");
+  const patch: { displayName?: string } = {};
+  if (typeof data.displayName === "string") patch.displayName = data.displayName.trim();
+  const updated = updateUser(user.id, patch) ?? user;
+  return c.json(meView(updated));
+});
+
+/** The catalogue a user may browse and attach: published, with prices. */
+portal.get("/catalog", (c) => {
+  const entries = getPublishedCatalog().map((e) => ({
+    comboName: e.comboName,
+    title: e.title || e.comboName,
+    description: e.description,
+    access: e.access,
+    priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
+    priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
+  }));
+  return c.json(entries);
+});
+
+// ── API keys (scoped to the user) ──────────────────────────────────────────────
+
+/** Only combos the user is actually allowed to attach — the published set. */
+function allowedComboNames(): Set<string> {
+  return new Set(getPublishedCatalog().map((e) => e.comboName));
+}
+
+/**
+ * Filter a requested combo list down to what the user may attach. A combo not in
+ * the published catalogue is dropped rather than erroring, so a stale client
+ * cannot grant itself access to a hidden or unpublished combo.
+ */
+function sanitizeCombos(requested: unknown): string[] {
+  if (!Array.isArray(requested)) return [];
+  const allowed = allowedComboNames();
+  return [...new Set(requested.filter((v): v is string => typeof v === "string" && allowed.has(v)))];
+}
+
+function keyView(key: { id: string; label: string; keyPreview: string; enabled: boolean; allowedCombos: string[]; requestCount: number; lastUsedAt: string | null; createdAt: string }) {
+  return {
+    id: key.id,
+    label: key.label,
+    keyPreview: key.keyPreview,
+    enabled: key.enabled,
+    allowedCombos: key.allowedCombos,
+    requestCount: key.requestCount,
+    lastUsedAt: key.lastUsedAt,
+    createdAt: key.createdAt,
+  };
+}
+
+portal.get("/keys", (c) => {
+  const user = c.get("user");
+  return c.json(getApiKeysByUser(user.id).map(keyView));
+});
+
+portal.post("/keys", async (c) => {
+  const user = c.get("user");
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const policy: ApiKeyPolicy = {
+    userId: user.id,
+    // A user's key is always scoped to combos — it can never call a bare model or
+    // a combo the operator has not published to the catalogue.
+    allowedCombos: sanitizeCombos(data.allowedCombos),
+  };
+  const label = String(data.label ?? "").trim() || "My key";
+  const { key, apiKey } = createApiKey(label, policy);
+  // The plaintext key is returned exactly once.
+  return c.json({ key, apiKey: keyView(apiKey) }, 201);
+});
+
+/** Confirm a key is this user's before any mutation. */
+function ownedKey(c: Context, id: string): { id: string; userId: string | null } | null {
+  const key = getApiKeyById(id);
+  const user = c.get("user") as User;
+  if (!key || key.userId !== user.id) return null;
+  return key;
+}
+
+portal.patch("/keys/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!ownedKey(c, id)) return c.json({ error: "API key not found" }, 404);
+
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const patch: any = {};
+  if (typeof data.label === "string") patch.label = data.label.trim();
+  if (typeof data.enabled === "boolean") patch.enabled = data.enabled;
+  if ("allowedCombos" in data) patch.allowedCombos = sanitizeCombos(data.allowedCombos);
+
+  const updated = updateApiKey(id, patch);
+  if (!updated) return c.json({ error: "API key not found" }, 404);
+  return c.json(keyView(updated));
+});
+
+portal.post("/keys/:id/rotate", (c) => {
+  const id = c.req.param("id");
+  if (!ownedKey(c, id)) return c.json({ error: "API key not found" }, 404);
+  const rotated = rotateApiKey(id);
+  if (!rotated) return c.json({ error: "API key not found" }, 404);
+  return c.json({ key: rotated.key, apiKey: keyView(rotated.apiKey) });
+});
+
+portal.delete("/keys/:id", (c) => {
+  const id = c.req.param("id");
+  if (!ownedKey(c, id)) return c.json({ error: "API key not found" }, 404);
+  deleteApiKey(id);
+  return c.json({ success: true });
+});
+
+// ── Usage + wallet ───────────────────────────────────────────────────────────
+
+portal.get("/usage", (c) => {
+  const user = c.get("user");
+  const hours = Number(c.req.query("hours")) || 24 * 7;
+  return c.json({
+    summary: getUserUsage(user.id, hours),
+    logs: getUserUsageLogs(user.id, 100),
+  });
+});
+
+portal.get("/wallet", (c) => {
+  const user = c.get("user");
+  const wallet = getWallet(user.id);
+  return c.json({
+    balanceMicros: wallet.balanceMicros,
+    balanceUsd: microsToUsd(wallet.balanceMicros),
+    transactions: getTransactions(user.id, 50).map((t) => ({
+      id: t.id,
+      amountUsd: microsToUsd(t.amountMicros),
+      type: t.type,
+      ref: t.ref,
+      balanceAfterUsd: microsToUsd(t.balanceAfterMicros),
+      createdAt: t.createdAt,
+    })),
+  });
+});
+
+export default portal;

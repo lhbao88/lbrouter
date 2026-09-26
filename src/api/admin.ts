@@ -49,6 +49,21 @@ import {
   validatePrefix,
   prefixFor,
 } from "../providers/prefix.js";
+import {
+  getAllUsers,
+  getUserById,
+  updateUser,
+  countAdmins,
+  getWallet,
+  adjustWallet,
+  getTransactions,
+  getAllCatalog,
+  getCatalogEntry,
+  upsertCatalogEntry,
+  deleteCatalogEntry,
+  usdToMicros,
+  microsToUsd,
+} from "../store/userRepos.js";
 
 const admin = new Hono();
 
@@ -1617,6 +1632,148 @@ admin.get("/stats", (c) => {
     keys: getAllApiKeys().filter((k) => k.enabled).length,
     usage: getUsageSummary(24).totals,
   });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Combo catalogue (what portal users can see and buy)
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** Publicly shaped catalogue row: prices in USD, plus whether the combo still exists. */
+function catalogView(e: ReturnType<typeof getAllCatalog>[number]) {
+  return {
+    comboName: e.comboName,
+    title: e.title,
+    description: e.description,
+    visibility: e.visibility,
+    access: e.access,
+    priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
+    priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
+    priceInputPerMTokensMicros: e.priceInputPerMTokensMicros,
+    priceOutputPerMTokensMicros: e.priceOutputPerMTokensMicros,
+    enabled: e.enabled,
+    comboExists: getComboByName(e.comboName) !== null,
+    createdAt: e.createdAt,
+    updatedAt: e.updatedAt,
+  };
+}
+
+admin.get("/catalog", (c) => c.json(getAllCatalog().map(catalogView)));
+
+/**
+ * Publish or update a combo in the storefront.
+ *
+ * The combo must already exist in `combos` — the catalogue is a projection, not a
+ * place to invent routing. Prices are accepted as USD per million tokens (what
+ * the admin form shows) and stored as micro-USD.
+ */
+admin.put("/catalog/:combo", async (c) => {
+  const comboName = c.req.param("combo");
+  if (!getComboByName(comboName)) {
+    return c.json({ error: `No combo named '${comboName}'. Create the combo first, then publish it.` }, 404);
+  }
+
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const access = data.access === "paid" ? "paid" : data.access === "free" ? "free" : undefined;
+  const visibility = data.visibility === "hidden" ? "hidden" : data.visibility === "public" ? "public" : undefined;
+
+  const entry = upsertCatalogEntry(comboName, {
+    title: typeof data.title === "string" ? data.title.trim() : undefined,
+    description: typeof data.description === "string" ? data.description.trim() : undefined,
+    access,
+    visibility,
+    enabled: typeof data.enabled === "boolean" ? data.enabled : undefined,
+    priceInputPerMTokensMicros:
+      data.priceInputPerMTokensUsd !== undefined ? usdToMicros(Number(data.priceInputPerMTokensUsd)) : undefined,
+    priceOutputPerMTokensMicros:
+      data.priceOutputPerMTokensUsd !== undefined ? usdToMicros(Number(data.priceOutputPerMTokensUsd)) : undefined,
+  });
+  return c.json(catalogView(entry));
+});
+
+admin.delete("/catalog/:combo", (c) => {
+  if (!deleteCatalogEntry(c.req.param("combo"))) {
+    return c.json({ error: "Catalogue entry not found" }, 404);
+  }
+  return c.json({ success: true });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Portal users
+// ────────────────────────────────────────────────────────────────────────────────
+
+function userView(u: ReturnType<typeof getAllUsers>[number]) {
+  const wallet = getWallet(u.id);
+  return {
+    id: u.id,
+    email: u.email,
+    displayName: u.displayName,
+    role: u.role,
+    disabled: u.disabled,
+    hasPassword: u.hasPassword,
+    balanceUsd: microsToUsd(wallet.balanceMicros),
+    balanceMicros: wallet.balanceMicros,
+    createdAt: u.createdAt,
+  };
+}
+
+admin.get("/users", (c) => c.json(getAllUsers().map(userView)));
+
+admin.get("/users/:id", (c) => {
+  const user = getUserById(c.req.param("id"));
+  if (!user) return c.json({ error: "User not found" }, 404);
+  return c.json({ ...userView(user), transactions: getTransactions(user.id, 50) });
+});
+
+admin.patch("/users/:id", async (c) => {
+  const id = c.req.param("id");
+  const user = getUserById(id);
+  if (!user) return c.json({ error: "User not found" }, 404);
+
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  // Never let the last active admin be demoted or disabled — it would lock the
+  // operator out of their own management surface.
+  const wouldRemoveAdmin =
+    (data.role === "user" || data.disabled === true) && user.role === "admin";
+  if (wouldRemoveAdmin && countAdmins() <= 1) {
+    return c.json({ error: "Cannot demote or disable the last admin." }, 400);
+  }
+
+  const patch: { displayName?: string; role?: "user" | "admin"; disabled?: boolean } = {};
+  if (typeof data.displayName === "string") patch.displayName = data.displayName;
+  if (data.role === "user" || data.role === "admin") patch.role = data.role;
+  if (typeof data.disabled === "boolean") patch.disabled = data.disabled;
+
+  const updated = updateUser(id, patch);
+  return c.json(userView(updated!));
+});
+
+/**
+ * Manual credit top-up or adjustment (phase-1 billing).
+ *
+ * `amountUsd` may be negative to claw back credit. Every change flows through the
+ * ledger, so a future payment gateway posting a `topup` row is the same operation
+ * with a different `type`.
+ */
+admin.post("/users/:id/credit", async (c) => {
+  const id = c.req.param("id");
+  const user = getUserById(id);
+  if (!user) return c.json({ error: "User not found" }, 404);
+
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const amountUsd = Number(data.amountUsd);
+  if (!Number.isFinite(amountUsd) || amountUsd === 0) {
+    return c.json({ error: "'amountUsd' must be a non-zero number" }, 400);
+  }
+  const type = amountUsd >= 0 ? "topup" : "adjustment";
+  const ref = typeof data.note === "string" && data.note.trim() ? data.note.trim() : "admin";
+  const balance = adjustWallet(id, usdToMicros(amountUsd), type, ref);
+  return c.json({ balanceMicros: balance, balanceUsd: microsToUsd(balance) });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────
