@@ -12,8 +12,7 @@
  */
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { config } from "../config.js";
-import { resolvedPublicUrl } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd } from "../settings.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import { issueToken, verifyToken } from "../auth/session.js";
 import {
@@ -134,8 +133,10 @@ portal.post("/register", async (c) => {
   const user = createUser({ email, passwordHash, displayName });
 
   // Optional signup credit, so a new account can try a paid combo without a top-up.
-  if (config.SIGNUP_GRANT_USD > 0) {
-    adjustWallet(user.id, usdToMicros(config.SIGNUP_GRANT_USD), "signup_grant", "signup");
+  // Optional signup credit, so a new account can try a paid combo without a top-up.
+  const grant = signupGrantUsd();
+  if (grant > 0) {
+    adjustWallet(user.id, usdToMicros(grant), "signup_grant", "signup");
   }
 
   return c.json({ token: issueToken(user), user: meView(user) }, 201);

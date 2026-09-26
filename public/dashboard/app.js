@@ -2572,33 +2572,44 @@ async function showSettings() {
     return;
   }
 
-  const fields = schema.map((def) => ({
-    name: def.key,
-    label: def.unit ? `${def.label} (${def.unit})` : def.label,
-    type:
-      def.type === "number" ? "number"
-      : def.type === "string" ? "text"
-      : "select",
-    placeholder: def.placeholder || "",
-    // A select stores strings; a boolean is rendered as a two-option select, so
-    // its stored true/false has to become "true"/"false" to preselect it.
-    value:
-      def.type === "boolean"
-        ? String(current[def.key] ?? def.default)
-        : current[def.key] ?? def.default,
-    ...(def.type === "boolean"
-      ? { options: [{ value: "true", label: "On" }, { value: "false", label: "Off" }] }
-      : def.type === "select"
-      ? { options: def.options ?? [] }
-      : def.type === "string"
-      ? {}
-      : { min: def.min, max: def.max, step: 1 }),
-    hint:
-      Modal.escape(def.help) +
-      (def.type === "number" && def.min !== undefined
-        ? ` <span class="mono">${def.min}–${def.max}</span>`
-        : ""),
-  }));
+  // Build the field list, inserting an "info" heading whenever the group changes
+  // so the portal/social settings read as their own section.
+  const fields = [];
+  let lastGroup = null;
+  for (const def of schema) {
+    const group = def.group || "General";
+    if (group !== lastGroup) {
+      fields.push({ type: "info", html: `<h4 class="settings-group">${Modal.escape(group)}</h4>` });
+      lastGroup = group;
+    }
+    fields.push({
+      name: def.key,
+      label: def.unit ? `${def.label} (${def.unit})` : def.label,
+      type:
+        def.type === "number" ? "number"
+        : def.type === "string" ? (def.secret ? "password" : "text")
+        : "select",
+      placeholder: def.placeholder || "",
+      // A select stores strings; a boolean is rendered as a two-option select, so
+      // its stored true/false has to become "true"/"false" to preselect it.
+      value:
+        def.type === "boolean"
+          ? String(current[def.key] ?? def.default)
+          : current[def.key] ?? def.default,
+      ...(def.type === "boolean"
+        ? { options: [{ value: "true", label: "On" }, { value: "false", label: "Off" }] }
+        : def.type === "select"
+        ? { options: def.options ?? [] }
+        : def.type === "string"
+        ? {}
+        : { min: def.min, max: def.max, step: 1 }),
+      hint:
+        Modal.escape(def.help) +
+        (def.type === "number" && def.min !== undefined
+          ? ` <span class="mono">${def.min}–${def.max}</span>`
+          : ""),
+    });
+  }
 
   const values = await Modal.form("Settings", fields, {
     subtitle: "Applied immediately — no restart needed.",
@@ -2632,8 +2643,12 @@ async function showSettings() {
   }
 
   try {
-    const saved = await apiPatch("/settings", patch);
-    state.meta = { ...state.meta, settings: saved };
+    await apiPatch("/settings", patch);
+    // Re-fetch /meta rather than merging just the settings back: publicUrl feeds
+    // baseUrl, chatCompletionsUrl and the rest of the example URLs, so a partial
+    // merge would save the value but leave every code sample on the old domain.
+    state.meta = await apiGet("/meta");
+    renderKeys();
     Toast.ok("Settings saved.");
   } catch (error) {
     Toast.err(error.message);

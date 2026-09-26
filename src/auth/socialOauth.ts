@@ -12,7 +12,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { config } from "../config.js";
-import { resolvedPublicUrl } from "../settings.js";
+import { resolvedPublicUrl, resolvedSocialAuth } from "../settings.js";
 import { generatePKCE, buildAuthUrl } from "../oauth/pkce.js";
 import type { OAuthProviderId } from "../types.js";
 
@@ -25,30 +25,55 @@ interface ProviderConfig {
   usesPkce: boolean;
 }
 
-function providerConfig(provider: OAuthProviderId): ProviderConfig | null {
+/**
+ * Where a provider's credentials come from: the admin Settings tab first, then
+ * the `.env` fallback for a deployment that prefers to configure it there.
+ *
+ * The settings toggle is authoritative — a provider turned off in the dashboard
+ * is off even if its env vars are set — so an operator can disable a button
+ * without deleting credentials. Env-only setups (no settings written) still work
+ * because the settings default is "off with empty strings", which falls through
+ * to the env values here.
+ */
+function credentials(provider: OAuthProviderId): { clientId: string; clientSecret: string } | null {
+  const social = resolvedSocialAuth();
+
   if (provider === "google") {
-    if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET) return null;
+    if (social.google.enabled) return { clientId: social.google.clientId, clientSecret: social.google.clientSecret };
+    // No settings written, but env is present: honour the env-based config.
+    if (!social.google.clientId && config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET) {
+      return { clientId: config.GOOGLE_CLIENT_ID, clientSecret: config.GOOGLE_CLIENT_SECRET };
+    }
+    return null;
+  }
+
+  if (social.github.enabled) return { clientId: social.github.clientId, clientSecret: social.github.clientSecret };
+  if (!social.github.clientId && config.GITHUB_CLIENT_ID && config.GITHUB_CLIENT_SECRET) {
+    return { clientId: config.GITHUB_CLIENT_ID, clientSecret: config.GITHUB_CLIENT_SECRET };
+  }
+  return null;
+}
+
+function providerConfig(provider: OAuthProviderId): ProviderConfig | null {
+  const creds = credentials(provider);
+  if (!creds) return null;
+
+  if (provider === "google") {
     return {
-      clientId: config.GOOGLE_CLIENT_ID,
-      clientSecret: config.GOOGLE_CLIENT_SECRET,
+      ...creds,
       authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
       tokenUrl: "https://oauth2.googleapis.com/token",
       scopes: ["openid", "email", "profile"],
       usesPkce: true,
     };
   }
-  if (provider === "github") {
-    if (!config.GITHUB_CLIENT_ID || !config.GITHUB_CLIENT_SECRET) return null;
-    return {
-      clientId: config.GITHUB_CLIENT_ID,
-      clientSecret: config.GITHUB_CLIENT_SECRET,
-      authorizeUrl: "https://github.com/login/oauth/authorize",
-      tokenUrl: "https://github.com/login/oauth/access_token",
-      scopes: ["read:user", "user:email"],
-      usesPkce: false,
-    };
-  }
-  return null;
+  return {
+    ...creds,
+    authorizeUrl: "https://github.com/login/oauth/authorize",
+    tokenUrl: "https://github.com/login/oauth/access_token",
+    scopes: ["read:user", "user:email"],
+    usesPkce: false,
+  };
 }
 
 /** Which social providers are configured, for the portal to render buttons. */

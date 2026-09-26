@@ -27,9 +27,20 @@ export interface SettingDef {
   max?: number;
   unit?: string;
   placeholder?: string;
+  /**
+   * A secret whose stored value must never be sent back to the browser.
+   * {@link getEffectiveSettings} replaces a set one with {@link SECRET_MASK}; a
+   * PATCH carrying that mask is treated as "unchanged" so the real value stays.
+   */
+  secret?: boolean;
+  /** Groups fields under a heading in the settings form. */
+  group?: string;
   /** For `select`: the allowed values, in the order the dashboard lists them. */
   options?: SettingOption[];
 }
+
+/** Shown in place of a stored secret, so the dashboard never receives the real one. */
+export const SECRET_MASK = "••••••••";
 
 export const SETTING_DEFS: SettingDef[] = [
   {
@@ -39,6 +50,7 @@ export const SETTING_DEFS: SettingDef[] = [
     type: "string",
     default: "",
     placeholder: "https://api.trolygv.com",
+    group: "General",
   },
   {
     key: "requestTimeoutMs",
@@ -49,6 +61,7 @@ export const SETTING_DEFS: SettingDef[] = [
     min: 5_000,
     max: 900_000,
     unit: "ms",
+    group: "General",
   },
   {
     key: "streamTimeoutMs",
@@ -59,6 +72,7 @@ export const SETTING_DEFS: SettingDef[] = [
     min: 5_000,
     max: 900_000,
     unit: "ms",
+    group: "General",
   },
   {
     key: "balanceMode",
@@ -66,6 +80,7 @@ export const SETTING_DEFS: SettingDef[] = [
     help: "How the router picks among several accounts of the same provider. Priority follows the per-account priority number strictly (lowest first); Weighted shares traffic by weight; Round-robin rotates evenly; Least latency prefers the fastest-responding account. Every mode falls through to the next account when one fails.",
     type: "select",
     default: "weighted",
+    group: "General",
     options: [
       { value: "weighted", label: "Weighted — share by capacity" },
       { value: "priority", label: "Priority — strict account order" },
@@ -82,6 +97,7 @@ export const SETTING_DEFS: SettingDef[] = [
     min: 0,
     max: 6,
     unit: "halvings",
+    group: "General",
   },
   {
     key: "usageRetentionDays",
@@ -92,6 +108,74 @@ export const SETTING_DEFS: SettingDef[] = [
     min: 0,
     max: 365,
     unit: "days",
+    group: "General",
+  },
+
+  // ── User portal: signups & social login ─────────────────────────────────────
+  {
+    key: "signupGrantUsd",
+    label: "Signup credit",
+    help: "Credit (USD) given to a brand-new account, so it can try a paid model before a top-up. 0 means no signup bonus.",
+    type: "number",
+    default: 0,
+    min: 0,
+    max: 1000,
+    unit: "USD",
+    group: "User portal",
+  },
+  {
+    key: "googleAuthEnabled",
+    label: "Google sign-in",
+    help: "Show the 'Continue with Google' button on the portal. Requires the Google client ID and secret below to be set.",
+    type: "boolean",
+    default: false,
+    group: "User portal",
+  },
+  {
+    key: "googleClientId",
+    label: "Google client ID",
+    help: "OAuth client ID from Google Cloud Console. Authorized redirect URI: <Public URL>/api/portal/oauth/google/callback",
+    type: "string",
+    default: "",
+    placeholder: "1234-abc.apps.googleusercontent.com",
+    group: "User portal",
+  },
+  {
+    key: "googleClientSecret",
+    label: "Google client secret",
+    help: "The paired client secret. Stored encrypted-at-rest is not applied, but it is never sent back to this form once set.",
+    type: "string",
+    default: "",
+    secret: true,
+    placeholder: "GOCSPX-…",
+    group: "User portal",
+  },
+  {
+    key: "githubAuthEnabled",
+    label: "GitHub sign-in",
+    help: "Show the 'Continue with GitHub' button on the portal. Requires the GitHub client ID and secret below to be set.",
+    type: "boolean",
+    default: false,
+    group: "User portal",
+  },
+  {
+    key: "githubClientId",
+    label: "GitHub client ID",
+    help: "OAuth app client ID from GitHub. Authorization callback URL: <Public URL>/api/portal/oauth/github/callback",
+    type: "string",
+    default: "",
+    placeholder: "Iv1.…",
+    group: "User portal",
+  },
+  {
+    key: "githubClientSecret",
+    label: "GitHub client secret",
+    help: "The paired client secret. Never sent back to this form once set.",
+    type: "string",
+    default: "",
+    secret: true,
+    placeholder: "…",
+    group: "User portal",
   },
 ];
 
@@ -106,6 +190,13 @@ export interface Settings {
   balanceMode: BalanceMode;
   maxFailurePenalty: number;
   usageRetentionDays: number;
+  signupGrantUsd: number;
+  googleAuthEnabled: boolean;
+  googleClientId: string;
+  googleClientSecret: string;
+  githubAuthEnabled: boolean;
+  githubClientId: string;
+  githubClientSecret: string;
 }
 
 /**
@@ -147,9 +238,13 @@ export function validateSetting(
   if (def.type === "string") {
     if (typeof raw !== "string") return { error: `${def.label} must be text` };
     const trimmed = raw.trim();
-    // The public URL is the one string setting so far, and a malformed one would
-    // silently break every example and OAuth redirect. Empty is allowed — it
-    // means "derive from host/port".
+
+    // A secret left at the mask means "keep the stored value" — the form was
+    // shown the mask, not the real secret, so echoing it back must not overwrite.
+    if (def.secret && trimmed === SECRET_MASK) return { value: SECRET_MASK };
+
+    // A malformed public URL would silently break every example and OAuth
+    // redirect. Empty is allowed — it means "derive from host/port".
     if (def.key === "publicUrl" && trimmed) {
       try {
         const url = new URL(trimmed);
@@ -159,8 +254,11 @@ export function validateSetting(
       } catch {
         return { error: "Public URL is not a valid URL, e.g. https://api.example.com" };
       }
+      return { value: trimmed.replace(/\/+$/, "") };
     }
-    return { value: trimmed.replace(/\/+$/, "") };
+    // Secrets and client IDs are stored verbatim — a trailing character could be
+    // meaningful, so only the URL is slash-trimmed.
+    return { value: trimmed };
   }
 
   const num = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
@@ -199,6 +297,13 @@ export function getSettings(): Settings {
     balanceMode: readSelect("balanceMode") as BalanceMode,
     maxFailurePenalty: readNumber("maxFailurePenalty"),
     usageRetentionDays: readNumber("usageRetentionDays"),
+    signupGrantUsd: readNumber("signupGrantUsd"),
+    googleAuthEnabled: readBoolean("googleAuthEnabled"),
+    googleClientId: readString("googleClientId"),
+    googleClientSecret: readString("googleClientSecret"),
+    githubAuthEnabled: readBoolean("githubAuthEnabled"),
+    githubClientId: readString("githubClientId"),
+    githubClientSecret: readString("githubClientSecret"),
   };
 
   cache = { value, at: Date.now() };
@@ -230,6 +335,14 @@ function readString(key: keyof Settings): string {
   return typeof stored === "string" ? stored : fallback;
 }
 
+/** Read one boolean setting, defaulting when nothing usable is stored. */
+function readBoolean(key: keyof Settings): boolean {
+  const def = DEFS_BY_KEY.get(key)!;
+  const stored = getSetting<unknown>(key, def.default);
+  if (typeof stored === "boolean") return stored;
+  return stored === "true" ? true : stored === "false" ? false : Boolean(def.default);
+}
+
 /**
  * Read one number, clamping whatever is stored.
  *
@@ -247,14 +360,63 @@ function readNumber(key: keyof Settings): number {
 
 /** Write one already-validated setting and drop the cache. */
 export function updateSetting(key: string, value: number | boolean | string): void {
+  // A secret submitted as the mask means "unchanged" — never persist the mask
+  // over the real value.
+  const def = DEFS_BY_KEY.get(key);
+  if (def?.secret && value === SECRET_MASK) return;
   setSetting(key, value);
   cache = null;
 }
 
-/** Current values merged over defaults — what the dashboard displays. */
+/**
+ * Current values merged over defaults — what the dashboard displays.
+ *
+ * A set secret is replaced with {@link SECRET_MASK} so the real client secret is
+ * never sent to the browser; an unset one reads as empty so the form shows it
+ * blank. The internal readers ({@link resolvedSocialAuth}) use {@link getSettings},
+ * which returns the true values.
+ */
 export function getEffectiveSettings(): Settings {
   cache = null; // an admin read should never show a stale value
-  return getSettings();
+  const value = { ...getSettings() };
+  for (const def of SETTING_DEFS) {
+    if (!def.secret) continue;
+    const key = def.key as keyof Settings;
+    if (typeof value[key] === "string" && value[key]) {
+      (value as any)[key] = SECRET_MASK;
+    }
+  }
+  return value;
+}
+
+/**
+ * The social-login configuration the portal actually runs on, reading the true
+ * (unmasked) secret values. A provider is "on" only when its toggle is set AND
+ * both its client id and secret are present, so a half-filled form never shows a
+ * button that cannot complete a login.
+ */
+export function resolvedSocialAuth(): {
+  google: { enabled: boolean; clientId: string; clientSecret: string };
+  github: { enabled: boolean; clientId: string; clientSecret: string };
+} {
+  const s = getSettings();
+  return {
+    google: {
+      enabled: s.googleAuthEnabled && Boolean(s.googleClientId && s.googleClientSecret),
+      clientId: s.googleClientId,
+      clientSecret: s.googleClientSecret,
+    },
+    github: {
+      enabled: s.githubAuthEnabled && Boolean(s.githubClientId && s.githubClientSecret),
+      clientId: s.githubClientId,
+      clientSecret: s.githubClientSecret,
+    },
+  };
+}
+
+/** The signup credit grant in USD (0 = none), as the portal reads it. */
+export function signupGrantUsd(): number {
+  return getSettings().signupGrantUsd;
 }
 
 /**
