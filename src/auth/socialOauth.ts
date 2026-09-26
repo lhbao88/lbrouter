@@ -11,7 +11,8 @@
  * portal hides its button and the route answers 404. No provider is required.
  */
 import { randomBytes } from "node:crypto";
-import { config, publicBaseUrl } from "../config.js";
+import { config } from "../config.js";
+import { resolvedPublicUrl } from "../settings.js";
 import { generatePKCE, buildAuthUrl } from "../oauth/pkce.js";
 import type { OAuthProviderId } from "../types.js";
 
@@ -60,7 +61,7 @@ export function isProviderAvailable(provider: OAuthProviderId): boolean {
 }
 
 function redirectUri(provider: OAuthProviderId): string {
-  return `${publicBaseUrl()}/api/portal/oauth/${provider}/callback`;
+  return `${resolvedPublicUrl()}/api/portal/oauth/${provider}/callback`;
 }
 
 interface PendingLogin {

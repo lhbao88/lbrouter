@@ -226,7 +226,7 @@ async function renderOverview(target) {
   const catalog = await api("GET", "/catalog");
   state.catalog = catalog;
   const base = state.meta?.baseUrl || `${location.origin}/v1`;
-  const model = catalog[0]?.comboName ? `@${catalog[0].comboName}` : "@combo-name";
+  const model = catalog[0]?.comboName ? `@${catalog[0].comboName}` : "@deepseek-v4.1-flash";
   const keyToken = firstKey ? firstKey.keyPreview : "br_…";
 
   target.innerHTML = `

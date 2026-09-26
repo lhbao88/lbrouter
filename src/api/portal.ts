@@ -12,7 +12,8 @@
  */
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { config, publicBaseUrl } from "../config.js";
+import { config } from "../config.js";
+import { resolvedPublicUrl } from "../settings.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import { issueToken, verifyToken } from "../auth/session.js";
 import {
@@ -114,7 +115,7 @@ portal.get("/providers", (c) => {
  * the admin password) so a signed-out visitor's page can render without a 401.
  */
 portal.get("/meta", (c) => {
-  return c.json({ baseUrl: `${publicBaseUrl()}/v1` });
+  return c.json({ baseUrl: `${resolvedPublicUrl()}/v1` });
 });
 
 portal.post("/register", async (c) => {
@@ -191,7 +192,7 @@ portal.get("/oauth/:provider/callback", async (c) => {
     if (user.disabled) return c.html(errorPage("This account is disabled."));
     const token = issueToken(user);
     // Redirect with the token in the fragment; the portal app stores it and cleans the URL.
-    return c.redirect(`${publicBaseUrl()}/app#token=${encodeURIComponent(token)}`);
+    return c.redirect(`${resolvedPublicUrl()}/#token=${encodeURIComponent(token)}`);
   } catch (error: any) {
     return c.html(errorPage(error.message || "Sign-in failed"));
   }

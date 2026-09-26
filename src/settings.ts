@@ -10,6 +10,7 @@
  */
 
 import { getSetting, setSetting } from "./store/repos.js";
+import { publicBaseUrl } from "./config.js";
 
 export interface SettingOption {
   value: string;
@@ -20,16 +21,25 @@ export interface SettingDef {
   key: string;
   label: string;
   help: string;
-  type: "number" | "boolean" | "select";
+  type: "number" | "boolean" | "select" | "string";
   default: number | boolean | string;
   min?: number;
   max?: number;
   unit?: string;
+  placeholder?: string;
   /** For `select`: the allowed values, in the order the dashboard lists them. */
   options?: SettingOption[];
 }
 
 export const SETTING_DEFS: SettingDef[] = [
+  {
+    key: "publicUrl",
+    label: "Public URL",
+    help: "The address clients reach this server on, e.g. https://api.trolygv.com. Shown in the connection examples and used to build OAuth redirect URIs. Leave blank to derive it from the server's own host and port.",
+    type: "string",
+    default: "",
+    placeholder: "https://api.trolygv.com",
+  },
   {
     key: "requestTimeoutMs",
     label: "Request timeout",
@@ -90,6 +100,7 @@ const DEFS_BY_KEY = new Map(SETTING_DEFS.map((def) => [def.key, def]));
 import type { BalanceMode } from "./strategies/connectionPool.js";
 
 export interface Settings {
+  publicUrl: string;
   requestTimeoutMs: number;
   streamTimeoutMs: number;
   balanceMode: BalanceMode;
@@ -133,6 +144,25 @@ export function validateSetting(
     return { value: match.value };
   }
 
+  if (def.type === "string") {
+    if (typeof raw !== "string") return { error: `${def.label} must be text` };
+    const trimmed = raw.trim();
+    // The public URL is the one string setting so far, and a malformed one would
+    // silently break every example and OAuth redirect. Empty is allowed — it
+    // means "derive from host/port".
+    if (def.key === "publicUrl" && trimmed) {
+      try {
+        const url = new URL(trimmed);
+        if (url.protocol !== "http:" && url.protocol !== "https:") {
+          return { error: "Public URL must start with http:// or https://" };
+        }
+      } catch {
+        return { error: "Public URL is not a valid URL, e.g. https://api.example.com" };
+      }
+    }
+    return { value: trimmed.replace(/\/+$/, "") };
+  }
+
   const num = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
   if (!Number.isFinite(num)) return { error: `${def.label} must be a number` };
 
@@ -163,6 +193,7 @@ export function getSettings(): Settings {
   if (cache && Date.now() - cache.at < CACHE_TTL_MS) return cache.value;
 
   const value: Settings = {
+    publicUrl: readString("publicUrl"),
     requestTimeoutMs: readNumber("requestTimeoutMs"),
     streamTimeoutMs: readNumber("streamTimeoutMs"),
     balanceMode: readSelect("balanceMode") as BalanceMode,
@@ -186,6 +217,17 @@ function readSelect(key: keyof Settings): string {
   return (def.options ?? []).some((o) => o.value === stored)
     ? (stored as string)
     : fallback;
+}
+
+/**
+ * Read one string setting, falling back to the default when nothing (or a
+ * non-string) is stored.
+ */
+function readString(key: keyof Settings): string {
+  const def = DEFS_BY_KEY.get(key)!;
+  const fallback = def.default as string;
+  const stored = getSetting<unknown>(key, fallback);
+  return typeof stored === "string" ? stored : fallback;
 }
 
 /**
@@ -213,4 +255,19 @@ export function updateSetting(key: string, value: number | boolean | string): vo
 export function getEffectiveSettings(): Settings {
   cache = null; // an admin read should never show a stale value
   return getSettings();
+}
+
+/**
+ * The origin clients actually reach this server on, preferring the admin-set
+ * `publicUrl` setting over the `PUBLIC_URL` env and finally the bind address.
+ *
+ * Lives here rather than in config.ts because it reads the settings store, which
+ * config.ts cannot import (config is imported by the store itself). This is the
+ * value every connection example, `/v1` base and OAuth redirect should use, so a
+ * domain typed into Settings takes effect without a restart or an env edit.
+ */
+export function resolvedPublicUrl(): string {
+  const fromSetting = readString("publicUrl").trim().replace(/\/+$/, "");
+  if (fromSetting) return fromSetting;
+  return publicBaseUrl();
 }

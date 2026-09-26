@@ -2530,7 +2530,7 @@ async function removeKey(id) {
 
 async function showEndpointInfo() {
   const base = state.meta?.baseUrl || "";
-  const example = state.combos[0] ? `@${state.combos[0].name}` : "oai/gpt-4o-mini";
+  const example = state.combos[0] ? `@${state.combos[0].name}` : "@deepseek-v4.1-flash";
   const anthropicUrl = state.meta?.anthropicMessagesUrl || `${base}/messages`;
 
   await Modal.info(
@@ -2575,7 +2575,11 @@ async function showSettings() {
   const fields = schema.map((def) => ({
     name: def.key,
     label: def.unit ? `${def.label} (${def.unit})` : def.label,
-    type: def.type === "number" ? "number" : "select",
+    type:
+      def.type === "number" ? "number"
+      : def.type === "string" ? "text"
+      : "select",
+    placeholder: def.placeholder || "",
     // A select stores strings; a boolean is rendered as a two-option select, so
     // its stored true/false has to become "true"/"false" to preselect it.
     value:
@@ -2586,6 +2590,8 @@ async function showSettings() {
       ? { options: [{ value: "true", label: "On" }, { value: "false", label: "Off" }] }
       : def.type === "select"
       ? { options: def.options ?? [] }
+      : def.type === "string"
+      ? {}
       : { min: def.min, max: def.max, step: 1 }),
     hint:
       Modal.escape(def.help) +

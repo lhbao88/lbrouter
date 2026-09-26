@@ -31,6 +31,7 @@ import type { ApiKeyPolicy } from "../store/repos.js";
 import {
   describeSettings,
   getEffectiveSettings,
+  resolvedPublicUrl,
   updateSetting,
   validateSetting,
 } from "../settings.js";
@@ -329,9 +330,9 @@ admin.get("/registry", (c) => {
 });
 
 admin.get("/meta", (c) => {
-  // publicBaseUrl, not HOST: these are pasted into client configs, and HOST is a
-  // bind address that is frequently a wildcard.
-  const base = publicBaseUrl();
+  // resolvedPublicUrl: the admin-set domain (Settings → Public URL) wins over the
+  // PUBLIC_URL env and the bind address, so the examples show the real domain.
+  const base = resolvedPublicUrl();
   return c.json({
     baseUrl: `${base}/v1`,
     chatCompletionsUrl: `${base}/v1/chat/completions`,

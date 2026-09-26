@@ -96,16 +96,25 @@ check("an authorized but unknown /api path is a 404", unknownApi.status === 404,
 check("...and names the path it could not find", /no-such-thing/.test(unknownBody?.error?.message || ""), JSON.stringify(unknownBody));
 
 // ────────────────────────────────────────────────────────────────────────────────
-// 4. The dashboard, served from the module's own directory
+// 4. The two SPAs, served from the module's own directory
 // ────────────────────────────────────────────────────────────────────────────────
 
+// The portal is the front door at "/"; the admin dashboard moved to "/admin".
 const root = await app.request("/");
-check("the dashboard loads from a temp CWD", root.status === 200, `cwd=${process.cwd()} status=${root.status}`);
+check("the portal loads from a temp CWD", root.status === 200, `cwd=${process.cwd()} status=${root.status}`);
 const rootHtml = await root.text();
-check("...and it is the dashboard, not something else", /<html/i.test(rootHtml) && rootHtml.includes("/dashboard/app.js"), rootHtml.slice(0, 48).replace(/\n/g, " "));
+check("...and it is the user portal, not the admin dashboard", /<html/i.test(rootHtml) && rootHtml.includes("/app/app.js"), rootHtml.slice(0, 48).replace(/\n/g, " "));
+
+const adminRoot = await app.request("/admin");
+check("the admin dashboard loads at /admin", adminRoot.status === 200, `status=${adminRoot.status}`);
+const adminHtml = await adminRoot.text();
+check("...and it is the dashboard", /<html/i.test(adminHtml) && adminHtml.includes("/dashboard/app.js"), adminHtml.slice(0, 48).replace(/\n/g, " "));
 
 const asset = await app.request("/dashboard/app.js");
 check("assets are served with a usable type", asset.status === 200 && /javascript/.test(asset.headers.get("content-type") || ""), `${asset.status} ${asset.headers.get("content-type")}`);
+
+const portalAsset = await app.request("/app/app.js");
+check("portal assets are served with a usable type", portalAsset.status === 200 && /javascript/.test(portalAsset.headers.get("content-type") || ""), `${portalAsset.status} ${portalAsset.headers.get("content-type")}`);
 
 /**
  * Every miss used to redirect to "/", which answered a request for a script with
