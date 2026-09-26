@@ -5,6 +5,10 @@ import geminicli from "./registry/geminicli.js";
 import openrouter from "./registry/openrouter.js";
 import cline from "./registry/cline.js";
 import groq from "./registry/groq.js";
+import together from "./registry/together.js";
+import fireworks from "./registry/fireworks.js";
+import mistral from "./registry/mistral.js";
+import moonshot from "./registry/moonshot.js";
 import deepseek from "./registry/deepseek.js";
 import glm from "./registry/glm.js";
 import zai from "./registry/zai.js";
@@ -27,6 +31,10 @@ const REGISTRY: RegistryEntry[] = [
   openrouter,
   cline,
   groq,
+  together,
+  fireworks,
+  mistral,
+  moonshot,
   deepseek,
   glm,
   zai,
