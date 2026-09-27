@@ -261,6 +261,16 @@ a, .linklike {
   display: flex;
   flex-direction: column;
   gap: 1.6rem;
+  /*
+   * Pinned to the viewport so the footer (email + sign out) always sits at the
+   * bottom of the screen. Without this the rail stretches to the page height,
+   * and on a tab whose content scrolls — Usage's long table — `flex:1` on the
+   * nav pushed the footer far below the fold, so it looked absent on tall tabs
+   * and present on short ones.
+   */
+  position: sticky;
+  top: 0;
+  height: 100vh;
 }
 .rail-brand { padding: 0 0.4rem; }
 .rail-nav { display: flex; flex-direction: column; gap: 0.2rem; flex: 1; }
