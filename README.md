@@ -56,6 +56,14 @@ additive — leave it unconfigured and brouter runs exactly as before, admin-onl
   refused with `402`. Top-ups are done by the admin in phase 1; the ledger + wallet
   schema are structured so a payment gateway (Stripe, etc.) can post top-ups later
   without any schema change.
+- **Email flows** — A builtin SMTP client (no mail dependency) sends signup
+  verification codes, password-reset links, and top-up notifications. Optional
+  email verification for new accounts, forgot/reset password, and an in-portal
+  change-password screen. SMTP is configured from the admin Settings dialog with a
+  one-click "send test email".
+- **Top-up requests** — Users request credit from the Wallet tab; the operator
+  approves or rejects from a **Requests** queue on the dashboard, which credits the
+  wallet through the same ledger and emails the user the outcome.
 - **Config** — See `.env.example`: `SIGNUP_GRANT_USD`, optional
   `PORTAL_JWT_SECRET`, and `GOOGLE_/GITHUB_CLIENT_ID/SECRET`. Social buttons hide
   automatically when a provider is not configured. Redirect URIs are

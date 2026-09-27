@@ -221,11 +221,83 @@ repos.logUsage({
 check("free combo does not debit", userRepos.getWallet(userId).balanceMicros === before);
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 5b. Password change + reset, email tokens
+// ────────────────────────────────────────────────────────────────────────────────
+
+// Change password: wrong current password is refused, right one works.
+check(
+  "change-password rejects a wrong current password",
+  (await portalReq("/change-password", { method: "POST", body: JSON.stringify({ currentPassword: "wrong", newPassword: "brandnewpass1" }) }, userToken)).status === 403
+);
+check(
+  "change-password accepts the right current password",
+  (await portalReq("/change-password", { method: "POST", body: JSON.stringify({ currentPassword: password, newPassword: "brandnewpass1" }) }, userToken)).status === 200
+);
+check(
+  "the new password now logs in",
+  (await portalReq("/login", { method: "POST", body: JSON.stringify({ email, password: "brandnewpass1" }) })).status === 200
+);
+
+// Forgot-password always answers 200 (no account enumeration), even for unknown.
+check(
+  "forgot-password is 200 for an unknown email",
+  (await portalReq("/forgot-password", { method: "POST", body: JSON.stringify({ email: "nobody@example.com" }) })).status === 200
+);
+
+// Reset token round-trip through the store (email is not configured in the test,
+// so exercise the token layer directly the way the route would).
+const resetCode = userRepos.issueEmailToken(userId, email, "reset");
+check("a reset token verifies once", userRepos.consumeEmailToken("reset", resetCode) === userId);
+check("a reset token cannot be reused", userRepos.consumeEmailToken("reset", resetCode) === null);
+const resetOk = await portalReq("/reset-password", {
+  method: "POST",
+  body: JSON.stringify({ code: userRepos.issueEmailToken(userId, email, "reset"), password: "resetpass12345" }),
+});
+check("reset-password with a fresh code signs in", resetOk.status === 200);
+check(
+  "reset-password rejects an invalid code",
+  (await portalReq("/reset-password", { method: "POST", body: JSON.stringify({ code: "nope", password: "whatever12345" }) })).status === 400
+);
+
+// A verify code is 6 digits; a wrong one is refused.
+const verifyCode = userRepos.issueEmailToken(userId, email, "verify");
+check("verify code is six digits", /^\d{6}$/.test(verifyCode));
+check(
+  "verify-email rejects a wrong code",
+  (await portalReq("/verify-email", { method: "POST", body: JSON.stringify({ code: "000000" }) })).status === 400
+);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 5c. Top-up requests
+// ────────────────────────────────────────────────────────────────────────────────
+
+const reqRes = await portalReq("/topup-requests", { method: "POST", body: JSON.stringify({ amountUsd: 20, message: "please" }) }, userToken);
+check("a user can file a top-up request", reqRes.status === 201);
+const reqId = (await reqRes.json()).id;
+check(
+  "the user sees their own request",
+  (await (await portalReq("/topup-requests", {}, userToken)).json()).some((r: any) => r.id === reqId)
+);
+check("admin sees the pending request", (await (await adminReq("/topup-requests?pending=1")).json()).requests.some((r: any) => r.id === reqId));
+
+const balBefore = userRepos.getWallet(userId).balanceMicros;
+const approve = await adminReq(`/topup-requests/${reqId}/resolve`, { method: "POST", body: JSON.stringify({ approve: true, note: "ok" }) });
+check("admin can approve a request", approve.status === 200);
+check("approval credits the wallet", userRepos.getWallet(userId).balanceMicros === balBefore + 20_000_000);
+check(
+  "a resolved request cannot be resolved again",
+  (await adminReq(`/topup-requests/${reqId}/resolve`, { method: "POST", body: JSON.stringify({ approve: true }) })).status === 409
+);
+check("portal token cannot resolve requests", (await app.request(`/api/topup-requests/${reqId}/resolve`, { method: "POST", headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" }, body: "{}" })).status === 401);
+
+// ────────────────────────────────────────────────────────────────────────────────
 // 6. Admin guards
 // ────────────────────────────────────────────────────────────────────────────────
 
 check("portal token cannot reach admin endpoints", (await app.request("/api/users", { headers: { Authorization: `Bearer ${userToken}` } })).status === 401);
 check("admin can list users", (await adminReq("/users")).status === 200);
+check("email test rejects a bad address", (await adminReq("/email/test", { method: "POST", body: JSON.stringify({ to: "notanemail" }) })).status === 400);
+check("email test fails cleanly when SMTP is unconfigured", (await adminReq("/email/test", { method: "POST", body: JSON.stringify({ to: "a@b.com" }) })).status === 400);
 
 // ────────────────────────────────────────────────────────────────────────────────
 

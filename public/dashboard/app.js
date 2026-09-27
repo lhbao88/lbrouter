@@ -160,6 +160,7 @@ document.querySelectorAll(".tab").forEach((tab) => {
     }
     if (tab.dataset.tab === "catalog") loadCatalog();
     if (tab.dataset.tab === "users") loadUsers();
+    if (tab.dataset.tab === "requests") loadTopupRequests();
   });
 });
 
@@ -2611,9 +2612,39 @@ async function showSettings() {
     });
   }
 
+  // A "send test email" control at the end, so the operator can prove the SMTP
+  // settings work without waiting for a real signup.
+  fields.push({
+    type: "info",
+    html: `<div class="settings-test">
+      <input type="email" id="smtpTestTo" placeholder="you@example.com" />
+      <button type="button" class="btn btn-secondary btn-sm" id="smtpTestBtn">Send test email</button>
+      <span class="field-hint" id="smtpTestResult"></span>
+    </div>`,
+  });
+
   const values = await Modal.form("Settings", fields, {
     subtitle: "Applied immediately — no restart needed.",
     submitLabel: "Save",
+    onMount() {
+      // Wire the "send test email" control. It calls the server with whatever is
+      // currently saved (the test uses stored settings), so tell the user to Save
+      // first if they just changed the SMTP fields.
+      const btn = document.getElementById("smtpTestBtn");
+      const result = document.getElementById("smtpTestResult");
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        const to = document.getElementById("smtpTestTo").value.trim();
+        if (!to) { result.textContent = "Enter an address first."; return; }
+        result.textContent = "Sending…";
+        try {
+          await apiPost("/email/test", { to });
+          result.innerHTML = '<span style="color:var(--ok)">Sent — check the inbox.</span>';
+        } catch (error) {
+          result.innerHTML = `<span style="color:var(--err)">${Modal.escape(error.message)}</span>`;
+        }
+      });
+    },
     validate(v) {
       for (const def of schema) {
         if (def.type !== "number") continue;
@@ -3265,6 +3296,79 @@ async function editUser(userId) {
     await loadUsers();
   } catch (error) {
     Modal.alert("Could not update user", error.message);
+  }
+}
+
+// ── Top-up requests (support queue) ──────────────────────────────────────────
+
+let requestsState = [];
+
+async function loadTopupRequests() {
+  const host = document.getElementById("requestsList");
+  const pendingOnly = document.getElementById("requestsPendingOnly")?.checked ? "1" : "0";
+  try {
+    const res = await apiGet(`/topup-requests?pending=${pendingOnly}`);
+    requestsState = res.requests;
+    // Surface the pending count on the tab so it reads like an inbox.
+    const tab = document.querySelector('.tab[data-tab="requests"]');
+    if (tab) tab.textContent = res.pendingCount ? `Requests (${res.pendingCount})` : "Requests";
+  } catch (error) {
+    host.innerHTML = `<div class="empty-state">Could not load requests: ${Modal.escape(error.message)}</div>`;
+    return;
+  }
+  renderTopupRequests();
+}
+
+function renderTopupRequests() {
+  const host = document.getElementById("requestsList");
+  if (!requestsState.length) {
+    host.innerHTML = `<div class="empty-state"><h3>No requests</h3><p>Credit requests from portal users show up here.</p></div>`;
+    return;
+  }
+  host.innerHTML = requestsState
+    .map((r) => {
+      const badge =
+        r.status === "pending" ? '<span class="badge badge-warn">Pending</span>'
+        : r.status === "approved" ? '<span class="badge badge-ok">Approved</span>'
+        : '<span class="badge badge-err">Rejected</span>';
+      return `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3>$${r.amountUsd.toFixed(2)} ${badge}</h3>
+            <div class="muted">${Modal.escape(r.userEmail || r.userName || r.userId)} · ${new Date(r.createdAt).toLocaleString()}</div>
+          </div>
+          ${r.status === "pending"
+            ? `<div class="card-actions">
+                 <button class="btn btn-sm btn-primary" onclick="resolveTopup('${Modal.escape(r.id)}', true)">Approve</button>
+                 <button class="btn btn-sm btn-danger" onclick="resolveTopup('${Modal.escape(r.id)}', false)">Reject</button>
+               </div>`
+            : ""}
+        </div>
+        ${r.message ? `<p class="muted">"${Modal.escape(r.message)}"</p>` : ""}
+        ${r.adminNote ? `<p class="muted" style="font-size:12.5px">Note: ${Modal.escape(r.adminNote)}</p>` : ""}
+      </div>`;
+    })
+    .join("");
+}
+
+async function resolveTopup(id, approve) {
+  const req = requestsState.find((r) => r.id === id);
+  const values = await Modal.form(
+    approve ? "Approve top-up" : "Reject request",
+    [
+      { type: "info", html: `<p class="muted">${approve ? `This credits <b>$${(req?.amountUsd || 0).toFixed(2)}</b> to ${Modal.escape(req?.userEmail || "the user")}.` : "The user is told their request was declined."}</p>` },
+      { name: "note", label: "Note to the user (optional)", placeholder: approve ? "e.g. thanks!" : "e.g. please contact support" },
+    ],
+    { submitLabel: approve ? "Approve & credit" : "Reject", danger: !approve }
+  );
+  if (!values) return;
+  try {
+    await apiPost(`/topup-requests/${id}/resolve`, { approve, note: values.note });
+    Toast.ok(approve ? "Approved and credited." : "Request rejected.");
+    await loadTopupRequests();
+  } catch (error) {
+    Modal.alert("Could not resolve", error.message);
   }
 }
 

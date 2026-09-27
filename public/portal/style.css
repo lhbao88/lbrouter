@@ -202,6 +202,10 @@ a, .linklike {
 }
 .auth-error, .modal-error { color: var(--rose); font-size: 13px; min-height: 1rem; }
 .auth-switch { margin-top: 1.4rem; color: var(--text-dim); font-size: 14px; }
+.auth-forgot { text-align: right; margin-top: -0.4rem; font-size: 13px; }
+.modal-hint { font-size: 13px; margin-top: 0.4rem; }
+.stack { display: grid; gap: 1rem; }
+.stack .field { margin: 0; }
 
 .auth-aside {
   background:

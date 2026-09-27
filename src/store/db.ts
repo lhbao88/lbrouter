@@ -98,7 +98,59 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 12");
   }
 
+  if (version < 13) {
+    console.log("Running migration 013...");
+    migration013(db);
+    db.pragma("user_version = 13");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Email flows and the support desk: verification/reset codes, and a top-up
+ * request queue.
+ *
+ * All additive. `email_tokens` holds short-lived codes for two flows kept in one
+ * table (like `replay_state`): a 6-digit `verify` code emailed on signup, and a
+ * long random `reset` token for a forgotten password. `kind` separates them and
+ * `expiresAt` lets a single sweep drop both. A code is single-use — `usedAt`
+ * stamps when it was consumed — so a leaked or replayed code cannot be reused.
+ *
+ * `topup_requests` is the "contact us for credit" queue: a signed-in user asks
+ * for an amount, an admin approves (which tops the wallet up through the same
+ * ledger) or rejects. Kept as its own table rather than folded into
+ * `credit_transactions` because a request has a lifecycle (pending → resolved)
+ * and a message, which a ledger row does not.
+ */
+function migration013(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS email_tokens (
+      id TEXT PRIMARY KEY,
+      userId TEXT NOT NULL,
+      email TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('verify','reset')),
+      code TEXT NOT NULL,
+      expiresAt INTEGER NOT NULL,
+      usedAt INTEGER,
+      createdAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_email_tokens_user ON email_tokens(userId, kind);
+    CREATE INDEX IF NOT EXISTS idx_email_tokens_expiry ON email_tokens(expiresAt);
+
+    CREATE TABLE IF NOT EXISTS topup_requests (
+      id TEXT PRIMARY KEY,
+      userId TEXT NOT NULL,
+      amountMicros INTEGER NOT NULL,
+      message TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+      adminNote TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL,
+      resolvedAt TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_topup_requests_status ON topup_requests(status, createdAt);
+    CREATE INDEX IF NOT EXISTS idx_topup_requests_user ON topup_requests(userId, createdAt);
+  `);
 }
 
 /**

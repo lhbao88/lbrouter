@@ -62,9 +62,14 @@ import {
   getCatalogEntry,
   upsertCatalogEntry,
   deleteCatalogEntry,
+  getAllTopupRequests,
+  getTopupRequest,
+  resolveTopupRequest,
+  countPendingTopups,
   usdToMicros,
   microsToUsd,
 } from "../store/userRepos.js";
+import { sendTest, sendTopupResolved } from "../services/mailer.js";
 
 const admin = new Hono();
 
@@ -1775,6 +1780,79 @@ admin.post("/users/:id/credit", async (c) => {
   const ref = typeof data.note === "string" && data.note.trim() ? data.note.trim() : "admin";
   const balance = adjustWallet(id, usdToMicros(amountUsd), type, ref);
   return c.json({ balanceMicros: balance, balanceUsd: microsToUsd(balance) });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Top-up requests (the support queue)
+// ────────────────────────────────────────────────────────────────────────────────
+
+function topupView(r: ReturnType<typeof getAllTopupRequests>[number]) {
+  const user = getUserById(r.userId);
+  return {
+    id: r.id,
+    userId: r.userId,
+    userEmail: user?.email ?? null,
+    userName: user?.displayName ?? null,
+    amountUsd: microsToUsd(r.amountMicros),
+    message: r.message,
+    status: r.status,
+    adminNote: r.adminNote,
+    createdAt: r.createdAt,
+    resolvedAt: r.resolvedAt,
+  };
+}
+
+admin.get("/topup-requests", (c) => {
+  const onlyPending = c.req.query("pending") === "1";
+  return c.json({
+    pendingCount: countPendingTopups(),
+    requests: getAllTopupRequests(onlyPending).map(topupView),
+  });
+});
+
+/**
+ * Approve or reject a pending top-up. Approval credits the wallet through the
+ * same ledger as a manual top-up, then the user is emailed the outcome.
+ */
+admin.post("/topup-requests/:id/resolve", async (c) => {
+  const id = c.req.param("id");
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const approve = data.approve === true;
+  const note = typeof data.note === "string" ? data.note.trim() : "";
+
+  const before = getTopupRequest(id);
+  if (!before) return c.json({ error: "Request not found" }, 404);
+  if (before.status !== "pending") return c.json({ error: "This request has already been resolved." }, 409);
+
+  const resolved = resolveTopupRequest(id, approve, note);
+  if (!resolved) return c.json({ error: "Could not resolve the request." }, 400);
+
+  // Tell the user; best-effort, never blocks the response.
+  const user = getUserById(resolved.userId);
+  if (user?.email) {
+    sendTopupResolved(user.email, approve, microsToUsd(resolved.amountMicros), note).catch(() => {});
+  }
+
+  return c.json(topupView(resolved));
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Email / SMTP
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** Send a test email to confirm the SMTP settings actually work. */
+admin.post("/email/test", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const to = String(data.to ?? "").trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+    return c.json({ error: "Enter a valid email address to send the test to." }, 400);
+  }
+  const result = await sendTest(to);
+  if (!result.ok) return c.json({ error: result.error }, 400);
+  return c.json({ ok: true });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────

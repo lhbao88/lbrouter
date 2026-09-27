@@ -12,6 +12,7 @@ import admin from "./api/admin.js";
 import portal from "./api/portal.js";
 import { pruneReplayState } from "./store/replayStore.js";
 import { installBilling } from "./store/userRepos.js";
+import { pruneEmailTokens } from "./store/userRepos.js";
 
 const app = new Hono();
 
@@ -179,6 +180,10 @@ function startUsagePruning(): void {
     try {
       const removed = pruneReplayState();
       if (removed > 0) console.log(`[replay] Pruned ${removed} expired state rows`);
+      // Verification codes and reset tokens share the same short lifetime, so
+      // sweep them on the same hourly pass.
+      const tokens = pruneEmailTokens();
+      if (tokens > 0) console.log(`[mail] Pruned ${tokens} expired email tokens`);
     } catch (error: any) {
       console.warn(`[replay] Prune failed: ${error.message}`);
     }

@@ -472,3 +472,164 @@ export function getUserUsageLogs(userId: string, limit = 100): any[] {
     `)
     .all(userId, safe);
 }
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Email tokens (verification codes, password-reset tokens)
+// ────────────────────────────────────────────────────────────────────────────────
+
+export type EmailTokenKind = "verify" | "reset";
+
+/** How long each kind of code stays valid. */
+const TOKEN_TTL_MS: Record<EmailTokenKind, number> = {
+  verify: 15 * 60 * 1000,
+  reset: 30 * 60 * 1000,
+};
+
+/** A short numeric code for a verification email — easy to type from a phone. */
+function sixDigitCode(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+/**
+ * Issue a fresh code for a user+kind, invalidating any earlier unused one so a
+ * second request cannot leave two live codes. Returns the plaintext code to email
+ * — only its row is kept, and single-use.
+ */
+export function issueEmailToken(userId: string, email: string, kind: EmailTokenKind): string {
+  const db = getDb();
+  const now = Date.now();
+  // Reset codes are long+random (they can arrive as a clickable link); verify
+  // codes are short (typed by hand).
+  const code = kind === "reset" ? randomBytes(24).toString("base64url") : sixDigitCode();
+  const id = randomBytes(8).toString("hex");
+
+  const run = db.transaction(() => {
+    db.prepare("DELETE FROM email_tokens WHERE userId = ? AND kind = ? AND usedAt IS NULL").run(userId, kind);
+    db.prepare(`
+      INSERT INTO email_tokens (id, userId, email, kind, code, expiresAt, usedAt, createdAt)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+    `).run(id, userId, email.toLowerCase(), kind, code, now + TOKEN_TTL_MS[kind], now);
+  });
+  run();
+  return code;
+}
+
+/**
+ * Consume a code: returns the owning userId if it is valid, unused and unexpired,
+ * marking it used in the same step. Null otherwise. The lookup is by (kind, code)
+ * so a verify code and a reset code never collide.
+ */
+export function consumeEmailToken(kind: EmailTokenKind, code: string): string | null {
+  const db = getDb();
+  const now = Date.now();
+  const row = db
+    .prepare("SELECT * FROM email_tokens WHERE kind = ? AND code = ?")
+    .get(kind, code.trim()) as any;
+  if (!row || row.usedAt || row.expiresAt < now) return null;
+  db.prepare("UPDATE email_tokens SET usedAt = ? WHERE id = ?").run(now, row.id);
+  return row.userId;
+}
+
+/** Drop expired or used codes. Swept on the same timer as replay state. */
+export function pruneEmailTokens(): number {
+  const db = getDb();
+  const now = Date.now();
+  return db.prepare("DELETE FROM email_tokens WHERE expiresAt < ? OR usedAt IS NOT NULL").run(now).changes;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Top-up requests (the "contact us for credit" queue)
+// ────────────────────────────────────────────────────────────────────────────────
+
+export type TopupStatus = "pending" | "approved" | "rejected";
+
+export interface TopupRequest {
+  id: string;
+  userId: string;
+  amountMicros: number;
+  message: string;
+  status: TopupStatus;
+  adminNote: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+function rowToTopup(row: any): TopupRequest {
+  return {
+    id: row.id,
+    userId: row.userId,
+    amountMicros: row.amountMicros,
+    message: row.message ?? "",
+    status: row.status,
+    adminNote: row.adminNote ?? "",
+    createdAt: row.createdAt,
+    resolvedAt: row.resolvedAt ?? null,
+  };
+}
+
+export function createTopupRequest(userId: string, amountMicros: number, message: string): TopupRequest {
+  const db = getDb();
+  const id = randomBytes(8).toString("hex");
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO topup_requests (id, userId, amountMicros, message, status, adminNote, createdAt, resolvedAt)
+    VALUES (?, ?, ?, ?, 'pending', '', ?, NULL)
+  `).run(id, userId, Math.round(amountMicros), message.slice(0, 1000), now);
+  return getTopupRequest(id)!;
+}
+
+export function getTopupRequest(id: string): TopupRequest | null {
+  const row = getDb().prepare("SELECT * FROM topup_requests WHERE id = ?").get(id) as any;
+  return row ? rowToTopup(row) : null;
+}
+
+export function getTopupRequestsByUser(userId: string): TopupRequest[] {
+  const rows = getDb()
+    .prepare("SELECT * FROM topup_requests WHERE userId = ? ORDER BY createdAt DESC LIMIT 50")
+    .all(userId) as any[];
+  return rows.map(rowToTopup);
+}
+
+/** All requests, or only pending ones, for the admin queue. */
+export function getAllTopupRequests(onlyPending = false): TopupRequest[] {
+  const sql = onlyPending
+    ? "SELECT * FROM topup_requests WHERE status = 'pending' ORDER BY createdAt ASC"
+    : "SELECT * FROM topup_requests ORDER BY createdAt DESC LIMIT 200";
+  return (getDb().prepare(sql).all() as any[]).map(rowToTopup);
+}
+
+export function countPendingTopups(): number {
+  const row = getDb().prepare("SELECT COUNT(*) AS n FROM topup_requests WHERE status = 'pending'").get() as any;
+  return row?.n ?? 0;
+}
+
+/**
+ * Resolve a pending request. On approval the wallet is credited through the same
+ * ledger as a manual top-up (so the money trail is identical); a resolved request
+ * cannot be resolved again. Returns the updated request, or null if not found /
+ * already resolved.
+ */
+export function resolveTopupRequest(
+  id: string,
+  approve: boolean,
+  adminNote: string
+): TopupRequest | null {
+  const db = getDb();
+  const existing = getTopupRequest(id);
+  if (!existing || existing.status !== "pending") return null;
+
+  const now = new Date().toISOString();
+  const run = db.transaction(() => {
+    db.prepare("UPDATE topup_requests SET status = ?, adminNote = ?, resolvedAt = ? WHERE id = ?").run(
+      approve ? "approved" : "rejected",
+      adminNote.slice(0, 500),
+      now,
+      id
+    );
+    if (approve) {
+      adjustWallet(existing.userId, existing.amountMicros, "topup", `request:${id}`);
+    }
+  });
+  run();
+  return getTopupRequest(id);
+}

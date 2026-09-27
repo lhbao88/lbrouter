@@ -177,6 +177,89 @@ export const SETTING_DEFS: SettingDef[] = [
     placeholder: "…",
     group: "User portal",
   },
+  {
+    key: "requireEmailVerification",
+    label: "Require email verification",
+    help: "New email/password accounts must confirm a code sent to their inbox before they can sign in. Needs SMTP configured below. Social logins are always trusted (the provider verified the address).",
+    type: "boolean",
+    default: false,
+    group: "User portal",
+  },
+
+  // ── Email (SMTP) ────────────────────────────────────────────────────────────
+  {
+    key: "smtpHost",
+    label: "SMTP host",
+    help: "Mail server hostname, e.g. smtp.gmail.com or smtp.sendgrid.net. Leave blank to disable all email (verification, password reset, notifications).",
+    type: "string",
+    default: "",
+    placeholder: "smtp.example.com",
+    group: "Email (SMTP)",
+  },
+  {
+    key: "smtpPort",
+    label: "SMTP port",
+    help: "465 for implicit TLS, 587 for STARTTLS, 25 for plaintext relays.",
+    type: "number",
+    default: 587,
+    min: 1,
+    max: 65535,
+    group: "Email (SMTP)",
+  },
+  {
+    key: "smtpSecure",
+    label: "Implicit TLS",
+    help: "On for port 465 (TLS from the first byte). Off for 587/25, which upgrades with STARTTLS.",
+    type: "boolean",
+    default: false,
+    group: "Email (SMTP)",
+  },
+  {
+    key: "smtpUser",
+    label: "SMTP username",
+    help: "The login for the mail server. For Gmail this is the full address; for an API relay it is often the literal word 'apikey'.",
+    type: "string",
+    default: "",
+    placeholder: "you@example.com",
+    group: "Email (SMTP)",
+  },
+  {
+    key: "smtpPass",
+    label: "SMTP password",
+    help: "The mail server password or app password / API key. Never sent back to this form once set.",
+    type: "string",
+    default: "",
+    secret: true,
+    placeholder: "app password",
+    group: "Email (SMTP)",
+  },
+  {
+    key: "smtpFrom",
+    label: "From address",
+    help: "The sender shown on outgoing mail, e.g. brouter <no-reply@example.com>. Defaults to the SMTP username.",
+    type: "string",
+    default: "",
+    placeholder: "brouter <no-reply@example.com>",
+    group: "Email (SMTP)",
+  },
+  {
+    key: "brandName",
+    label: "Brand name",
+    help: "The product name shown in emails and on the portal.",
+    type: "string",
+    default: "brouter",
+    placeholder: "brouter",
+    group: "Email (SMTP)",
+  },
+  {
+    key: "supportEmail",
+    label: "Support email",
+    help: "Where top-up requests and other user notifications are sent. Defaults to the From address.",
+    type: "string",
+    default: "",
+    placeholder: "support@example.com",
+    group: "Email (SMTP)",
+  },
 ];
 
 const DEFS_BY_KEY = new Map(SETTING_DEFS.map((def) => [def.key, def]));
@@ -197,6 +280,15 @@ export interface Settings {
   githubAuthEnabled: boolean;
   githubClientId: string;
   githubClientSecret: string;
+  requireEmailVerification: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPass: string;
+  smtpFrom: string;
+  brandName: string;
+  supportEmail: string;
 }
 
 /**
@@ -304,6 +396,15 @@ export function getSettings(): Settings {
     githubAuthEnabled: readBoolean("githubAuthEnabled"),
     githubClientId: readString("githubClientId"),
     githubClientSecret: readString("githubClientSecret"),
+    requireEmailVerification: readBoolean("requireEmailVerification"),
+    smtpHost: readString("smtpHost"),
+    smtpPort: readNumber("smtpPort"),
+    smtpSecure: readBoolean("smtpSecure"),
+    smtpUser: readString("smtpUser"),
+    smtpPass: readString("smtpPass"),
+    smtpFrom: readString("smtpFrom"),
+    brandName: readString("brandName"),
+    supportEmail: readString("supportEmail"),
   };
 
   cache = { value, at: Date.now() };
@@ -417,6 +518,45 @@ export function resolvedSocialAuth(): {
 /** The signup credit grant in USD (0 = none), as the portal reads it. */
 export function signupGrantUsd(): number {
   return getSettings().signupGrantUsd;
+}
+
+/** Whether new email/password accounts must verify their address before sign-in. */
+export function requireEmailVerification(): boolean {
+  return getSettings().requireEmailVerification;
+}
+
+/** The brand name shown in emails and on the portal. */
+export function brandName(): string {
+  return getSettings().brandName || "brouter";
+}
+
+/**
+ * The SMTP configuration the mailer runs on, with the true (unmasked) password.
+ * `configured` is false when no host is set, in which case email is simply off —
+ * verification/reset flows fall back to not sending, and callers check this.
+ */
+export function resolvedSmtp(): {
+  configured: boolean;
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+  support: string;
+} {
+  const s = getSettings();
+  const from = s.smtpFrom.trim() || s.smtpUser.trim();
+  return {
+    configured: Boolean(s.smtpHost.trim()),
+    host: s.smtpHost.trim(),
+    port: s.smtpPort,
+    secure: s.smtpSecure,
+    user: s.smtpUser.trim(),
+    pass: s.smtpPass,
+    from,
+    support: s.supportEmail.trim() || from,
+  };
 }
 
 /**

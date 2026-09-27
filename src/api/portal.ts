@@ -12,8 +12,14 @@
  */
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { resolvedPublicUrl, signupGrantUsd } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName } from "../settings.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
+import {
+  isEmailConfigured,
+  sendVerification,
+  sendPasswordReset,
+  sendTopupRequestToAdmin,
+} from "../services/mailer.js";
 import { issueToken, verifyToken } from "../auth/session.js";
 import {
   availableProviders,
@@ -35,6 +41,10 @@ import {
   getCatalogEntry,
   getUserUsage,
   getUserUsageLogs,
+  issueEmailToken,
+  consumeEmailToken,
+  createTopupRequest,
+  getTopupRequestsByUser,
   usdToMicros,
   microsToUsd,
 } from "../store/userRepos.js";
@@ -132,9 +142,23 @@ portal.post("/register", async (c) => {
   if (getUserByEmail(email)) return c.json({ error: "An account with this email already exists." }, 409);
 
   const passwordHash = await hashPassword(password);
-  const user = createUser({ email, passwordHash, displayName });
 
-  // Optional signup credit, so a new account can try a paid combo without a top-up.
+  /**
+   * Verification gate: when the admin requires it AND email is configured, the
+   * account is created unverified and a code is emailed. The client is told to
+   * collect the code rather than being handed a session token, so an unverified
+   * account cannot sign in. If email is not configured the requirement cannot be
+   * met, so the account is created verified — better than locking everyone out.
+   */
+  const mustVerify = requireEmailVerification() && isEmailConfigured();
+  const user = createUser({ email, passwordHash, displayName, emailVerified: !mustVerify });
+
+  if (mustVerify) {
+    const code = issueEmailToken(user.id, email, "verify");
+    await sendVerification(email, code);
+    return c.json({ verificationRequired: true, email }, 201);
+  }
+
   // Optional signup credit, so a new account can try a paid combo without a top-up.
   const grant = signupGrantUsd();
   if (grant > 0) {
@@ -142,6 +166,43 @@ portal.post("/register", async (c) => {
   }
 
   return c.json({ token: issueToken(user), user: meView(user) }, 201);
+});
+
+/** Confirm a verification code, activate the account, and sign the user in. */
+portal.post("/verify-email", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const code = String(data.code ?? "").trim();
+  if (!code) return c.json({ error: "Enter the code from your email." }, 400);
+
+  const userId = consumeEmailToken("verify", code);
+  if (!userId) return c.json({ error: "That code is invalid or has expired. Request a new one." }, 400);
+
+  const user = updateUser(userId, { emailVerified: true });
+  if (!user) return c.json({ error: "Account no longer exists." }, 404);
+
+  // The signup credit is granted here rather than at register time, so a bonus is
+  // only handed to an account that actually confirmed a working address.
+  const grant = signupGrantUsd();
+  if (grant > 0) adjustWallet(user.id, usdToMicros(grant), "signup_grant", "signup");
+
+  return c.json({ token: issueToken(user), user: meView(user) });
+});
+
+/** Re-send a verification code to an account that has not confirmed yet. */
+portal.post("/resend-verification", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const email = String(data.email ?? "").trim().toLowerCase();
+  const user = email ? getUserByEmail(email) : null;
+
+  // Always answer the same way, so this cannot be used to probe which emails
+  // have accounts. Only actually send when there is an unverified account.
+  if (user && !user.emailVerified && isEmailConfigured()) {
+    await sendVerification(email, issueEmailToken(user.id, email, "verify"));
+  }
+  return c.json({ ok: true });
 });
 
 portal.post("/login", async (c) => {
@@ -160,6 +221,44 @@ portal.post("/login", async (c) => {
 
   if (!user || !hash || !ok) return c.json({ error: "Wrong email or password." }, 401);
   if (user.disabled) return c.json({ error: "This account is disabled." }, 403);
+  if (!user.emailVerified && requireEmailVerification() && isEmailConfigured()) {
+    return c.json({ error: "Confirm your email first — check your inbox for the code.", verificationRequired: true, email }, 403);
+  }
+
+  return c.json({ token: issueToken(user), user: meView(user) });
+});
+
+// ── Password reset (forgot password) ───────────────────────────────────────
+
+/** Start a reset: always 200, only actually emails when the account exists. */
+portal.post("/forgot-password", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const email = String(data.email ?? "").trim().toLowerCase();
+  const user = email ? getUserByEmail(email) : null;
+
+  if (user && getPasswordHash(user.id) && isEmailConfigured()) {
+    await sendPasswordReset(email, issueEmailToken(user.id, email, "reset"));
+  }
+  // Same answer whether or not the account exists — no enumeration oracle.
+  return c.json({ ok: true });
+});
+
+/** Finish a reset: a valid code plus a new password sets it and signs the user in. */
+portal.post("/reset-password", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const code = String(data.code ?? "").trim();
+  const password = String(data.password ?? "");
+  if (!code) return c.json({ error: "The reset link or code is missing." }, 400);
+  if (password.length < 8) return c.json({ error: "Password must be at least 8 characters." }, 400);
+
+  const userId = consumeEmailToken("reset", code);
+  if (!userId) return c.json({ error: "That reset link is invalid or has expired. Request a new one." }, 400);
+
+  const passwordHash = await hashPassword(password);
+  const user = updateUser(userId, { passwordHash, emailVerified: true });
+  if (!user) return c.json({ error: "Account no longer exists." }, 404);
 
   return c.json({ token: issueToken(user), user: meView(user) });
 });
@@ -246,6 +345,31 @@ portal.patch("/me", async (c) => {
   if (typeof data.displayName === "string") patch.displayName = data.displayName.trim();
   const updated = updateUser(user.id, patch) ?? user;
   return c.json(meView(updated));
+});
+
+/**
+ * Change password from the signed-in account. Requires the current password —
+ * a session token alone is not enough to reset it, so a stolen token cannot lock
+ * the owner out. An OAuth-only account (no password yet) may set one without a
+ * current password, which is how a social user adds email login.
+ */
+portal.post("/change-password", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const user = c.get("user");
+
+  const current = String(data.currentPassword ?? "");
+  const next = String(data.newPassword ?? "");
+  if (next.length < 8) return c.json({ error: "New password must be at least 8 characters." }, 400);
+
+  const existingHash = getPasswordHash(user.id);
+  if (existingHash) {
+    const ok = await verifyPassword(current, existingHash);
+    if (!ok) return c.json({ error: "Your current password is incorrect." }, 403);
+  }
+
+  await updateUser(user.id, { passwordHash: await hashPassword(next) });
+  return c.json({ ok: true });
 });
 
 /** The catalogue a user may browse and attach: published, with prices + health. */
@@ -411,6 +535,50 @@ portal.get("/wallet", (c) => {
       createdAt: t.createdAt,
     })),
   });
+});
+
+// ── Top-up requests (contact us for credit) ───────────────────────────────────
+
+/** Ask the operator for credit. Emails the support inbox when SMTP is set up. */
+portal.post("/topup-requests", async (c) => {
+  const user = c.get("user");
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const amountUsd = Number(data.amountUsd);
+  if (!Number.isFinite(amountUsd) || amountUsd <= 0) {
+    return c.json({ error: "Enter the amount of credit you'd like, in USD." }, 400);
+  }
+  if (amountUsd > 100000) return c.json({ error: "That amount is too large." }, 400);
+
+  const message = String(data.message ?? "").trim().slice(0, 1000);
+  const req = createTopupRequest(user.id, usdToMicros(amountUsd), message);
+
+  // Notify the operator; best-effort, the request is queued either way.
+  await sendTopupRequestToAdmin(user.email ?? user.displayName, amountUsd, message);
+
+  return c.json({
+    id: req.id,
+    amountUsd: microsToUsd(req.amountMicros),
+    status: req.status,
+    createdAt: req.createdAt,
+  }, 201);
+});
+
+/** The user's own top-up requests, most recent first. */
+portal.get("/topup-requests", (c) => {
+  const user = c.get("user");
+  return c.json(
+    getTopupRequestsByUser(user.id).map((r) => ({
+      id: r.id,
+      amountUsd: microsToUsd(r.amountMicros),
+      message: r.message,
+      status: r.status,
+      adminNote: r.adminNote,
+      createdAt: r.createdAt,
+      resolvedAt: r.resolvedAt,
+    }))
+  );
 });
 
 export default portal;

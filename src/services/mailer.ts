@@ -1,0 +1,172 @@
+/**
+ * Transactional email for the portal, built on the builtin {@link sendMail}.
+ *
+ * Everything routes through here so the templates, the "is email configured?"
+ * check, and the send-and-log behaviour live in one place. When SMTP is not
+ * configured, {@link isEmailConfigured} is false and callers skip the email
+ * rather than failing an action — a deployment with no mail server still works,
+ * it just cannot verify addresses or send reset codes.
+ *
+ * Sends are best-effort and never throw into a request: a relay outage must not
+ * fail a signup, so the caller decides what to do when {@link sendVerification}
+ * or {@link sendPasswordReset} resolves false.
+ */
+import { sendMail, type SmtpConfig } from "../net/smtp.js";
+import { resolvedSmtp, resolvedPublicUrl, brandName } from "../settings.js";
+
+export function isEmailConfigured(): boolean {
+  return resolvedSmtp().configured;
+}
+
+/** Send one mail; returns true on success, false (logged) on any failure. */
+async function deliver(to: string, subject: string, text: string, html: string): Promise<boolean> {
+  const smtp = resolvedSmtp();
+  if (!smtp.configured) return false;
+
+  const config: SmtpConfig = {
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    user: smtp.user,
+    pass: smtp.pass,
+  };
+
+  try {
+    await sendMail(config, { from: smtp.from, to, subject, text, html });
+    return true;
+  } catch (error: any) {
+    console.warn(`[mail] Failed to send "${subject}" to ${to}: ${error.message}`);
+    return false;
+  }
+}
+
+/** Send an admin a test message, surfacing the real SMTP error to the caller. */
+export async function sendTest(to: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const smtp = resolvedSmtp();
+  if (!smtp.configured) return { ok: false, error: "SMTP is not configured. Set a host first." };
+  const config: SmtpConfig = {
+    host: smtp.host, port: smtp.port, secure: smtp.secure, user: smtp.user, pass: smtp.pass,
+  };
+  try {
+    await sendMail(config, {
+      from: smtp.from,
+      to,
+      subject: `${brandName()} — SMTP test`,
+      text: `This is a test message from ${brandName()}. If you received it, your SMTP settings work.`,
+      html: layout(brandName(), "SMTP test", `<p>If you can read this, your SMTP settings work. 🎉</p>`),
+    });
+    return { ok: true };
+  } catch (error: any) {
+    return { ok: false, error: error.message };
+  }
+}
+
+export async function sendVerification(to: string, code: string): Promise<boolean> {
+  const brand = brandName();
+  const text =
+    `Welcome to ${brand}!\n\n` +
+    `Your verification code is: ${code}\n\n` +
+    `Enter it on the sign-up page to activate your account. It expires in 15 minutes.\n\n` +
+    `If you did not create an account, you can ignore this email.`;
+  const html = layout(
+    brand,
+    "Confirm your email",
+    `<p>Welcome to ${escapeHtml(brand)}! Enter this code to activate your account:</p>` +
+      codeBlock(code) +
+      `<p class="muted">It expires in 15 minutes. If you didn't sign up, ignore this email.</p>`
+  );
+  return deliver(to, `${brand}: your verification code`, text, html);
+}
+
+export async function sendPasswordReset(to: string, code: string): Promise<boolean> {
+  const brand = brandName();
+  const link = `${resolvedPublicUrl()}/#reset=${encodeURIComponent(code)}`;
+  const text =
+    `A password reset was requested for your ${brand} account.\n\n` +
+    `Your reset code is: ${code}\n\n` +
+    `Open this link to set a new password (or enter the code manually):\n${link}\n\n` +
+    `The code expires in 30 minutes. If you did not request this, ignore this email — your password is unchanged.`;
+  const html = layout(
+    brand,
+    "Reset your password",
+    `<p>A password reset was requested for your ${escapeHtml(brand)} account.</p>` +
+      codeBlock(code) +
+      `<p><a class="btn" href="${escapeHtml(link)}">Set a new password</a></p>` +
+      `<p class="muted">The code expires in 30 minutes. If you didn't request this, ignore this email.</p>`
+  );
+  return deliver(to, `${brand}: reset your password`, text, html);
+}
+
+/** Tell the support inbox a user has asked for a top-up. */
+export async function sendTopupRequestToAdmin(
+  userEmail: string,
+  amountUsd: number,
+  message: string
+): Promise<boolean> {
+  const smtp = resolvedSmtp();
+  const brand = brandName();
+  const text =
+    `${userEmail} requested a top-up of $${amountUsd.toFixed(2)}.\n\n` +
+    (message ? `Message:\n${message}\n\n` : "") +
+    `Approve or reject it from the Users tab of the ${brand} admin dashboard.`;
+  const html = layout(
+    brand,
+    "New top-up request",
+    `<p><b>${escapeHtml(userEmail)}</b> requested <b>$${amountUsd.toFixed(2)}</b>.</p>` +
+      (message ? `<blockquote>${escapeHtml(message)}</blockquote>` : "") +
+      `<p class="muted">Approve or reject it from the Users tab of the admin dashboard.</p>`
+  );
+  return deliver(smtp.support, `${brand}: top-up request from ${userEmail}`, text, html);
+}
+
+/** Tell a user their top-up was approved or rejected. */
+export async function sendTopupResolved(
+  to: string,
+  approved: boolean,
+  amountUsd: number,
+  note: string
+): Promise<boolean> {
+  const brand = brandName();
+  const verb = approved ? "approved" : "declined";
+  const text =
+    `Your top-up request of $${amountUsd.toFixed(2)} was ${verb}.\n` +
+    (note ? `\nNote: ${note}\n` : "") +
+    (approved ? `\nThe credit is now on your account.` : "");
+  const html = layout(
+    brand,
+    `Top-up ${verb}`,
+    `<p>Your top-up request of <b>$${amountUsd.toFixed(2)}</b> was <b>${verb}</b>.</p>` +
+      (note ? `<blockquote>${escapeHtml(note)}</blockquote>` : "") +
+      (approved ? `<p class="muted">The credit is now on your account.</p>` : "")
+  );
+  return deliver(to, `${brand}: top-up ${verb}`, text, html);
+}
+
+// ── Templating ─────────────────────────────────────────────────────────────
+
+function escapeHtml(s: string): string {
+  return String(s).replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]!));
+}
+
+function codeBlock(code: string): string {
+  return `<div style="font-family:ui-monospace,monospace;font-size:28px;font-weight:700;letter-spacing:6px;background:#0e1424;color:#35e0d8;border-radius:10px;padding:18px;text-align:center;margin:18px 0">${escapeHtml(code)}</div>`;
+}
+
+/** One dark, self-contained HTML shell matching the portal's look. */
+function layout(brand: string, heading: string, body: string): string {
+  return `<!doctype html><html><body style="margin:0;background:#0a0e1a;padding:32px 16px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+    <table role="presentation" width="480" cellpadding="0" cellspacing="0" style="max-width:480px;background:#131a2e;border:1px solid #26314f;border-radius:16px;overflow:hidden">
+      <tr><td style="padding:28px 28px 8px">
+        <div style="font-weight:800;font-size:18px;color:#eaeefb">${escapeHtml(brand)}</div>
+        <h1 style="font-size:22px;color:#eaeefb;margin:18px 0 4px">${escapeHtml(heading)}</h1>
+      </td></tr>
+      <tr><td style="padding:0 28px 28px;color:#9aa6c8;font-size:15px;line-height:1.6">
+        <style>a.btn{display:inline-block;background:#35e0d8;color:#04201f;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:9px;margin:4px 0}.muted{color:#67739a;font-size:13px}blockquote{border-left:3px solid #26314f;margin:12px 0;padding:4px 14px;color:#9aa6c8}</style>
+        ${body}
+      </td></tr>
+    </table>
+    <div style="color:#67739a;font-size:12px;margin-top:16px">Sent by ${escapeHtml(brand)}</div>
+  </td></tr></table>
+</body></html>`;
+}

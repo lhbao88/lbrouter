@@ -37,6 +37,7 @@
         <span>Password</span>
         <input type="password" id="authPassword" autocomplete="current-password" placeholder="••••••••" required>
       </label>
+      <div class="auth-forgot"><button type="button" class="linklike" id="forgotLink">Forgot password?</button></div>
       <div class="auth-error" id="authError"></div>
       <button type="submit" class="btn btn-primary btn-block" id="authSubmit">Sign in</button>
     </form>
@@ -70,6 +71,7 @@
       <button class="nav-item" data-view="catalog">Models</button>
       <button class="nav-item" data-view="usage">Usage</button>
       <button class="nav-item" data-view="wallet">Wallet</button>
+      <button class="nav-item" data-view="settings">Settings</button>
     </nav>
     <div class="rail-foot">
       <div class="rail-user" id="railUser"></div>
@@ -83,6 +85,7 @@
     <section id="view-catalog" class="view"></section>
     <section id="view-usage" class="view"></section>
     <section id="view-wallet" class="view"></section>
+    <section id="view-settings" class="view"></section>
   </main>
 </div>
 

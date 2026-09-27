@@ -33,7 +33,13 @@ async function api(method, path, body, auth = true) {
 
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}`);
+    // Carry structured flags the caller may branch on (e.g. an unverified login
+    // that should open the code screen instead of showing an error).
+    if (data && typeof data === "object") Object.assign(err, data);
+    throw err;
+  }
   return data;
 }
 
@@ -126,10 +132,15 @@ function setAuthMode(mode) {
   $("#switchPrompt").textContent = register ? "Already have an account?" : "New here?";
   $("#authToggle").textContent = register ? "Sign in" : "Create an account";
   $("#authPassword").autocomplete = register ? "new-password" : "current-password";
+  // Forgot-password only makes sense on the sign-in view.
+  const forgot = document.querySelector(".auth-forgot");
+  if (forgot) forgot.style.display = register ? "none" : "";
   $("#authError").textContent = "";
 }
 
 $("#authToggle").addEventListener("click", () => setAuthMode(state.authMode === "login" ? "register" : "login"));
+
+$("#forgotLink").addEventListener("click", () => openForgotPassword());
 
 $("#authForm").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -141,11 +152,85 @@ $("#authForm").addEventListener("submit", async (e) => {
     const path = state.authMode === "register" ? "/register" : "/login";
     const body = state.authMode === "register" ? { email, password, displayName } : { email, password };
     const data = await api("POST", path, body, false);
+    // The server asks for a code when email verification is required.
+    if (data.verificationRequired) {
+      openVerify(email);
+      return;
+    }
     onAuthenticated(data.token);
   } catch (err) {
+    // A login blocked purely for lack of verification: offer the code screen.
+    if (err.verificationRequired) { openVerify(email); return; }
     $("#authError").textContent = err.message;
   }
 });
+
+/** Prompt for the emailed verification code, then sign in. */
+function openVerify(email) {
+  modal({
+    title: "Confirm your email",
+    sub: `We sent a code to ${email}. Enter it to activate your account.`,
+    fields: `
+      <label class="field"><span>Verification code</span><input id="mCode" inputmode="numeric" placeholder="123456" autofocus></label>
+      <div class="modal-hint"><button type="button" class="linklike" id="resendBtn">Resend code</button></div>`,
+    confirmLabel: "Verify",
+    onConfirm: async () => {
+      const code = $("#mCode").value.trim();
+      if (!code) throw new Error("Enter the code from your email.");
+      const data = await api("POST", "/verify-email", { code }, false);
+      closeModal();
+      onAuthenticated(data.token);
+    },
+  });
+  // Wire the resend link after the modal renders.
+  setTimeout(() => {
+    const btn = document.getElementById("resendBtn");
+    if (btn) btn.onclick = async () => {
+      try { await api("POST", "/resend-verification", { email }, false); toast("A new code is on its way."); }
+      catch (err) { toast(err.message, true); }
+    };
+  }, 30);
+}
+
+/** Forgot-password: request a reset code, then a screen to set a new password. */
+function openForgotPassword() {
+  const prefill = $("#authEmail").value.trim();
+  modal({
+    title: "Reset your password",
+    sub: "Enter your email and we'll send a reset code.",
+    fields: `<label class="field"><span>Email</span><input type="email" id="mFpEmail" value="${esc(prefill)}" placeholder="you@example.com" autofocus></label>`,
+    confirmLabel: "Send reset code",
+    onConfirm: async () => {
+      const email = $("#mFpEmail").value.trim();
+      if (!email) throw new Error("Enter your email.");
+      await api("POST", "/forgot-password", { email }, false);
+      closeModal();
+      toast("If that account exists, a reset code is on its way.");
+      openResetPassword("");
+    },
+  });
+}
+
+/** Enter a reset code + new password. Prefilled when arriving via an email link. */
+function openResetPassword(code) {
+  modal({
+    title: "Set a new password",
+    sub: "Paste the code from your email and choose a new password.",
+    fields: `
+      <label class="field"><span>Reset code</span><input id="mRpCode" value="${esc(code)}" placeholder="code from email" ${code ? "" : "autofocus"}></label>
+      <label class="field"><span>New password</span><input type="password" id="mRpPass" autocomplete="new-password" placeholder="At least 8 characters" ${code ? "autofocus" : ""}></label>`,
+    confirmLabel: "Set password & sign in",
+    onConfirm: async () => {
+      const c = $("#mRpCode").value.trim();
+      const p = $("#mRpPass").value;
+      if (!c) throw new Error("Enter the reset code from your email.");
+      if (p.length < 8) throw new Error("Password must be at least 8 characters.");
+      const data = await api("POST", "/reset-password", { code: c, password: p }, false);
+      closeModal();
+      onAuthenticated(data.token);
+    },
+  });
+}
 
 function onAuthenticated(token) {
   state.token = token;
@@ -186,7 +271,7 @@ async function bootApp() {
   }
   renderRailUser();
   const initial = (location.hash || "#overview").replace("#", "");
-  switchView(["overview", "keys", "catalog", "usage", "wallet"].includes(initial) ? initial : "overview");
+  switchView(["overview", "keys", "catalog", "usage", "wallet", "settings"].includes(initial) ? initial : "overview");
 }
 
 function renderRailUser() {
@@ -202,6 +287,7 @@ async function renderView(view) {
     else if (view === "catalog") await renderCatalog(target);
     else if (view === "usage") await renderUsage(target);
     else if (view === "wallet") await renderWallet(target);
+    else if (view === "settings") await renderSettings(target);
   } catch (err) {
     target.innerHTML = `<div class="empty-state"><h3>Could not load</h3><p>${esc(err.message)}</p></div>`;
   }
@@ -531,13 +617,117 @@ async function renderWallet(target) {
     <div class="hero">
       <p class="hero-label">Balance</p>
       <div class="hero-amount">${usd(w.balanceUsd)}</div>
-      <div class="hero-meta"><span>Need more credit? Ask your operator to top up your account.</span></div>
+      <div class="hero-meta"><button class="btn btn-primary btn-sm" onclick="openTopupRequest()">Request more credit</button></div>
     </div>
+    <div class="panel" id="topupPanel"></div>
     <div class="panel">
       <div class="panel-title">Transactions</div>
       <table class="tbl"><thead><tr><th>When</th><th>Type</th><th>Note</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead><tbody>${rows}</tbody></table>
     </div>
   `;
+  renderTopupRequests();
+}
+
+/** The user's own top-up requests, shown above the ledger on the Wallet tab. */
+async function renderTopupRequests() {
+  const panel = $("#topupPanel");
+  if (!panel) return;
+  let requests = [];
+  try {
+    requests = await api("GET", "/topup-requests");
+  } catch {
+    panel.remove();
+    return;
+  }
+  if (!requests.length) { panel.remove(); return; }
+
+  const rows = requests.map((r) => `
+    <tr>
+      <td>${relTime(r.createdAt)}</td>
+      <td class="num">${usd(r.amountUsd)}</td>
+      <td>${statusPill(r.status === "approved" ? "healthy" : r.status === "rejected" ? "failing" : "unused")} ${
+        r.status === "pending" ? "Pending" : r.status === "approved" ? "Approved" : "Declined"
+      }</td>
+      <td class="muted">${esc(r.adminNote || r.message || "")}</td>
+    </tr>`).join("");
+  panel.innerHTML = `
+    <div class="panel-title">Top-up requests</div>
+    <table class="tbl"><thead><tr><th>When</th><th class="num">Amount</th><th>Status</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+window.openTopupRequest = function () {
+  modal({
+    title: "Request more credit",
+    sub: "Send the operator a request. They'll top up your account and you'll get an email.",
+    fields: `
+      <label class="field"><span>Amount (USD)</span><input type="number" id="mAmount" min="1" step="1" value="10" autofocus></label>
+      <label class="field"><span>Message (optional)</span><textarea id="mMsg" rows="3" placeholder="Anything the operator should know"></textarea></label>`,
+    confirmLabel: "Send request",
+    onConfirm: async () => {
+      const amountUsd = Number($("#mAmount").value);
+      if (!(amountUsd > 0)) throw new Error("Enter an amount greater than zero.");
+      await api("POST", "/topup-requests", { amountUsd, message: $("#mMsg").value.trim() });
+      closeModal();
+      toast("Request sent — the operator will be in touch.");
+      renderView("wallet");
+    },
+  });
+};
+
+// ── Settings (account) ─────────────────────────────────────────────────────
+
+async function renderSettings(target) {
+  const m = state.me || (await api("GET", "/me"));
+  target.innerHTML = `
+    <div class="view-head"><h2>Settings</h2><p>Your account.</p></div>
+
+    <div class="panel">
+      <div class="panel-title">Profile</div>
+      <form id="profileForm" class="stack">
+        <label class="field"><span>Display name</span><input type="text" id="pName" value="${esc(m.displayName || "")}" placeholder="Your name"></label>
+        <label class="field"><span>Email</span><input type="text" value="${esc(m.email || "—")}" disabled></label>
+        <div><button class="btn btn-primary btn-sm" type="submit">Save profile</button></div>
+      </form>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">${m.hasPassword ? "Change password" : "Set a password"}</div>
+      <form id="pwForm" class="stack">
+        ${m.hasPassword ? `<label class="field"><span>Current password</span><input type="password" id="pwCurrent" autocomplete="current-password"></label>` : `<p class="muted" style="margin:0 0 .4rem">You signed in with a social account. Set a password to also sign in with email.</p>`}
+        <label class="field"><span>New password</span><input type="password" id="pwNew" autocomplete="new-password" placeholder="At least 8 characters"></label>
+        <label class="field"><span>Confirm new password</span><input type="password" id="pwConfirm" autocomplete="new-password"></label>
+        <div class="auth-error" id="pwError"></div>
+        <div><button class="btn btn-primary btn-sm" type="submit">${m.hasPassword ? "Change password" : "Set password"}</button></div>
+      </form>
+    </div>
+  `;
+
+  $("#profileForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("PATCH", "/me", { displayName: $("#pName").value.trim() });
+      state.me = await api("GET", "/me");
+      renderRailUser();
+      toast("Profile saved.");
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("#pwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("#pwError").textContent = "";
+    const next = $("#pwNew").value;
+    if (next.length < 8) { $("#pwError").textContent = "Password must be at least 8 characters."; return; }
+    if (next !== $("#pwConfirm").value) { $("#pwError").textContent = "The passwords don't match."; return; }
+    try {
+      await api("POST", "/change-password", {
+        currentPassword: m.hasPassword ? $("#pwCurrent").value : "",
+        newPassword: next,
+      });
+      toast("Password updated.");
+      state.me = await api("GET", "/me");
+      renderView("settings");
+    } catch (err) { $("#pwError").textContent = err.message; }
+  });
 }
 
 function txLabel(type) {
@@ -600,6 +790,16 @@ window.closeModal = closeModal;
   }
   renderSocial();
   setAuthMode("login");
+
+  // A password-reset email links to /#reset=<code> — open the reset screen with
+  // the code prefilled rather than treating it as a login.
+  if (location.hash.startsWith("#reset=")) {
+    const code = decodeURIComponent(location.hash.slice("#reset=".length));
+    history.replaceState(null, "", location.pathname);
+    showAuth();
+    openResetPassword(code);
+    return;
+  }
 
   if (state.token) {
     $("#auth").classList.add("hidden");
