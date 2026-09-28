@@ -3236,7 +3236,11 @@ function renderUsers() {
     host.innerHTML = `<div class="empty-state"><h3>No portal accounts yet</h3><p>Users appear here once they register at <span class="mono">/app</span>.</p></div>`;
     return;
   }
-  host.innerHTML = usersState
+  const withEmail = usersState.filter((u) => u.email).length;
+  host.innerHTML = `
+    <div class="panel-actions" style="margin-bottom:14px">
+      <button class="btn btn-secondary" onclick="composeEmail()" ${withEmail ? "" : "disabled"}>Email users</button>
+    </div>` + usersState
     .map((u) => `
       <div class="card">
         <div class="card-head">
@@ -3248,6 +3252,7 @@ function renderUsers() {
             <div class="muted">${Modal.escape(u.email || "no email (social login)")}</div>
           </div>
           <div class="card-actions">
+            ${u.email ? `<button class="btn btn-sm" onclick="composeEmail('${Modal.escape(u.id)}')">Email</button>` : ""}
             <button class="btn btn-sm btn-primary" onclick="topUpUser('${Modal.escape(u.id)}')">Add credit</button>
             <button class="btn btn-sm" onclick="editUser('${Modal.escape(u.id)}')">Manage</button>
           </div>
@@ -3255,6 +3260,77 @@ function renderUsers() {
         <div class="muted" style="margin-top:.5rem">Balance <b>$${u.balanceUsd.toFixed(2)}</b> · joined ${new Date(u.createdAt).toLocaleDateString()}</div>
       </div>`)
     .join("");
+}
+
+/**
+ * Compose an email to one user (preselected) or a chosen set / everyone.
+ *
+ * The recipient picker is a checklist of accounts that have an email, plus an
+ * "Everyone" shortcut. Addresses never leave the server — the form sends user
+ * ids (or "all"), and the server resolves them.
+ */
+async function composeEmail(preselectId) {
+  const withEmail = usersState.filter((u) => u.email);
+  if (!withEmail.length) return Modal.alert("No recipients", "No user has an email address yet.");
+
+  const options = withEmail.map((u) => ({
+    value: u.id,
+    label: `${u.displayName ? u.displayName + " — " : ""}${u.email}`,
+  }));
+  const preselect = preselectId ? [preselectId] : [];
+
+  const values = await Modal.form(
+    "Email users",
+    [
+      {
+        type: "select", name: "audience", label: "Send to",
+        value: preselectId ? "selected" : "all",
+        options: [
+          { value: "all", label: `Everyone with an email (${withEmail.length})` },
+          { value: "selected", label: "Selected users…" },
+        ],
+        onChange: (v, sel) => {
+          const wrap = sel.closest("form")?.querySelector('[data-field="userIds"]');
+          if (wrap) wrap.style.display = v === "selected" ? "" : "none";
+        },
+      },
+      {
+        type: "checklist", name: "userIds", label: "Recipients", searchable: true,
+        options, value: preselect,
+        hidden: !preselectId, emptyText: "No users with an email.",
+      },
+      { name: "subject", label: "Subject", placeholder: "e.g. Scheduled maintenance" },
+      { type: "textarea", name: "body", label: "Message", rows: 7, placeholder: "Write your message. Plain text; line breaks are kept." },
+    ],
+    {
+      submitLabel: "Send",
+      // The recipients checklist only matters when "Selected" is chosen; hide it
+      // for "Everyone" on first render.
+      onMount: (body) => {
+        const wrap = body.querySelector('[data-field="userIds"]');
+        const sel = body.querySelector('[data-field="audience"] select');
+        if (wrap && sel) wrap.style.display = sel.value === "selected" ? "" : "none";
+      },
+      validate: (v) => {
+        if (!v.subject?.trim()) return "Enter a subject.";
+        if (!v.body?.trim()) return "Write a message.";
+        if (v.audience === "selected" && (!v.userIds || v.userIds.length === 0)) return "Pick at least one recipient.";
+        return null;
+      },
+    }
+  );
+  if (!values) return;
+
+  try {
+    const payload = values.audience === "all"
+      ? { recipients: "all", subject: values.subject, body: values.body }
+      : { userIds: values.userIds, subject: values.subject, body: values.body };
+    const res = await apiPost("/email/broadcast", payload);
+    const failedNote = res.failed?.length ? ` (${res.failed.length} failed)` : "";
+    Toast.ok(`Sent to ${res.sent} of ${res.total}${failedNote}.`);
+  } catch (error) {
+    Modal.alert("Could not send", error.message);
+  }
 }
 
 async function topUpUser(userId) {

@@ -299,6 +299,13 @@ check("admin can list users", (await adminReq("/users")).status === 200);
 check("email test rejects a bad address", (await adminReq("/email/test", { method: "POST", body: JSON.stringify({ to: "notanemail" }) })).status === 400);
 check("email test fails cleanly when SMTP is unconfigured", (await adminReq("/email/test", { method: "POST", body: JSON.stringify({ to: "a@b.com" }) })).status === 400);
 
+// Broadcast: validation and the SMTP-unconfigured path.
+check("broadcast needs a subject", (await adminReq("/email/broadcast", { method: "POST", body: JSON.stringify({ recipients: "all", body: "hi" }) })).status === 400);
+check("broadcast needs a body", (await adminReq("/email/broadcast", { method: "POST", body: JSON.stringify({ recipients: "all", subject: "hi" }) })).status === 400);
+check("broadcast needs recipients when not 'all'", (await adminReq("/email/broadcast", { method: "POST", body: JSON.stringify({ userIds: [], subject: "s", body: "b" }) })).status === 400);
+check("broadcast fails cleanly with SMTP unconfigured", (await adminReq("/email/broadcast", { method: "POST", body: JSON.stringify({ recipients: "all", subject: "s", body: "b" }) })).status === 400);
+check("portal token cannot broadcast", (await app.request("/api/email/broadcast", { method: "POST", headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" }, body: "{}" })).status === 401);
+
 // ────────────────────────────────────────────────────────────────────────────────
 
 console.log(`\n${pass} passed, ${fail} failed`);

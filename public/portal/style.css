@@ -185,6 +185,9 @@ a, .linklike {
 
 .auth-form { display: grid; gap: 1rem; }
 .field { display: grid; gap: 0.35rem; }
+/* `display: grid` above would otherwise beat the HTML `hidden` attribute, so the
+ * name field stayed visible on the sign-in view. Make hidden win. */
+.field[hidden] { display: none; }
 .field > span { font-size: 13px; color: var(--text-dim); }
 .field input, .modal input, .modal textarea, .modal select {
   background: var(--ink-850);

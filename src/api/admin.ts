@@ -69,7 +69,7 @@ import {
   usdToMicros,
   microsToUsd,
 } from "../store/userRepos.js";
-import { sendTest, sendTopupResolved } from "../services/mailer.js";
+import { sendTest, sendTopupResolved, sendBroadcast } from "../services/mailer.js";
 
 const admin = new Hono();
 
@@ -1853,6 +1853,41 @@ admin.post("/email/test", async (c) => {
   const result = await sendTest(to);
   if (!result.ok) return c.json({ error: result.error }, 400);
   return c.json({ ok: true });
+});
+
+/**
+ * Send an admin-composed email to specific users or everyone.
+ *
+ * `recipients: "all"` fans out to every account that has an email; otherwise
+ * `userIds` names the accounts. Addresses are resolved server-side from user ids
+ * (the admin never types raw addresses), so a broadcast can only reach real
+ * accounts. Disabled accounts are skipped.
+ */
+admin.post("/email/broadcast", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const subject = String(data.subject ?? "").trim();
+  const body = String(data.body ?? "").trim();
+  if (!subject) return c.json({ error: "A subject is required." }, 400);
+  if (!body) return c.json({ error: "The message body is empty." }, 400);
+
+  const all = getAllUsers().filter((u) => u.email && !u.disabled);
+  let targets = all;
+  if (data.recipients !== "all") {
+    const ids = new Set(Array.isArray(data.userIds) ? data.userIds.filter((v: any) => typeof v === "string") : []);
+    if (ids.size === 0) return c.json({ error: "Pick at least one recipient, or choose everyone." }, 400);
+    targets = all.filter((u) => ids.has(u.id));
+  }
+
+  const emails = [...new Set(targets.map((u) => u.email!).filter(Boolean))];
+  if (emails.length === 0) return c.json({ error: "None of the selected users has an email address." }, 400);
+
+  const result = await sendBroadcast(emails, subject, body);
+  if (result.sent === 0) {
+    return c.json({ error: "Nothing was sent. Check that SMTP is configured and the sender is verified." }, 400);
+  }
+  return c.json({ sent: result.sent, failed: result.failed, total: emails.length });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────

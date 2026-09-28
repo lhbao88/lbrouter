@@ -52,6 +52,22 @@ async function loadMeta() {
     /* fall back to origin below */
   }
   if (!state.meta) state.meta = { baseUrl: `${location.origin}/v1` };
+  updateAsideCode();
+}
+
+/**
+ * Fill the sign-in aside's sample curl with the real base URL, so a signed-out
+ * visitor sees the actual domain rather than the "https://…" placeholder. Uses
+ * the same @deepseek-v4.1-flash example model as the placeholder.
+ */
+function updateAsideCode() {
+  const el = document.getElementById("asideCode");
+  if (!el) return;
+  const base = state.meta?.baseUrl || `${location.origin}/v1`;
+  el.textContent =
+    `curl ${base}/chat/completions \\\n` +
+    `  -H "Authorization: Bearer br_…" \\\n` +
+    `  -d '{"model":"@deepseek-v4.1-flash","messages":[…]}'`;
 }
 
 // ── Utilities ──────────────────────────────────────────────────────────────
@@ -790,6 +806,8 @@ window.closeModal = closeModal;
   }
   renderSocial();
   setAuthMode("login");
+  // Fill the sign-in aside's sample curl with the real domain even before login.
+  loadMeta();
 
   // A password-reset email links to /#reset=<code> — open the reset screen with
   // the code prefilled rather than treating it as a login.

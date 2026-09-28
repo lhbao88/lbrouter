@@ -61,6 +61,43 @@ export async function sendTest(to: string): Promise<{ ok: true } | { ok: false; 
   }
 }
 
+/**
+ * Send one admin-composed message to a list of recipients.
+ *
+ * The body is plain text the admin typed; it is escaped and rendered into the
+ * same branded HTML shell as every other mail, with newlines kept. Sends are
+ * sequential (one connection reused per address would be nicer, but keeping it
+ * simple avoids a half-open relay), each wrapped so one bad address does not
+ * abort the run. Returns per-recipient success so the admin sees who it reached.
+ */
+export async function sendBroadcast(
+  recipients: string[],
+  subject: string,
+  body: string
+): Promise<{ sent: number; failed: string[] }> {
+  const smtp = resolvedSmtp();
+  if (!smtp.configured) return { sent: 0, failed: recipients };
+
+  const config: SmtpConfig = {
+    host: smtp.host, port: smtp.port, secure: smtp.secure, user: smtp.user, pass: smtp.pass,
+  };
+  const brand = brandName();
+  const html = layout(brand, subject, `<div>${escapeHtml(body).replace(/\n/g, "<br>")}</div>`);
+
+  let sent = 0;
+  const failed: string[] = [];
+  for (const to of recipients) {
+    try {
+      await sendMail(config, { from: smtp.from, to, subject, text: body, html });
+      sent++;
+    } catch (error: any) {
+      console.warn(`[mail] Broadcast to ${to} failed: ${error.message}`);
+      failed.push(to);
+    }
+  }
+  return { sent, failed };
+}
+
 export async function sendVerification(to: string, code: string): Promise<boolean> {
   const brand = brandName();
   const text =
