@@ -259,6 +259,14 @@ a, .linklike {
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
 }
+/*
+ * Both shell children must be allowed to shrink below their content's intrinsic
+ * width, or a wide child (the scrolling nav row, a wide table) forces the grid
+ * track — and the whole page — past the viewport, which is what pushed content
+ * off-screen behind a horizontal scrollbar. `minmax(0,…)` on the track plus
+ * `min-width:0` here is the standard fix.
+ */
+.rail, .main { min-width: 0; }
 
 .rail {
   border-right: 1px solid var(--line-soft);
@@ -310,6 +318,12 @@ a, .linklike {
     position: sticky;
     top: 0;
     height: auto;
+    /*
+     * A grid row stretches its item to the row height by default, and the shell
+     * is min-height:100vh — so on a short tab the rail row grew and the top bar
+     * became a tall empty band. Pin it to its own content instead.
+     */
+    align-self: start;
     flex-direction: column;
     gap: 0.8rem;
     padding: 0.8rem 0.9rem;
@@ -333,6 +347,14 @@ a, .linklike {
   .rail-user { display: none; }
   .rail-nav {
     flex-direction: row;
+    /*
+     * Not `flex: 1`: in the column rail that made the nav absorb the rail's
+     * extra height on a short page (min-height:100vh stretches the rail), and the
+     * pills — align-items:stretch by default — grew into tall ovals. Fixed height,
+     * centred, so a pill is only as tall as its text on every tab.
+     */
+    flex: 0 0 auto;
+    align-items: center;
     gap: 0.35rem;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
