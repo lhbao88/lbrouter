@@ -3290,7 +3290,10 @@ async function composeEmail(preselectId) {
           { value: "selected", label: "Selected users…" },
         ],
         onChange: (v, sel) => {
-          const wrap = sel.closest("form")?.querySelector('[data-field="userIds"]');
+          // The modal body is a plain container, not a <form>, so walk up to the
+          // modal and find the recipients field by its data-field marker.
+          const root = sel.closest(".modal-body") || sel.closest(".modal") || document;
+          const wrap = root.querySelector('[data-field="userIds"]');
           if (wrap) wrap.style.display = v === "selected" ? "" : "none";
         },
       },

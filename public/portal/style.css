@@ -250,12 +250,6 @@ a, .linklike {
   display: grid;
   grid-template-columns: 244px minmax(0, 1fr);
 }
-@media (max-width: 780px) {
-  .shell { grid-template-columns: 1fr; }
-  .rail { position: sticky; top: 0; z-index: 20; }
-  .rail-nav { flex-direction: row; overflow-x: auto; }
-  .rail-brand, .rail-foot { display: none; }
-}
 
 .rail {
   border-right: 1px solid var(--line-soft);
@@ -286,21 +280,74 @@ a, .linklike {
   color: var(--text-dim);
   font: 500 14px var(--font-body);
   cursor: pointer;
+  white-space: nowrap;
 }
 .nav-item:hover { background: var(--ink-800); color: var(--text); }
 .nav-item.active { background: var(--ink-700); color: var(--text); box-shadow: inset 2px 0 0 var(--signal); }
 
 .rail-foot { display: grid; gap: 0.5rem; padding: 0 0.4rem; }
 .rail-user { font-size: 13px; color: var(--text-faint); line-height: 1.4; word-break: break-all; }
+.rail-signout { display: inline; }
 
-.main { padding: clamp(1.4rem, 3.5vw, 3rem); overflow-x: hidden; }
+/*
+ * Phone layout: the rail becomes a sticky top bar. Brand + sign-out share the
+ * first row, and the nav scrolls horizontally beneath it as pill tabs — so every
+ * destination and the sign-out stay reachable without the desktop sidebar, which
+ * simply does not fit a narrow screen.
+ */
+@media (max-width: 780px) {
+  .shell { grid-template-columns: 1fr; }
+  .rail {
+    position: sticky;
+    top: 0;
+    height: auto;
+    flex-direction: column;
+    gap: 0.8rem;
+    padding: 0.8rem 0.9rem;
+    border-right: none;
+    border-bottom: 1px solid var(--line-soft);
+    z-index: 30;
+  }
+  .rail-brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0;
+    order: 0;
+  }
+  /* Move the sign-out up next to the brand; hide the long email to save space. */
+  .rail-foot {
+    grid-auto-flow: column;
+    align-items: center;
+    padding: 0;
+  }
+  .rail-user { display: none; }
+  .rail-nav {
+    flex-direction: row;
+    gap: 0.35rem;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  .rail-nav::-webkit-scrollbar { display: none; }
+  .nav-item {
+    padding: 0.5rem 0.85rem;
+    border: 1px solid var(--line-soft);
+    border-radius: 999px;
+    font-size: 13px;
+  }
+  .nav-item.active { box-shadow: none; border-color: var(--signal); color: var(--signal); }
+}
+
+.main { padding: clamp(1.1rem, 3.5vw, 3rem); overflow-x: hidden; }
 .view { display: none; }
 .view.active { display: block; animation: rise 0.3s ease; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .view.active { animation: none; } }
 
 .view-head { margin-bottom: 1.8rem; }
-.view-head h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); }
+.view-head h2 { font-size: clamp(1.5rem, 3vw, 2.1rem); }
 .view-head p { color: var(--text-dim); margin: 0.35rem 0 0; }
 
 /* ── Overview: the credit hero ───────────────────────────────────────── */
@@ -458,6 +505,15 @@ a, .linklike {
 .tbl td.num, .tbl th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .tbl .pos { color: var(--signal); }
 .tbl .neg { color: var(--rose); }
+/*
+ * A wide table (Usage, Wallet, transactions) scrolls sideways within its own
+ * panel on a narrow screen rather than forcing the whole page wide. `.panel`
+ * clips, and the table keeps a sensible minimum so its columns don't crush.
+ */
+.panel { overflow-x: auto; }
+@media (max-width: 560px) {
+  .tbl { min-width: 30rem; }
+}
 
 .empty-state { text-align: center; color: var(--text-dim); padding: 2.5rem 1rem; }
 .empty-state h3 { color: var(--text); margin-bottom: 0.4rem; }
