@@ -37,7 +37,13 @@
         <span>Password</span>
         <input type="password" id="authPassword" autocomplete="current-password" placeholder="••••••••" required>
       </label>
-      <div class="auth-forgot"><button type="button" class="linklike" id="forgotLink">Forgot password?</button></div>
+      <div class="auth-row">
+        <label class="remember" id="rememberField">
+          <input type="checkbox" id="authRemember" checked>
+          <span>Remember me</span>
+        </label>
+        <div class="auth-forgot"><button type="button" class="linklike" id="forgotLink">Forgot password?</button></div>
+      </div>
       <div class="auth-error" id="authError"></div>
       <button type="submit" class="btn btn-primary btn-block" id="authSubmit">Sign in</button>
     </form>

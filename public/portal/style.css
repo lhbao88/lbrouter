@@ -205,7 +205,16 @@ a, .linklike {
 }
 .auth-error, .modal-error { color: var(--rose); font-size: 13px; min-height: 1rem; }
 .auth-switch { margin-top: 1.4rem; color: var(--text-dim); font-size: 14px; }
-.auth-forgot { text-align: right; margin-top: -0.4rem; font-size: 13px; }
+.auth-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 1rem; margin-top: -0.4rem; font-size: 13px; flex-wrap: wrap;
+}
+.remember {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  color: var(--text-dim); cursor: pointer; user-select: none;
+}
+.remember input { width: auto; accent-color: var(--signal); cursor: pointer; }
+.auth-forgot { font-size: 13px; }
 .modal-hint { font-size: 13px; margin-top: 0.4rem; }
 .stack { display: grid; gap: 1rem; }
 .stack .field { margin: 0; }
@@ -437,6 +446,16 @@ a, .linklike {
 .card-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
 .card h3 { font-size: 1.05rem; }
 .card .muted { color: var(--text-dim); font-size: 13.5px; }
+/*
+ * On a phone the key card's title and its Models/Rotate/Delete buttons stop
+ * competing for one row: the row wraps, and the button group drops to its own
+ * full-width line where each button can breathe instead of being squeezed.
+ */
+@media (max-width: 560px) {
+  .card-row { flex-wrap: wrap; }
+  .card-row > div:last-child { width: 100%; }
+  .card-row .btn-sm { flex: 1; }
+}
 
 .mono { font-family: var(--font-mono); font-size: 13px; }
 .pill {

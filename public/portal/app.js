@@ -1,7 +1,35 @@
 /* brouter developer portal — vanilla JS SPA */
 
+const TOKEN_KEY = "brouter_portal_token";
+
+/**
+ * Read the saved session token, from wherever it was stored.
+ *
+ * "Remember me" decides the store: localStorage survives a browser restart,
+ * sessionStorage is cleared when the tab closes. On boot we don't know which was
+ * used, so check both — persistent first.
+ */
+function readStoredToken() {
+  try { return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || ""; }
+  catch { return ""; }
+}
+
+/** Save the token in the chosen store, clearing the other so only one copy lives. */
+function storeToken(token, remember) {
+  try {
+    (remember ? localStorage : sessionStorage).setItem(TOKEN_KEY, token);
+    (remember ? sessionStorage : localStorage).removeItem(TOKEN_KEY);
+  } catch { /* storage denied (private mode) — the in-memory token still works */ }
+}
+
+/** Forget the token in both stores. */
+function clearStoredToken() {
+  try { localStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(TOKEN_KEY); }
+  catch { /* ignore */ }
+}
+
 const state = {
-  token: sessionStorage.getItem("brouter_portal_token") || "",
+  token: readStoredToken(),
   me: null,
   meta: null,
   keys: [],
@@ -25,7 +53,7 @@ async function api(method, path, body, auth = true) {
   });
 
   if (res.status === 401 && auth) {
-    sessionStorage.removeItem("brouter_portal_token");
+    clearStoredToken();
     state.token = "";
     showAuth();
     throw new Error("Session expired — sign in again.");
@@ -148,9 +176,9 @@ function setAuthMode(mode) {
   $("#switchPrompt").textContent = register ? "Already have an account?" : "New here?";
   $("#authToggle").textContent = register ? "Sign in" : "Create an account";
   $("#authPassword").autocomplete = register ? "new-password" : "current-password";
-  // Forgot-password only makes sense on the sign-in view.
-  const forgot = document.querySelector(".auth-forgot");
-  if (forgot) forgot.style.display = register ? "none" : "";
+  // Forgot-password and remember-me only make sense on the sign-in view.
+  const authRow = document.querySelector(".auth-row");
+  if (authRow) authRow.style.display = register ? "none" : "";
   $("#authError").textContent = "";
 }
 
@@ -164,25 +192,28 @@ $("#authForm").addEventListener("submit", async (e) => {
   const email = $("#authEmail").value.trim();
   const password = $("#authPassword").value;
   const displayName = $("#authName").value.trim();
+  // "Remember me" only shows on the sign-in view; a new account defaults to
+  // remembered, which is the friendlier expectation right after signing up.
+  const remember = state.authMode === "register" ? true : ($("#authRemember")?.checked ?? true);
   try {
     const path = state.authMode === "register" ? "/register" : "/login";
     const body = state.authMode === "register" ? { email, password, displayName } : { email, password };
     const data = await api("POST", path, body, false);
     // The server asks for a code when email verification is required.
     if (data.verificationRequired) {
-      openVerify(email);
+      openVerify(email, remember);
       return;
     }
-    onAuthenticated(data.token);
+    onAuthenticated(data.token, remember);
   } catch (err) {
     // A login blocked purely for lack of verification: offer the code screen.
-    if (err.verificationRequired) { openVerify(email); return; }
+    if (err.verificationRequired) { openVerify(email, remember); return; }
     $("#authError").textContent = err.message;
   }
 });
 
 /** Prompt for the emailed verification code, then sign in. */
-function openVerify(email) {
+function openVerify(email, remember = true) {
   modal({
     title: "Confirm your email",
     sub: `We sent a code to ${email}. Enter it to activate your account.`,
@@ -195,7 +226,7 @@ function openVerify(email) {
       if (!code) throw new Error("Enter the code from your email.");
       const data = await api("POST", "/verify-email", { code }, false);
       closeModal();
-      onAuthenticated(data.token);
+      onAuthenticated(data.token, remember);
     },
   });
   // Wire the resend link after the modal renders.
@@ -248,16 +279,22 @@ function openResetPassword(code) {
   });
 }
 
-function onAuthenticated(token) {
+/**
+ * Sign the user in. `remember` decides whether the token persists across browser
+ * restarts (localStorage) or only for the tab session (sessionStorage). Social
+ * logins and reset/verify flows default to remembering, since there is no
+ * checkbox in those paths and a returning user expects to stay signed in.
+ */
+function onAuthenticated(token, remember = true) {
   state.token = token;
-  sessionStorage.setItem("brouter_portal_token", token);
+  storeToken(token, remember);
   $("#auth").classList.add("hidden");
   $("#app").classList.remove("hidden");
   bootApp();
 }
 
 function logout() {
-  sessionStorage.removeItem("brouter_portal_token");
+  clearStoredToken();
   state.token = "";
   state.me = null;
   showAuth();
