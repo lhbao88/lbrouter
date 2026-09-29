@@ -170,81 +170,114 @@ export async function* transformOpenAIToClaudeStream(
     return events;
   };
 
-  for await (const { data } of parseSSE(response)) {
-    if (data === "[DONE]") break;
-    let payload: any;
-    try {
-      payload = JSON.parse(data);
-    } catch {
-      continue;
-    }
-    if (payload.id) id = payload.id.replace(/^chatcmpl/, "msg");
-    if (payload.model) responseModel = payload.model;
-    if (payload.usage) {
-      const counted = readUsage(payload.usage);
-      if (counted.promptTokens) inputTokens = counted.promptTokens;
-      if (counted.completionTokens) outputTokens = counted.completionTokens;
-      if (counted.cacheReadTokens) cacheReadTokens = counted.cacheReadTokens;
-      if (counted.cacheWriteTokens) cacheWriteTokens = counted.cacheWriteTokens;
+  /**
+   * The events that close whatever is still open, emitted exactly once.
+   *
+   * Two paths reach the end of the loop rather than the `finish_reason` return
+   * above — the upstream closed cleanly without one, and the upstream *threw*
+   * mid-turn — and both owe the client the same closing frame. Getting this
+   * wrong on the second path is what an agent renders as an interrupted tool
+   * use: the stream simply stops with a `content_block_start` still open.
+   *
+   * `stopReason` is what the turn should report. Absent, it is inferred from
+   * whether a tool call was in flight, which is what the turn was doing when
+   * the stream ended.
+   */
+  let closed = false;
+  const close = function* (stopReason?: string | null): Generator<string> {
+    if (closed) return;
+    closed = true;
+    yield openText();
+    if (!textStopped) yield emit("content_block_stop", { index: textBlock });
+    for (const tool of tools.values()) yield emit("content_block_stop", { index: tool.block });
+    yield emit("message_delta", {
+      delta: {
+        stop_reason: stopReason ?? (tools.size ? "tool_use" : "end_turn"),
+        stop_sequence: null,
+      },
+      usage: { output_tokens: outputTokens },
+    });
+    yield emit("message_stop", {});
+    onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens, cacheReadTokens, cacheWriteTokens });
+  };
+
+  try {
+    for await (const { data } of parseSSE(response)) {
+      if (data === "[DONE]") break;
+      let payload: any;
+      try {
+        payload = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      if (payload.id) id = payload.id.replace(/^chatcmpl/, "msg");
+      if (payload.model) responseModel = payload.model;
+      if (payload.usage) {
+        const counted = readUsage(payload.usage);
+        if (counted.promptTokens) inputTokens = counted.promptTokens;
+        if (counted.completionTokens) outputTokens = counted.completionTokens;
+        if (counted.cacheReadTokens) cacheReadTokens = counted.cacheReadTokens;
+        if (counted.cacheWriteTokens) cacheWriteTokens = counted.cacheWriteTokens;
+      }
+
+      const choice = payload.choices?.[0];
+      if (!choice) continue;
+      const delta = choice.delta ?? {};
+      if (typeof delta.content === "string" && delta.content) {
+        yield openText();
+        yield emit("content_block_delta", { index: textBlock, delta: { type: "text_delta", text: delta.content } });
+      }
+      for (const call of delta.tool_calls ?? []) {
+        const key = call.index ?? tools.size;
+        let tool = tools.get(key);
+        if (!tool) {
+          tool = { block: nextBlock++, started: false };
+          tools.set(key, tool);
+        }
+        if (!tool.started) {
+          yield open();
+          tool.started = true;
+          yield emit("content_block_start", {
+            index: tool.block,
+            content_block: {
+              type: "tool_use",
+              id: call.id ?? `toolu_${key}`,
+              name: call.function?.name ?? "",
+              input: {},
+            },
+          });
+        }
+        if (typeof call.function?.arguments === "string" && call.function.arguments) {
+          yield emit("content_block_delta", {
+            index: tool.block,
+            delta: { type: "input_json_delta", partial_json: call.function.arguments },
+          });
+        }
+      }
+      if (choice.finish_reason) {
+        yield* close(claudeStopReason(choice.finish_reason));
+        return;
+      }
     }
 
-    const choice = payload.choices?.[0];
-    if (!choice) continue;
-    const delta = choice.delta ?? {};
-    if (typeof delta.content === "string" && delta.content) {
-      yield openText();
-      yield emit("content_block_delta", { index: textBlock, delta: { type: "text_delta", text: delta.content } });
-    }
-    for (const call of delta.tool_calls ?? []) {
-      const key = call.index ?? tools.size;
-      let tool = tools.get(key);
-      if (!tool) {
-        tool = { block: nextBlock++, started: false };
-        tools.set(key, tool);
-      }
-      if (!tool.started) {
-        yield open();
-        tool.started = true;
-        yield emit("content_block_start", {
-          index: tool.block,
-          content_block: {
-            type: "tool_use",
-            id: call.id ?? `toolu_${key}`,
-            name: call.function?.name ?? "",
-            input: {},
-          },
-        });
-      }
-      if (typeof call.function?.arguments === "string" && call.function.arguments) {
-        yield emit("content_block_delta", {
-          index: tool.block,
-          delta: { type: "input_json_delta", partial_json: call.function.arguments },
-        });
-      }
-    }
-    if (choice.finish_reason) {
-      if (textStarted && !textStopped) {
-        yield emit("content_block_stop", { index: textBlock });
-        textStopped = true;
-      }
-      for (const tool of tools.values()) yield emit("content_block_stop", { index: tool.block });
-      yield open();
-      yield emit("message_delta", {
-        delta: { stop_reason: claudeStopReason(choice.finish_reason), stop_sequence: null },
-        usage: { output_tokens: outputTokens },
-      });
-      yield emit("message_stop", {});
-      onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens, cacheReadTokens, cacheWriteTokens });
-      return;
-    }
+    yield* close();
+  } catch (error) {
+    /**
+     * The upstream died mid-turn and the read threw.
+     *
+     * Everything already sent stays sent, so the client has a half-finished
+     * tool call — and no terminal event to end it. Closing the frame before
+     * rethrowing is what turns "an interrupted tool use" into a turn that
+     * ended: the client sees the block closed with `tool_use`, resolves its
+     * state machine, and the caller's own error handling still runs.
+     *
+     * The events are drained here rather than in the caller because only this
+     * scope knows what was open. They survive the error because a chunk
+     * enqueued before `controller.error()` is still delivered.
+     */
+    for (const event of close()) yield event;
+    throw error;
   }
-
-  yield openText();
-  if (!textStopped) yield emit("content_block_stop", { index: textBlock });
-  for (const tool of tools.values()) yield emit("content_block_stop", { index: tool.block });
-  yield emit("message_delta", { delta: { stop_reason: tools.size ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: outputTokens } });
-  yield emit("message_stop", {});
-  onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens, cacheReadTokens, cacheWriteTokens });
 }
 
 /**
@@ -1259,6 +1292,15 @@ export async function* passOpenAIStream(
   /** What the upstream's own finish_reason chunks said, if it sent any. */
   let finishReason: string | null = null;
   let sawDone = false;
+  /**
+   * Whether this turn had a tool call in flight.
+   *
+   * Only read when the upstream dies without declaring a finish reason: the
+   * turn was in the middle of a tool call, so `tool_calls` is what it ended on,
+   * and a client that resolves its tool state off this reason needs it to match
+   * what it was actually doing.
+   */
+  let sawToolCall = false;
 
   const inspect = (line: string) => {
     const trimmed = line.trim();
@@ -1275,11 +1317,37 @@ export async function* passOpenAIStream(
       // `readUsage` accepts either spelling — some compatible gateways forward
       // the Anthropic pair on an OpenAI-shaped stream.
       if (parsed?.usage) usage = readUsage(parsed.usage);
+      if (parsed?.choices?.[0]?.delta?.tool_calls?.length) sawToolCall = true;
       const reason = parsed?.choices?.[0]?.finish_reason;
       if (typeof reason === "string" && reason) finishReason = reason;
     } catch {
       // A partial or non-JSON payload tells us nothing.
     }
+  };
+
+  /**
+   * Close the framing the upstream left open, exactly once.
+   *
+   * Only the terminal events are added, and only when they are absent — a
+   * stream that declared no finish reason gets `stop`, which is what an OpenAI
+   * stream means when the model simply finished its turn. A turn that was
+   * mid-tool-call gets `tool_calls` instead: that is what it ended on, and a
+   * client resolves its pending tool state off this reason.
+   */
+  let closed = false;
+  const close = function* (): Generator<string> {
+    if (closed) return;
+    closed = true;
+    if (!finishReason) {
+      yield `data: ${JSON.stringify({
+        id: `chatcmpl-${Date.now()}`,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "unknown",
+        choices: [{ index: 0, delta: {}, finish_reason: sawToolCall ? "tool_calls" : "stop" }],
+      })}\n\n`;
+    }
+    if (!sawDone) yield "data: [DONE]\n\n";
   };
 
   try {
@@ -1300,23 +1368,22 @@ export async function* passOpenAIStream(
     if (tail) yield tail;
     inspect(scan + tail);
 
+    yield* close();
+  } catch (error) {
     /**
-     * Close the framing the upstream left open.
+     * The upstream died mid-turn and the read threw.
      *
-     * Only the terminal events are added, and only when they are absent — a
-     * stream that declared no finish reason gets `stop`, which is what an
-     * OpenAI stream means when the model simply finished its turn.
+     * Without this the client got the bytes already forwarded and then nothing
+     * — no `finish_reason`, no `[DONE]` — leaving a tool call it can never
+     * resolve. This is the VSCode-agent surface, which is handed the upstream
+     * stream raw, so the defect is visible there directly.
+     *
+     * The closing events are enqueued before the error propagates and survive
+     * it; the throw is kept so the strategy layer still logs the failure and
+     * can fall back for a non-streaming caller.
      */
-    if (!finishReason) {
-      yield `data: ${JSON.stringify({
-        id: `chatcmpl-${Date.now()}`,
-        object: "chat.completion.chunk",
-        created: Math.floor(Date.now() / 1000),
-        model: "unknown",
-        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-      })}\n\n`;
-    }
-    if (!sawDone) yield "data: [DONE]\n\n";
+    for (const event of close()) yield event;
+    throw error;
   } finally {
     reader.releaseLock();
   }

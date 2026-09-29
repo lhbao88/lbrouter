@@ -203,6 +203,91 @@ const claudeToolCut = (await collect(transformClaudeStream(
 ))).join("");
 check("a truncated Claude tool turn ends as tool_calls", /"finish_reason":"tool_calls"/.test(claudeToolCut) && claudeToolCut.trimEnd().endsWith("data: [DONE]"), claudeToolCut);
 
+/**
+ * ── an upstream that *dies* mid-turn, rather than closing cleanly ──
+ *
+ * The tests above hand the transformer a complete Response whose body simply
+ * ends. A real dropped connection is not that: the read *throws*, and the
+ * generator's own `for await` propagates the throw out to the caller. Every
+ * closing event after it — `content_block_stop`, `message_delta`,
+ * `message_stop`, `[DONE]` — was never reached, so a client was left holding a
+ * tool call that could never resolve. An agent renders that as an interrupted
+ * tool use, and it is the reason a half-read file gets read again and again.
+ *
+ * A real socket is destroyed here rather than a Response faked, because the
+ * failure being tested is the transport error itself.
+ */
+async function diesMidTurn(frames: string[]): Promise<() => Promise<Response>> {
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.flushHeaders?.();
+    for (const frame of frames) res.write(frame);
+    // No finish_reason, no [DONE] — the connection just goes away.
+    setTimeout(() => res.destroy(), 30);
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const port = (server.address() as any).port;
+  return async () => {
+    try {
+      return await fetch(`http://127.0.0.1:${port}/v1/stream`);
+    } finally {
+      setTimeout(() => server.close(), 100);
+    }
+  };
+}
+
+/** Drain a generator that is expected to throw, collecting what it yielded. */
+async function collectThenThrow<T>(gen: AsyncGenerator<T>): Promise<{ out: T[]; threw: any }> {
+  const out: T[] = [];
+  let threw: any = null;
+  try {
+    for await (const item of gen) out.push(item);
+  } catch (error) {
+    threw = error;
+  }
+  return { out, threw };
+}
+
+const toolFrame = `data: ${JSON.stringify({
+  id: "c1", model: "m",
+  choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "Read", arguments: '{"file_path":"/a.php"' } }] } }],
+})}\n\n`;
+
+const deadClaude = await collectThenThrow(
+  transformOpenAIToClaudeStream(await (await diesMidTurn([toolFrame]))(), "m")
+);
+const deadClaudeWire = deadClaude.out.join("");
+check("a dying upstream still throws to the caller", deadClaude.threw !== null, String(deadClaude.threw?.message ?? "no throw"));
+check(
+  "the open tool block is still closed",
+  /event: content_block_stop/.test(deadClaudeWire),
+  deadClaudeWire.slice(-160)
+);
+check("the turn still ends", /event: message_stop/.test(deadClaudeWire), deadClaudeWire.slice(-160));
+check(
+  "and it reports the tool call it died on",
+  /"stop_reason":"tool_use"/.test(deadClaudeWire),
+  deadClaudeWire.slice(-160)
+);
+
+const deadOpenAI = await collectThenThrow(passOpenAIStream(await (await diesMidTurn([toolFrame]))()));
+const deadOpenAIWire = deadOpenAI.out.join("");
+check("a dying upstream throws on the passthrough too", deadOpenAI.threw !== null, String(deadOpenAI.threw?.message ?? "no throw"));
+check(
+  "the passthrough completes its ending",
+  /"finish_reason":"tool_calls"/.test(deadOpenAIWire) && deadOpenAIWire.trimEnd().endsWith("data: [DONE]"),
+  deadOpenAIWire.slice(-160)
+);
+
+// A clean close must not be given a second ending by the error path.
+const emptyFrame = 'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n';
+const cleanClaude = (await collect(transformOpenAIToClaudeStream(await (await diesMidTurn([emptyFrame]))(), "m"))).join("");
+check(
+  "a declared finish reason is not re-reported by the closer",
+  (cleanClaude.match(/event: message_stop/g) ?? []).length === 1,
+  `${(cleanClaude.match(/event: message_stop/g) ?? []).length} message_stop`
+);
+
 let publicClaudeUsage: any = null;
 const publicClaude = await collect(transformOpenAIToClaudeStream(
   sse(
