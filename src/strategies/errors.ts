@@ -96,15 +96,25 @@ export function classifyError(
    *
    * A malformed payload, an unsupported parameter or a tool_choice with no
    * tools fails identically on every member, so a combo must not burn through
-   * all of them. But a 400 that names the model ("model not found", "not
-   * supported", "does not exist") is the same situation as a 404, just spelled
-   * differently by some gateways: the model is missing, and the next member may
-   * well have it.
+   * all of them. But two kinds of 400 are about the *model* rather than the
+   * request, and in a combo the next member may well be fine:
+   *
+   *  - the model is missing ("model not found", "not supported"), which some
+   *    gateways spell as a 400 instead of a 404; and
+   *  - the prompt is too long for this model's context window. The window is a
+   *    property of the model, so a combo of different models is exactly where
+   *    trying the next one pays off — a 270k-token member and a 1M-token member
+   *    accept very different requests.
+   *
+   * Both are scoped to `distinct-models`. Across keys of one model neither
+   * helps: the same model rejects the same request every time.
    */
   if (status === 400) {
     return {
       shouldFallback:
-        scope === "distinct-models" && looksLikeMissingModel(responseBody, headers),
+        scope === "distinct-models" &&
+        (looksLikeMissingModel(responseBody, headers) ||
+          looksLikeContextLimit(responseBody, headers)),
       cooldownMs: 0,
       retryAfter: null,
     };
@@ -168,17 +178,39 @@ export function classifyError(
  * missing model would march a malformed request through every member.
  */
 function looksLikeMissingModel(responseBody?: any, headers?: Headers): boolean {
-  const text =
-    typeof responseBody === "string"
-      ? responseBody
-      : responseBody
-        ? JSON.stringify(responseBody)
-        : "";
+  const text = errorText(responseBody);
   if (!text) return false;
   if (!/model/i.test(text)) return false;
   return /not\s*found|does\s*not\s*exist|no\s*such|not\s*supported|unsupported|unknown|not\s*available|does\s*not\s*have\s*access|invalid\s*model/i.test(
     text
   );
+}
+
+/**
+ * Whether a 400 says the prompt is too long for this model.
+ *
+ * Providers word this differently — "maximum context length is N tokens",
+ * "context_length_exceeded", "the prompt is too long", "reduce the length of the
+ * messages", "input exceeds" — so a couple of well-chosen patterns cover the
+ * common ones. The check is deliberately narrow: it must read as a *length*
+ * complaint about the input, not just mention tokens, or an unrelated 400 that
+ * happens to contain the word "tokens" would march a doomed request through
+ * every combo member.
+ */
+function looksLikeContextLimit(responseBody?: any, headers?: Headers): boolean {
+  const text = errorText(responseBody);
+  if (!text) return false;
+  return (
+    /context[_ ]length[_ ]exceeded|maximum context length|max(imum)?[_ ]?tokens/i.test(text) ||
+    /(prompt|input|messages?|request)[^.]{0,40}(too (long|large|big)|exceed(s|ed)?)/i.test(text) ||
+    /reduce the length of (the )?(messages|prompt|input|conversation)/i.test(text)
+  );
+}
+
+/** The error body as text, whether it arrived as a string, an object or a JSON blob. */
+function errorText(responseBody?: any): string {
+  if (!responseBody) return "";
+  return typeof responseBody === "string" ? responseBody : JSON.stringify(responseBody);
 }
 
 /**

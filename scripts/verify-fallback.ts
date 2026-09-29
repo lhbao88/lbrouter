@@ -18,7 +18,7 @@ import { executeFallback } from "../src/strategies/fallback.js";
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
-let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
+let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "400-context" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
 const hits: string[] = [];
 /** Every model the fake upstream was asked for, in order. */
 const askedModels: string[] = [];
@@ -66,6 +66,12 @@ const server = createServer((req, res) => {
     if (mode === "400-body") {
       res.writeHead(400, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "Invalid request content: a tool_choice was set but no tools were specified." } }));
+    }
+    // A 400 saying the prompt is too long for THIS model. Distinct from a body
+    // error: context windows differ per member, so a combo should try the next.
+    if (mode === "400-context") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "This model's maximum context length is 270000 tokens. However, your request resulted in 630421 tokens. Please reduce the length of the messages." } }));
     }
 
     if (payload.stream) {
@@ -371,6 +377,35 @@ try {
   );
   check("a request-shaped 400 stops the chain", result.attempts === 1, `attempts=${result.attempts}`);
   check("so only one member was tried", askedModels.length === 1, askedModels.join(","));
+
+  /**
+   * A 400 saying the prompt exceeds THIS model's context window must fall through
+   * a combo: the members are different models with different windows, so the next
+   * one may well accept the same request. Stopping here is what made a combo of
+   * four models die on the first when only it was too small.
+   */
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "400-context";
+  result = await executeFallback(
+    [
+      { provider: "groq", model: "model-a", connection: comboA, proxy: null },
+      { provider: "groq", model: "model-b", connection: comboB, proxy: null },
+    ],
+    comboBody,
+    "openai",
+    { combo: "test", scope: "distinct-models" }
+  );
+  check("a context-length 400 falls through in a combo", result.attempts === 2, `attempts=${result.attempts}`);
+  check("...reaching the next member", askedModels.length === 2, askedModels.join(","));
+
+  // Between two keys of the SAME model it must still stop at once: that model's
+  // window is a property of the model, identical on every key.
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "400-context";
+  result = await executeFallback(targets(), body);
+  check("a context-length 400 stops between keys of one model", result.attempts === 1, `attempts=${result.attempts}`);
 
   // And the same 400 stops immediately between keys of one model, as before.
   mode = "400-body";

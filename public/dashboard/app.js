@@ -8,6 +8,9 @@ const state = {
   selectedProvider: null,
   // Sort order for the provider grid: "name" | "recent" | "oldest".
   connectionsSortOrder: (() => { try { const s = localStorage.getItem("brouter_conn_sort"); return ["name","recent","oldest"].includes(s) ? s : "name"; } catch { return "name"; } })(),
+  // Free-text filter for the provider grid. In-memory only: it is a view of the
+  // list already fetched, so it needs no persistence and resets on reload.
+  connectionsSearch: "",
   combos: [],
   // Recent per-combo activity (sparkline + TPS), keyed by combo name. Fetched
   // alongside the combo list; empty until the first refresh returns.
@@ -233,11 +236,15 @@ function renderStats(stats) {
 function renderConnections() {
   const host = document.getElementById("connectionsList");
 
-  // Keep the sort dropdown in sync with state (covers page reload with a
-  // remembered preference as well as programmatic changes).
+  // Keep the sort dropdown and search box in sync with state (covers a page
+  // reload with a remembered sort as well as programmatic changes).
   const sortSelect = document.getElementById("connectionsSort");
   if (sortSelect && sortSelect.value !== state.connectionsSortOrder) {
     sortSelect.value = state.connectionsSortOrder;
+  }
+  const searchInput = document.getElementById("connectionsSearch");
+  if (searchInput && searchInput.value !== state.connectionsSearch) {
+    searchInput.value = state.connectionsSearch;
   }
 
   if (state.connections.length === 0) {
@@ -253,11 +260,26 @@ function renderConnections() {
 
   renderedGroups = connectionGroups();
 
-  const open = renderedGroups.find((group) => group.key === state.selectedProvider);
+  /**
+   * While a search is active the grid is the only sensible view — the operator is
+   * looking for a provider, not editing one — so a term collapses any open
+   * detail back to the filtered grid rather than hiding the results behind it.
+   */
+  const term = state.connectionsSearch;
+  if (term) state.selectedProvider = null;
+
+  const visible = term ? renderedGroups.filter((g) => groupMatchesSearch(g, term)) : renderedGroups;
+
+  const open = visible.find((group) => group.key === state.selectedProvider);
   if (!open) {
     // Also the path taken when the last key of the open provider is deleted.
     state.selectedProvider = null;
-    host.innerHTML = `<div class="provider-grid">${renderedGroups.map(providerTile).join("")}</div>`;
+    host.innerHTML = visible.length
+      ? `<div class="provider-grid">${visible.map(providerTile).join("")}</div>`
+      : `<div class="empty">
+           <h3>No providers match "${Modal.escape(term)}"</h3>
+           <p>Try another name, or clear the search to see everything.</p>
+         </div>`;
     return;
   }
 
@@ -301,6 +323,39 @@ function connectionGroups() {
       return { key, conns, head: conns[0] };
     })
     .sort(compareGroups);
+}
+
+/**
+ * Whether a provider group matches the search term.
+ *
+ * Matched against everything a person might type to find it: the group's title
+ * (an endpoint's own name when it has one), the registry name and alias, the
+ * provider id, the endpoint URL, and each connection's label — so "groq",
+ * "minimax", "minimax.ai" or a key's label all find the right tile. Case- and
+ * whitespace-insensitive; an empty term matches everything.
+ */
+function groupMatchesSearch(group, term) {
+  if (!term) return true;
+  const head = group.head;
+  const haystack = [
+    groupTitle(head),
+    head.providerName,
+    head.providerAlias,
+    head.provider,
+    head.baseUrl,
+    head.endpointName,
+    ...group.conns.map((c) => c.label),
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(term);
+}
+
+/** Set the provider-grid search term and repaint the grid. */
+function setConnectionsSearch(value) {
+  state.connectionsSearch = String(value || "").trim().toLowerCase();
+  renderConnections();
 }
 
 /** Compare two provider groups using the active sort order. */

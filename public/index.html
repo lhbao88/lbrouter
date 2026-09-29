@@ -68,6 +68,13 @@
           <p class="panel-sub">Each connection is one account or API key. Pick a provider to open its keys, and add several for one provider to have brouter balance across them.</p>
         </div>
         <div class="panel-actions">
+          <input
+            type="search"
+            id="connectionsSearch"
+            class="provider-search"
+            placeholder="Search providers…"
+            aria-label="Search providers"
+            oninput="setConnectionsSearch(this.value)">
           <select id="connectionsSort" aria-label="Sort providers" onchange="setConnectionsSort(this.value)">
             <option value="name">Sort: Name (A–Z)</option>
             <option value="recent">Sort: Newest added</option>
