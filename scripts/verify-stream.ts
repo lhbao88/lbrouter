@@ -7,7 +7,7 @@
  * could not work at all.
  */
 import { createServer } from "node:http";
-import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, transformOpenAIToResponsesStream, passOpenAIStream } from "../src/translate/stream.js";
+import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, transformOpenAIToResponsesStream, passOpenAIStream, assembleCompletion } from "../src/translate/stream.js";
 import { getExecutor } from "../src/executors/index.js";
 
 let pass = 0;
@@ -303,7 +303,67 @@ check("OpenAI stream becomes Messages lifecycle events", /event: message_start/.
 check("Messages stream preserves text and stop reason", /"text":"Hi"/.test(publicClaudeText) && /"stop_reason":"end_turn"/.test(publicClaudeText), publicClaudeText);
 check("Messages stream reports final usage", publicClaudeUsage?.promptTokens === 4 && publicClaudeUsage?.completionTokens === 2, JSON.stringify(publicClaudeUsage));
 
-// ── Gemini ─────────────────────────────────────────────────────────────────
+/**
+ * ── an upstream that omits `tool_calls[].index` ──
+ *
+ * TheHive (and other OpenAI-compatible backends) stream a call as one delta
+ * carrying `id` + `function.name` followed by deltas carrying only argument
+ * fragments — and no `index` anywhere. Keying those by `map.size` made every
+ * fragment a fresh call, so ONE `Read` became several tool_use blocks with the
+ * same name and file: a client executes them all, the first is served and the
+ * rest come back "Wasted call — file unchanged since your last Read", and the
+ * agent retries the call it thinks failed. That loop is the bug.
+ */
+const noIndexFrames = [
+  { delta: { tool_calls: [{ id: "call-1", type: "function", function: { name: "Read", arguments: "" } }] } },
+  { delta: { tool_calls: [{ function: { arguments: '{"file_path":' } }] } },
+  { delta: { tool_calls: [{ function: { arguments: '"/a.php"}' } }] } },
+];
+const noIndexBody =
+  noIndexFrames.map((c) => `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, ...c }] })}\n\n`).join("") +
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n` +
+  "data: [DONE]\n\n";
+
+const noIndexWire = (await collect(transformOpenAIToClaudeStream(sse(noIndexBody), "m"))).join("");
+check(
+  "one call without an index stays one tool_use block",
+  (noIndexWire.match(/"type":"tool_use"/g) ?? []).length === 1,
+  `${(noIndexWire.match(/"type":"tool_use"/g) ?? []).length} block(s)`
+);
+check(
+  "its arguments are not split across blocks",
+  (noIndexWire.match(/input_json_delta/g) ?? []).length === 2 &&
+    /file_path/.test(noIndexWire) &&
+    /a\.php/.test(noIndexWire)
+);
+
+// Two calls with no index must still be two: a second `id` opens a new block,
+// so the fallback cannot simply pin every delta to the first call.
+const twoCallBody =
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: { tool_calls: [{ id: "call-a", function: { name: "Read", arguments: "" } }] } }] })}\n\n` +
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: { tool_calls: [{ function: { arguments: '{"p":1}' } }] } }] })}\n\n` +
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: { tool_calls: [{ id: "call-b", function: { name: "Grep", arguments: "" } }] } }] })}\n\n` +
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: { tool_calls: [{ function: { arguments: '{"q":2}' } }] } }] })}\n\n` +
+  "data: [DONE]\n\n";
+const twoCallWire = (await collect(transformOpenAIToClaudeStream(sse(twoCallBody), "m"))).join("");
+check(
+  "a second id without an index opens its own block",
+  (twoCallWire.match(/"type":"tool_use"/g) ?? []).length === 2 &&
+    /"name":"Read"/.test(twoCallWire) &&
+    /"name":"Grep"/.test(twoCallWire),
+  `${(twoCallWire.match(/"type":"tool_use"/g) ?? []).length} block(s)`
+);
+
+// The same fragment-keying bug lived in the OpenAI-shape assembly, which is
+// what a non-streaming client and the Responses surface read.
+const assembled = await assembleCompletion(passOpenAIStream(sse(noIndexBody)));
+check(
+  "assembling a stream does not multiply one call",
+  assembled?.choices?.[0]?.message?.tool_calls?.length === 1,
+  JSON.stringify(assembled?.choices?.[0]?.message?.tool_calls?.map((t: any) => t.id))
+);
+
+// ── Gemini ────────────────────────���────────────────────────────────────────
 // Gemini streaming was broken both ways: the URL asked for the JSON-array form
 // while the transformer expected newline-delimited JSON.
 

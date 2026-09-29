@@ -115,6 +115,48 @@ function claudeStopReason(reason: string | null | undefined): string | null {
 }
 
 /**
+ * Work out which tool call an incoming delta belongs to, when the upstream may
+ * have omitted `tool_calls[].index`.
+ *
+ * OpenAI streams a call as one leading delta carrying `id` and `function.name`,
+ * followed by deltas carrying only argument fragments, and `index` is what ties
+ * them together. Plenty of OpenAI-compatible backends — TheHive among them —
+ * **omit `index` entirely**. The old fallback of `call.index ?? map.size` then
+ * re-keyed every *fragment* as a fresh call, because the map grows each time one
+ * is added: a single `Read` streamed over three deltas became three separate
+ * tool calls (`call-1`, `toolu_1`, `toolu_2`).
+ *
+ * A client executes all three. The first reads the file; the rest are refused —
+ * "Wasted call — file unchanged since your last Read. Refer to that earlier
+ * tool_result instead." — and an agent whose tool calls keep coming back
+ * rejected retries them, which is what a model looping on one Read actually is
+ * from the outside.
+ *
+ * With no `index` to go on, the `id` is the discriminator: a delta that names
+ * one starts a call, and a delta that does not is a continuation of the last one
+ * opened. That is exactly how the OpenAI schema defines the two shapes.
+ *
+ * Returns a per-stream function — one instance per response, since the ids it
+ * remembers must not outlive the turn that used them.
+ */
+function toolKeyTracker(): (call: any, size: number) => number {
+  let lastKey = -1;
+  const byId = new Map<string, number>();
+  return (call: any, size: number): number => {
+    if (typeof call?.index === "number") return call.index;
+    if (call?.id) {
+      const seen = byId.get(call.id);
+      if (seen !== undefined) return seen;
+      byId.set(call.id, size);
+      lastKey = size;
+      return size;
+    }
+    // A fragment with neither index nor id continues the call just opened.
+    return lastKey < 0 ? 0 : lastKey;
+  };
+}
+
+/**
  * Transform OpenAI chat-completion SSE into Anthropic Messages SSE.
  *
  * brouter normalises every upstream stream to OpenAI chunks in the strategy
@@ -139,6 +181,9 @@ export async function* transformOpenAIToClaudeStream(
   let nextBlock = 0;
   let textBlock = 0;
   const tools = new Map<number, { block: number; started: boolean }>();
+
+  // Which tool call an incoming delta belongs to; see `toolKeyTracker`.
+  const toolKeyFor = toolKeyTracker();
 
   const start = () =>
     emit("message_start", {
@@ -228,7 +273,7 @@ export async function* transformOpenAIToClaudeStream(
         yield emit("content_block_delta", { index: textBlock, delta: { type: "text_delta", text: delta.content } });
       }
       for (const call of delta.tool_calls ?? []) {
-        const key = call.index ?? tools.size;
+        const key = toolKeyFor(call, tools.size);
         let tool = tools.get(key);
         if (!tool) {
           tool = { block: nextBlock++, started: false };
@@ -906,6 +951,8 @@ export async function* transformOpenAIToResponsesStream(
       index: number;
     }
   >();
+  // An upstream that omits `index` would otherwise split one call per fragment.
+  const toolKeyFor = toolKeyTracker();
   const emit = (type: string, data: Record<string, unknown>) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
   const base = (status: string, output: any[] = []) => ({
@@ -961,7 +1008,7 @@ export async function* transformOpenAIToResponsesStream(
       yield emit("response.output_text.delta", { response_id: id, output_index: 0, content_index: 0, delta: delta.content, item_id: `msg_${id}` });
     }
     for (const call of delta.tool_calls ?? []) {
-      const index = call.index ?? tools.size;
+      const index = toolKeyFor(call, tools.size);
       let tool = tools.get(index);
       if (!tool) {
         tool = {
@@ -1166,6 +1213,9 @@ export async function assembleCompletion(chunks: AsyncGenerator<string>): Promis
   let role = "assistant";
   /** index → accumulating tool call; deltas arrive keyed by position. */
   const toolCalls = new Map<number, any>();
+  // An upstream that omits `index` would otherwise append each fragment as its
+  // own call, inflating a single call into several.
+  const toolKeyFor = toolKeyTracker();
 
   const take = (line: string): void => {
     const trimmed = line.trim();
@@ -1210,7 +1260,7 @@ export async function assembleCompletion(chunks: AsyncGenerator<string>): Promis
     if (typeof delta.refusal === "string") refusal += delta.refusal;
 
     for (const call of delta.tool_calls ?? []) {
-      const index = call.index ?? toolCalls.size;
+      const index = toolKeyFor(call, toolCalls.size);
       const existing = toolCalls.get(index) ?? {
         id: "",
         type: "function",
