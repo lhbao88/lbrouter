@@ -427,10 +427,14 @@ function authSummary(conns) {
  * arbitrary URL inside an onclick attribute is a quoting accident waiting to
  * happen.
  */
-function providerTile(group, index) {
+function providerTile(group) {
   const head = group.head;
   const health = groupHealth(group.conns);
   const models = liveModelCount(group.conns);
+  // The index into renderedGroups (the full list), not this tile's position in a
+  // possibly-filtered array — openProviderGroup reads renderedGroups[index], so a
+  // filtered-array index would open the wrong provider (or none).
+  const index = renderedGroups.indexOf(group);
 
   const badges = [
     health.ready ? `<span class="badge badge-ok">${health.ready} ready</span>` : "",
@@ -501,6 +505,13 @@ function openProviderGroup(index) {
   const group = renderedGroups[index];
   if (!group) return;
   state.selectedProvider = group.key;
+  /*
+   * Clear the search when a provider is opened. renderConnections forces the
+   * grid view while a term is active, so leaving the term set would immediately
+   * discard the selection and the click would appear to do nothing. The operator
+   * has found their provider — drop the filter and show it.
+   */
+  state.connectionsSearch = "";
   renderConnections();
   // The grid and a key list are different heights, so keeping the old scroll
   // offset would land the operator somewhere in the middle of the new list.
