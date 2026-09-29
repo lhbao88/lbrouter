@@ -157,6 +157,47 @@ function toolKeyTracker(): (call: any, size: number) => number {
 }
 
 /**
+ * Mint a tool-call id that cannot collide with one already in the conversation.
+ *
+ * Upstreams number tool calls *positionally within a turn* — TheHive emits
+ * `call-0-0`, `call-0-1`, then starts again at `call-0-0` on the next turn —
+ * and some, like DeepSeek's own API, use a bare `call-0`. Handed to a client
+ * unchanged, that makes the same id name two different calls in one
+ * conversation: turn 1's `Read` and turn 2's `Grep` are both `call-0`.
+ *
+ * A client pairs a `tool_result` with its call by that id, so a reused id
+ * attaches the earlier result to the wrong call. The model then sees a call it
+ * believes was never answered and issues it again — which the client refuses as
+ * a duplicate ("Wasted call — file unchanged since your last Read"), so the
+ * model tries again, and the turn never resolves. That loop is what an agent
+ * shows as a tool use that keeps repeating and finally interrupts.
+ *
+ * The fix is to own the ids on the way out. Anthropic ids are opaque to the
+ * client — it echoes back whatever brouter sent — and upstreams accept a
+ * self-minted id on replay (verified against TheHive), so a namespaced id is
+ * both safe and sufficient. The original is kept as a readable suffix so a log
+ * line still connects to what the provider called it.
+ */
+let toolIdSeq = 0;
+
+function toolIdMinter(): (upstreamId: string | undefined, index: number) => string {
+  // Within one stream a repeated upstream id keeps the id already minted for
+  // it: the argument fragments of one call arrive as separate deltas, and they
+  // must not each be given a new identity.
+  const minted = new Map<number, string>();
+  return (upstreamId: string | undefined, index: number): string => {
+    const existing = minted.get(index);
+    if (existing) return existing;
+    // Counter, not a timestamp: two streams can start in the same millisecond,
+    // and the whole point is that no two calls ever share an id.
+    const suffix = upstreamId ? `-${upstreamId.replace(/[^A-Za-z0-9_-]/g, "")}` : "";
+    const id = `toolu_br${(toolIdSeq++).toString(36)}${suffix}`;
+    minted.set(index, id);
+    return id;
+  };
+}
+
+/**
  * Transform OpenAI chat-completion SSE into Anthropic Messages SSE.
  *
  * brouter normalises every upstream stream to OpenAI chunks in the strategy
@@ -184,6 +225,9 @@ export async function* transformOpenAIToClaudeStream(
 
   // Which tool call an incoming delta belongs to; see `toolKeyTracker`.
   const toolKeyFor = toolKeyTracker();
+  // Ids handed to the client are brouter's, so a provider that reuses one
+  // across turns cannot make two calls share an identity; see `toolIdMinter`.
+  const mintToolId = toolIdMinter();
 
   const start = () =>
     emit("message_start", {
@@ -286,7 +330,7 @@ export async function* transformOpenAIToClaudeStream(
             index: tool.block,
             content_block: {
               type: "tool_use",
-              id: call.id ?? `toolu_${key}`,
+              id: mintToolId(call.id, key),
               name: call.function?.name ?? "",
               input: {},
             },
@@ -953,6 +997,8 @@ export async function* transformOpenAIToResponsesStream(
   >();
   // An upstream that omits `index` would otherwise split one call per fragment.
   const toolKeyFor = toolKeyTracker();
+  // Brouter's own tool-call ids; see `toolIdMinter`.
+  const mintToolId = toolIdMinter();
   const emit = (type: string, data: Record<string, unknown>) =>
     `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
   const base = (status: string, output: any[] = []) => ({
@@ -1012,7 +1058,9 @@ export async function* transformOpenAIToResponsesStream(
       let tool = tools.get(index);
       if (!tool) {
         tool = {
-          id: call.id || `call_${index}`,
+          // Brouter's own id; see `toolIdMinter`. A provider that renumbers its
+          // calls each turn would otherwise give two calls one identity.
+          id: mintToolId(call.id, index),
           name: call.function?.name || "",
           arguments: "",
           custom: false,
@@ -1216,6 +1264,9 @@ export async function assembleCompletion(chunks: AsyncGenerator<string>): Promis
   // An upstream that omits `index` would otherwise append each fragment as its
   // own call, inflating a single call into several.
   const toolKeyFor = toolKeyTracker();
+  // Brouter's own ids, so a provider that renumbers each turn cannot make two
+  // calls share one identity; see `toolIdMinter`.
+  const mintToolId = toolIdMinter();
 
   const take = (line: string): void => {
     const trimmed = line.trim();
@@ -1262,11 +1313,13 @@ export async function assembleCompletion(chunks: AsyncGenerator<string>): Promis
     for (const call of delta.tool_calls ?? []) {
       const index = toolKeyFor(call, toolCalls.size);
       const existing = toolCalls.get(index) ?? {
-        id: "",
+        // Minted once, when the call is first seen — the following deltas carry
+        // only argument fragments and must keep this same identity.
+        id: mintToolId(call.id, index),
         type: "function",
         function: { name: "", arguments: "" },
       };
-      if (call.id) existing.id = call.id;
+      if (call.id && !existing.id) existing.id = call.id;
       if (call.type) existing.type = call.type;
       if (call.function?.name) existing.function.name = call.function.name;
       if (call.function?.arguments) existing.function.arguments += call.function.arguments;

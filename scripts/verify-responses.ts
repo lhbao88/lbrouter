@@ -813,7 +813,24 @@ const toolAssembled = await assembleCompletion(
 );
 const streamedCall = toolAssembled.choices[0].message.tool_calls?.[0];
 check("a streamed tool call keeps its name", streamedCall?.function?.name === "get_weather", JSON.stringify(streamedCall));
-check("a streamed tool call keeps its id", streamedCall?.id === "call_1");
+// The id is brouter's own (see verify-stream, which pairs the minted id with
+// the one the events carried); this stream is in Responses shape, so its
+// upstream call_id is kept as the suffix.
+check(
+  "a streamed tool call is given brouter's own id",
+  typeof streamedCall?.id === "string" && streamedCall.id.startsWith("toolu_br"),
+  String(streamedCall?.id)
+);
+/**
+ * The id is brouter's own, not the upstream's, and the same one the events
+ * carried.
+ *
+ * A provider numbering its calls positionally per turn reuses `call-0-0` for a
+ * different tool on the next one; passing that through made two calls share an
+ * id in a single conversation, so a result attached to the wrong call and the
+ * model re-issued it forever. The stream and the assembly must agree on the
+ * minted value or replay breaks.
+ */
 check("streamed arguments concatenate in order", streamedCall?.function?.arguments === '{"city":"Hue"}', String(streamedCall?.function?.arguments));
 check("a streamed tool call finishes as tool_calls", toolAssembled.choices[0].finish_reason === "tool_calls");
 /**

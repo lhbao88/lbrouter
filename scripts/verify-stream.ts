@@ -363,6 +363,64 @@ check(
   JSON.stringify(assembled?.choices?.[0]?.message?.tool_calls?.map((t: any) => t.id))
 );
 
+/**
+ * ── tool-call ids must never be reused across turns ──
+ *
+ * TheHive numbers its calls positionally *within each turn*: `call-0-0`,
+ * `call-0-1`, then back to `call-0-0` on the next. Handed through unchanged,
+ * one id named two different calls in a single conversation — turn 1's `Read`
+ * and turn 2's `Grep` were both `call-0`. A client pairs a result with its call
+ * by that id, so the earlier result attached to the wrong call, the model saw a
+ * call it believed unanswered and issued it again, and the client refused the
+ * duplicate as "Wasted call". The turn never resolved.
+ *
+ * Anthropic ids are opaque to the client and upstreams accept a self-minted one
+ * on replay, so brouter owns them on the way out.
+ */
+const callBody = (upstreamId: string) =>
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: upstreamId, type: "function", function: { name: "Read", arguments: "{}" } }] } }] })}\n\n` +
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n` +
+  "data: [DONE]\n\n";
+
+const idsOf = (wire: string) => [...wire.matchAll(/"type":"tool_use","id":"([^"]+)"/g)].map((m) => m[1]);
+
+const turn1 = idsOf((await collect(transformOpenAIToClaudeStream(sse(callBody("call-0-0")), "m"))).join(""));
+const turn2 = idsOf((await collect(transformOpenAIToClaudeStream(sse(callBody("call-0-0")), "m"))).join(""));
+check(
+  "the same upstream id in two turns becomes two different client ids",
+  turn1.length === 1 && turn2.length === 1 && turn1[0] !== turn2[0],
+  `${turn1[0]} vs ${turn2[0]}`
+);
+check(
+  "the client id is prefixed, so it cannot collide with another provider's",
+  turn1[0]?.startsWith("toolu_br") === true,
+  String(turn1[0])
+);
+
+// Two calls in ONE turn must also be distinct, whatever the upstream sent.
+const twoCallIdsBody =
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: "call-0-0", function: { name: "Read", arguments: "{}" } }] } }] })}\n\n` +
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: { tool_calls: [{ index: 1, id: "call-0-1", function: { name: "Grep", arguments: "{}" } }] } }] })}\n\n` +
+  `data: ${JSON.stringify({ id: "c", model: "m", choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] })}\n\n` +
+  "data: [DONE]\n\n";
+const twoCallIdsWire = (await collect(transformOpenAIToClaudeStream(sse(twoCallIdsBody), "m"))).join("");
+const sameIdSameTurn = idsOf(twoCallIdsWire);
+check(
+  "two calls in one turn get two ids",
+  sameIdSameTurn.length === 2 && new Set(sameIdSameTurn).size === 2,
+  sameIdSameTurn.join(", ")
+);
+
+// The minted id must reach the OpenAI assembly too — a non-streaming client
+// stores these and replays them as `tool_call_id`.
+const assembledIds = (await assembleCompletion(passOpenAIStream(sse(callBody("call-0-0")))))
+  ?.choices?.[0]?.message?.tool_calls?.map((t: any) => t.id);
+check(
+  "the assembly uses the same minted ids",
+  Array.isArray(assembledIds) && assembledIds.length === 1 && String(assembledIds[0]).startsWith("toolu_br"),
+  JSON.stringify(assembledIds)
+);
+
 // ── Gemini ────────────────────────���────────────────────────────────────────
 // Gemini streaming was broken both ways: the URL asked for the JSON-array form
 // while the transformer expected newline-delimited JSON.
