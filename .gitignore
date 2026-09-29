@@ -36,3 +36,6 @@ Thumbs.db
 .tmp-grok/
 .kilo/
 .preview.log
+
+# Scratch files from debugging sessions
+.tmp*
