@@ -271,6 +271,24 @@ check("so an unset default leaves reasoning off the wire", plain.reasoning === u
     replayed.input.find((i: any) => i.type === "reasoning")?.encrypted_content === "ENCRYPTED-BLOB"
   );
 
+  /**
+   * The id the client echoes back is brouter's, not the upstream's.
+   *
+   * brouter renumbers the tool-call ids it hands a client, so a provider that
+   * numbers its calls positionally per turn cannot give two calls one identity.
+   * The reasoning is cached under the id the *upstream* used, so the lookup has
+   * to see through the renumbered form or it misses — and an xAI backend that
+   * requires the reasoning loses the thread, which an agent shows as the model
+   * re-calling the same tool forever.
+   */
+  replay.rememberReasoningReplay(["call-2dc207c8"], [reasoningItem]);
+  const viaRenumbered = replay.reasoningReplayFor(["toolu_br6y-call-2dc207c8"]);
+  check(
+    "reasoning is found through a renumbered call id",
+    viaRenumbered.length === 1,
+    `${viaRenumbered.length} item(s)`
+  );
+
   // A client that already carries the reasoning must not be given a second copy,
   // which would present the turn as having reasoned twice.
   const selfCarried = grok.transformRequest(

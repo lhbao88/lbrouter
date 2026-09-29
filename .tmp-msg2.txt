@@ -1,0 +1,19 @@
+Find a replayed call's reasoning through its renumbered id
+
+Renumbering tool-call ids on the way out broke the reasoning replay for the one
+provider that needs it. xAI's backend requires a replayed tool exchange to carry
+the reasoning items the model produced alongside the call, and brouter caches
+them against the id the upstream used. The client, though, echoes back the id
+brouter gave it — toolu_br<seq>-<original> — so the lookup missed, the reasoning
+was never replayed, and grok lost the thread and re-called the same tool. That
+is the loop reported on grok-4.7 in Claude Code.
+
+The renumbered form keeps the original as a suffix, which is what makes this
+recoverable: reasoningReplayFor now unwraps it and retries. thoughtSignatureFor
+does the same, for Gemini's equivalent requirement.
+
+Reproduced on the two-stage path before the fix — stage one caches under
+call-2dc2, stage two hands the client toolu_br0-call-2dc2, and only the unwrap
+connects them. 1465 assertions pass.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>

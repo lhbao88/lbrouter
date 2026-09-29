@@ -83,7 +83,18 @@ export function thoughtSignatureFor(
   name: string | undefined
 ): string | undefined {
   if (!id) return undefined;
-  const entry = decode(getReplayState(KIND, id));
+
+  /**
+   * The id may have been renumbered on its way to the client.
+   *
+   * brouter mints its own tool-call ids so a provider numbering them per turn
+   * cannot collide, keeping the original as a suffix — see `toolIdMinter`. The
+   * signature was cached under the upstream's id, so the renumbered form has to
+   * be unwrapped before the lookup or it misses and the call is replayed
+   * unsigned, which Gemini 3.x rejects outright.
+   */
+  const minted = /^toolu_br[0-9a-z]+-(.+)$/.exec(id);
+  const entry = decode(getReplayState(KIND, id)) ?? (minted ? decode(getReplayState(KIND, minted[1])) : undefined);
   if (!entry) return undefined;
   // A recycled id pointing at a different function must not carry the old
   // signature: signing the wrong call is a hard 400, worse than no signature.

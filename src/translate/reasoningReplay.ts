@@ -75,6 +75,26 @@ export function rememberReasoningReplay(callIds: string[], items: unknown[]): vo
 }
 
 /**
+ * The ids a lookup should try for one client-supplied call id.
+ *
+ * A tool call id does not necessarily survive the trip out and back. brouter
+ * renumbers ids it hands to a client — see `toolIdMinter` — so that a provider
+ * numbering its calls positionally per turn cannot give two calls one identity.
+ * The renumbered form keeps the original as a suffix,
+ * `toolu_br<seq>-<original>`, which is what makes this recoverable: the
+ * reasoning was cached under the id the *upstream* used, and the client echoes
+ * back the renumbered one.
+ *
+ * Without this the lookup misses, the reasoning is never replayed, and an xAI
+ * backend that requires it loses the thread — which an agent experiences as the
+ * model re-calling the same tool forever.
+ */
+function candidateIds(callId: string): string[] {
+  const minted = /^toolu_br[0-9a-z]+-(.+)$/.exec(callId);
+  return minted ? [callId, minted[1]] : [callId];
+}
+
+/**
  * The reasoning items to replay for a set of calls, deduplicated.
  *
  * A turn's calls all point at the same items, so collecting them per call and
@@ -88,7 +108,11 @@ export function reasoningReplayFor(callIds: string[]): unknown[] {
 
   for (const callId of callIds) {
     if (!callId) continue;
-    const raw = getReplayState(KIND, callId);
+    let raw: string | undefined;
+    for (const candidate of candidateIds(callId)) {
+      raw = getReplayState(KIND, candidate);
+      if (raw) break;
+    }
     if (!raw || seen.has(raw)) continue;
     seen.add(raw);
 
