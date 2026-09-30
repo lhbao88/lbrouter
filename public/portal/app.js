@@ -83,6 +83,7 @@ async function loadMeta() {
   }
   if (!state.meta) state.meta = { baseUrl: `${location.origin}/v1` };
   updateAsideCode();
+  applyBrand();
 }
 
 /**
@@ -91,13 +92,33 @@ async function loadMeta() {
  * the same @deepseek-v4.1-flash example model as the placeholder.
  */
 function updateAsideCode() {
-  const el = document.getElementById("asideCode");
-  if (!el) return;
   const base = state.meta?.baseUrl || `${location.origin}/v1`;
-  el.textContent =
-    `curl ${base}/chat/completions \\\n` +
-    `  -H "Authorization: Bearer br_…" \\\n` +
-    `  -d '{"model":"@deepseek-v4.1-flash","messages":[…]}'`;
+  const aside = document.getElementById("asideCode");
+  if (aside) {
+    aside.textContent =
+      `curl ${base}/chat/completions \\\n` +
+      `  -H "Authorization: Bearer br_…" \\\n` +
+      `  -d '{"model":"@deepseek-v4.1-flash","messages":[…]}'`;
+  }
+  const landing = document.getElementById("landingCode");
+  if (landing) {
+    landing.textContent =
+      `curl ${base}/chat/completions \\\n` +
+      `  -H "Authorization: Bearer br_…" \\\n` +
+      `  -d '{"model":"@deepseek-v4.1-flash",\n` +
+      `       "messages":[{"role":"user",\n` +
+      `                    "content":"Hello"}]}'`;
+  }
+}
+
+/** Put the operator's brand name into the landing chrome and page title. */
+function applyBrand() {
+  const brand = state.meta?.brandName;
+  if (!brand) return;
+  document.title = `${brand} — developer portal`;
+  const set = (id) => { const el = document.getElementById(id); if (el) el.textContent = brand; };
+  set("landingBrand");
+  set("landingFootBrand");
 }
 
 // ── Utilities ──────────────────────────────────────────────────────────────
@@ -161,9 +182,51 @@ function renderSocial() {
   }
 }
 
-function showAuth() {
+function showAuth(mode) {
+  $("#landing")?.classList.add("hidden");
   $("#auth").classList.remove("hidden");
   $("#app").classList.add("hidden");
+  if (mode === "login" || mode === "register") setAuthMode(mode);
+}
+window.showAuth = showAuth;
+
+/** Show the logged-out marketing landing, hiding the auth + app shells. */
+function showLanding() {
+  $("#app").classList.add("hidden");
+  $("#auth").classList.add("hidden");
+  const landing = $("#landing");
+  if (!landing) { showAuth("login"); return; }
+  landing.classList.remove("hidden");
+  loadPricing();
+}
+window.showLanding = showLanding;
+
+window.scrollToPricing = function (e) {
+  e?.preventDefault?.();
+  document.getElementById("pricing")?.scrollIntoView({ behavior: "smooth", block: "start" });
+};
+
+/** Fill the landing's pricing grid from the public /pricing endpoint. */
+async function loadPricing() {
+  const grid = document.getElementById("pricingGrid");
+  if (!grid || grid.dataset.loaded) return;
+  let entries = [];
+  try { entries = await api("GET", "/pricing", null, false); } catch { /* leave empty */ }
+  grid.dataset.loaded = "1";
+  if (!entries.length) {
+    grid.innerHTML = `<p class="muted">No models published yet — check back soon.</p>`;
+    return;
+  }
+  grid.innerHTML = entries.map((c) => `
+    <div class="price-card">
+      <h3>${esc(c.title)} <span class="pill ${c.access}">${c.access}</span></h3>
+      ${c.description ? `<p class="muted">${esc(c.description)}</p>` : ""}
+      <div class="price-amount">${
+        c.access === "paid"
+          ? `${usd(c.priceInputPerMTokensUsd)} <span class="muted" style="font-size:12px">/ M in</span> · ${usd(c.priceOutputPerMTokensUsd)} <span class="muted" style="font-size:12px">/ M out</span>`
+          : "Free"
+      }</div>
+    </div>`).join("");
 }
 
 function setAuthMode(mode) {
@@ -304,7 +367,7 @@ function logout() {
   clearStoredToken();
   state.token = "";
   state.me = null;
-  showAuth();
+  showLanding();
 }
 window.logout = logout;
 
@@ -766,6 +829,15 @@ async function renderSettings(target) {
     </div>
 
     <div class="panel">
+      <div class="panel-title">Low-balance alert</div>
+      <form id="alertForm" class="stack">
+        <p class="muted" style="margin:0">Email me when my credit falls below this amount. Leave blank to turn off. Needs email set up by the operator.</p>
+        <label class="field"><span>Threshold (USD)</span><input type="number" id="alertUsd" min="0" step="0.5" value="${m.lowBalanceAlertUsd != null ? m.lowBalanceAlertUsd : ""}" placeholder="e.g. 5"></label>
+        <div><button class="btn btn-primary btn-sm" type="submit">Save alert</button></div>
+      </form>
+    </div>
+
+    <div class="panel">
       <div class="panel-title">${m.hasPassword ? "Change password" : "Set a password"}</div>
       <form id="pwForm" class="stack">
         ${m.hasPassword ? `<label class="field"><span>Current password</span><input type="password" id="pwCurrent" autocomplete="current-password"></label>` : `<p class="muted" style="margin:0 0 .4rem">You signed in with a social account. Set a password to also sign in with email.</p>`}
@@ -784,6 +856,18 @@ async function renderSettings(target) {
       state.me = await api("GET", "/me");
       renderRailUser();
       toast("Profile saved.");
+    } catch (err) { toast(err.message, true); }
+  });
+
+  $("#alertForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const raw = $("#alertUsd").value.trim();
+    // Empty turns the alert off; the server treats 0/null the same way.
+    const lowBalanceAlertUsd = raw === "" ? null : Number(raw);
+    try {
+      await api("PATCH", "/me", { lowBalanceAlertUsd });
+      state.me = await api("GET", "/me");
+      toast(lowBalanceAlertUsd ? "Alert saved." : "Alert turned off.");
     } catch (err) { toast(err.message, true); }
   });
 
@@ -957,10 +1041,15 @@ window.closeModal = closeModal;
   }
 
   if (state.token) {
+    $("#landing").classList.add("hidden");
     $("#auth").classList.add("hidden");
     $("#app").classList.remove("hidden");
     bootApp();
+  } else if (state.pendingReferral && state.meta?.referralEnabled) {
+    // An invite link jumps straight to sign-up rather than the landing.
+    showAuth("register");
   } else {
-    showAuth();
+    // A logged-out visitor sees the marketing landing first.
+    showLanding();
   }
 })();

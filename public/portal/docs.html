@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Documentation</title>
+<link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<div class="doc-page">
+  <header class="doc-head">
+    <a class="doc-brand" href="/"><span class="logo">br</span><span>brouter</span></a>
+    <a class="linklike" href="/">← Back to home</a>
+  </header>
+
+  <main class="doc-body">
+    <h1>Quickstart</h1>
+    <p>brouter is an OpenAI- and Anthropic-compatible gateway. Point any existing client at it, use one of your API keys, and call a shared model by its <code>@name</code>.</p>
+
+    <h2>1. Create an API key</h2>
+    <p>Sign in, open <b>API keys</b>, and create one. Copy it — it is shown only once. Attach the models (combos) you want it to reach; leave the list empty to allow every public model.</p>
+
+    <h2>2. Find your endpoint</h2>
+    <p>Your base URL is shown on the <b>Overview</b> tab. It looks like <code id="baseUrl">https://your-domain/v1</code>.</p>
+
+    <h2>3. Send a request</h2>
+    <h3>OpenAI Chat Completions</h3>
+    <pre class="doc-code" id="openaiExample">curl BASE/chat/completions \
+  -H "Authorization: Bearer br_your_key" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"@deepseek-v4.1-flash","messages":[{"role":"user","content":"Hello"}]}'</pre>
+
+    <h3>Anthropic Messages</h3>
+    <pre class="doc-code" id="anthropicExample">curl BASE/messages \
+  -H "x-api-key: br_your_key" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"@deepseek-v4.1-flash","max_tokens":256,"messages":[{"role":"user","content":"Hello"}]}'</pre>
+
+    <h3>Using an OpenAI SDK</h3>
+    <pre class="doc-code" id="sdkExample">from openai import OpenAI
+client = OpenAI(base_url="BASE", api_key="br_your_key")
+resp = client.chat.completions.create(
+    model="@deepseek-v4.1-flash",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(resp.choices[0].message.content)</pre>
+
+    <h2>Model names</h2>
+    <ul>
+      <li><code>@name</code> — a shared model combo published by the operator (see the <b>Models</b> tab).</li>
+      <li><code>GET /v1/models</code> lists everything your key can call.</li>
+    </ul>
+
+    <h2>Billing</h2>
+    <p>Paid models draw down your credit wallet, metered per token. Watch your balance and spend on <b>Wallet</b> and <b>Usage</b>, and set a low-balance email alert under <b>Settings</b>. When your balance reaches zero, paid models are paused until you top up; free models keep working.</p>
+  </main>
+
+  <footer class="doc-foot">Need help? Contact the operator of this gateway.</footer>
+</div>
+
+<script>
+  // Fill the base URL from the public meta endpoint so examples are copy-ready.
+  fetch("/api/portal/meta").then(r => r.json()).then(m => {
+    const base = m.baseUrl || (location.origin + "/v1");
+    const codeEl = document.getElementById("baseUrl");
+    if (codeEl) codeEl.textContent = base;
+    for (const id of ["openaiExample", "anthropicExample", "sdkExample"]) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = el.textContent.replaceAll("BASE", base);
+    }
+    if (m.brandName) document.title = m.brandName + " — Documentation";
+  }).catch(() => {});
+</script>
+</body>
+</html>

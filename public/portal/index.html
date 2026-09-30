@@ -11,9 +11,63 @@
 </head>
 <body>
 
+<!-- ── Landing (logged-out marketing) ──────────────────────────────────── -->
+<div id="landing" class="landing hidden">
+  <header class="landing-nav">
+    <div class="landing-brand">
+      <span class="logo">br</span>
+      <span id="landingBrand">brouter</span>
+    </div>
+    <nav class="landing-links">
+      <a href="#pricing" onclick="scrollToPricing(event)">Pricing</a>
+      <a href="/docs" target="_blank" rel="noopener">Docs</a>
+      <button class="btn btn-ghost" onclick="showAuth('login')">Sign in</button>
+      <button class="btn btn-primary" onclick="showAuth('register')">Get started</button>
+    </nav>
+  </header>
+
+  <section class="landing-hero">
+    <div class="landing-hero-copy">
+      <h1>One endpoint,<br>every model.</h1>
+      <p>Point your OpenAI- or Anthropic-compatible client at one gateway, pick a model, and pay only for what you route. No lock-in, no juggling keys.</p>
+      <div class="landing-cta">
+        <button class="btn btn-primary btn-lg" onclick="showAuth('register')">Create free account</button>
+        <button class="btn btn-ghost btn-lg" onclick="scrollToPricing(event)">See pricing</button>
+      </div>
+    </div>
+    <pre class="landing-code" aria-hidden="true" id="landingCode">curl https://…/v1/chat/completions \
+  -H "Authorization: Bearer br_…" \
+  -d '{"model":"@deepseek-v4.1-flash",
+       "messages":[{"role":"user",
+                    "content":"Hello"}]}'</pre>
+  </section>
+
+  <section class="landing-features">
+    <div class="feature"><h3>Any client</h3><p>Works with the OpenAI Chat Completions, Responses, and Anthropic Messages APIs — no SDK changes.</p></div>
+    <div class="feature"><h3>Smart routing</h3><p>Bundle models into a combo with fallback, round-robin, weighted, or fusion strategies.</p></div>
+    <div class="feature"><h3>Pay as you go</h3><p>A credit wallet metered per token. Watch spend live, set a low-balance alert, top up when you need.</p></div>
+  </section>
+
+  <section class="landing-pricing" id="pricing">
+    <h2>Models &amp; pricing</h2>
+    <p class="landing-pricing-sub">Attach any of these to an API key once you sign up.</p>
+    <div class="pricing-grid" id="pricingGrid"></div>
+  </section>
+
+  <footer class="landing-foot">
+    <span id="landingFootBrand">brouter</span>
+    <nav>
+      <a href="/terms" target="_blank" rel="noopener">Terms</a>
+      <a href="/privacy" target="_blank" rel="noopener">Privacy</a>
+      <a href="/docs" target="_blank" rel="noopener">Docs</a>
+    </nav>
+  </footer>
+</div>
+
 <!-- ── Auth screen ─────────────────────────────────────────────────────── -->
-<div id="auth" class="auth">
+<div id="auth" class="auth hidden">
   <div class="auth-panel">
+    <button type="button" class="auth-back linklike" onclick="showLanding()">← Back to home</button>
     <div class="auth-brand">
       <span class="logo">br</span>
       <span>brouter</span>

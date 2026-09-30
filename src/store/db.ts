@@ -116,7 +116,27 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 15");
   }
 
+  if (version < 16) {
+    console.log("Running migration 016...");
+    migration016(db);
+    db.pragma("user_version = 16");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Per-user low-balance alerts.
+ *
+ * A user opts in by setting a threshold (in micro-USD); when their wallet drops
+ * below it the mailer sends one alert and stamps `lowBalanceNotifiedAt`, so the
+ * warning is not re-sent every sweep. The stamp is cleared once the balance rises
+ * back above the threshold (a top-up), so a later dip alerts again. Null threshold
+ * = off, which is every account until they turn it on.
+ */
+function migration016(db: Database.Database) {
+  addColumn(db, "users", "lowBalanceThresholdMicros", "INTEGER");
+  addColumn(db, "users", "lowBalanceNotifiedAt", "TEXT");
 }
 
 /**

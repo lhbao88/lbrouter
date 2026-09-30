@@ -126,6 +126,9 @@ function meView(user: User) {
     hasPassword: user.hasPassword,
     createdAt: user.createdAt,
     wallet: { balanceMicros: wallet.balanceMicros, balanceUsd },
+    // The low-balance alert the user set (USD), or null when off. Shown and edited
+    // on the Settings tab.
+    lowBalanceAlertUsd: user.lowBalanceThresholdMicros != null ? microsToUsd(user.lowBalanceThresholdMicros) : null,
     usage: {
       last24: { ...last24, spendUsd: spend24Usd },
       total: { requests: allTime.requests, spendUsd: microsToUsd(allTime.spendMicros) },
@@ -152,11 +155,31 @@ portal.get("/meta", (c) => {
   const referral = resolvedReferral();
   return c.json({
     baseUrl: `${resolvedPublicUrl()}/v1`,
+    brandName: brandName(),
     // So the sign-up form can show a referral-code field only when the program
     // is on. A referral code arriving while it is off is simply ignored.
     referralEnabled: referral.enabled,
     referralRefereeRewardUsd: referral.refereeRewardUsd,
+    referralReferrerRewardUsd: referral.referrerRewardUsd,
+    social: availableProviders(),
   });
+});
+
+/**
+ * The public storefront: published combos with their prices, for the landing and
+ * Pricing pages a signed-out visitor sees. No session required — it exposes only
+ * what the operator chose to publish, the same set a signed-in user's /catalog
+ * returns, minus per-user health detail.
+ */
+portal.get("/pricing", (c) => {
+  const entries = getPublishedCatalog().map((e) => ({
+    title: e.title || e.comboName,
+    description: e.description,
+    access: e.access,
+    priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
+    priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
+  }));
+  return c.json(entries);
 });
 
 portal.post("/register", async (c) => {
@@ -411,8 +434,20 @@ portal.patch("/me", async (c) => {
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
   const user = c.get("user");
-  const patch: { displayName?: string } = {};
+  const patch: { displayName?: string; lowBalanceThresholdMicros?: number | null; lowBalanceNotifiedAt?: string | null } = {};
   if (typeof data.displayName === "string") patch.displayName = data.displayName.trim();
+
+  /**
+   * Low-balance alert threshold, in USD. 0/empty/null turns it off. Changing the
+   * threshold clears the "already notified" stamp, so a freshly-set alert can
+   * fire on the next dip rather than being suppressed by a stale flag.
+   */
+  if ("lowBalanceAlertUsd" in data) {
+    const usd = Number(data.lowBalanceAlertUsd);
+    patch.lowBalanceThresholdMicros = Number.isFinite(usd) && usd > 0 ? Math.round(usd * 1_000_000) : null;
+    patch.lowBalanceNotifiedAt = null;
+  }
+
   const updated = updateUser(user.id, patch) ?? user;
   return c.json(meView(updated));
 });

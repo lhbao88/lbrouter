@@ -382,6 +382,57 @@ check("the headline count excludes the unrewarded one", refDup.count === 2, `got
 await settings.updateSetting("referralEnabled", false);
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 8. Low-balance alert
+// ────────────────────────────────────────────────────────────────────────────────
+
+// A user sets a $10 alert; a captured hook stands in for the mailer.
+let lowBalanceMails: Array<{ to: string; balanceUsd: number; thresholdUsd: number }> = [];
+userRepos.setLowBalanceMailHook(async (to, balanceUsd, thresholdUsd) => {
+  lowBalanceMails.push({ to, balanceUsd, thresholdUsd });
+});
+
+const alertUser = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "alertme@example.com", password: "hunter2hunter2" }) })).json();
+const alertToken = alertUser.token;
+const alertId = alertUser.user.id;
+await portalReq("/me", { method: "PATCH", body: JSON.stringify({ lowBalanceAlertUsd: 10 }) }, alertToken);
+const meAlert = await (await portalReq("/me", {}, alertToken)).json();
+check("the alert threshold is saved and returned", meAlert.lowBalanceAlertUsd === 10);
+
+// Top up above the line — no alert. Then a debit dips below — one alert fires.
+userRepos.adjustWallet(alertId, userRepos.usdToMicros(15), "topup", "test");
+check("no alert while above the threshold", lowBalanceMails.length === 0);
+userRepos.adjustWallet(alertId, -userRepos.usdToMicros(8), "debit", "test"); // now $7 < $10
+check("one alert fires when the balance dips below", lowBalanceMails.length === 1, `got ${lowBalanceMails.length}`);
+check("...addressed to the user, with the amounts", lowBalanceMails[0].to === "alertme@example.com" && lowBalanceMails[0].thresholdUsd === 10);
+
+// A further dip does not re-alert (already warned).
+userRepos.adjustWallet(alertId, -userRepos.usdToMicros(1), "debit", "test"); // $6
+check("no repeat alert on a further dip", lowBalanceMails.length === 1);
+
+// A top-up back above the line re-arms; the next dip alerts again.
+userRepos.adjustWallet(alertId, userRepos.usdToMicros(20), "topup", "test"); // $26
+userRepos.adjustWallet(alertId, -userRepos.usdToMicros(25), "debit", "test"); // $1 < $10
+check("the alert re-arms after a top-up", lowBalanceMails.length === 2, `got ${lowBalanceMails.length}`);
+
+// Turning the alert off stops it.
+await portalReq("/me", { method: "PATCH", body: JSON.stringify({ lowBalanceAlertUsd: null }) }, alertToken);
+userRepos.adjustWallet(alertId, -userRepos.usdToMicros(1), "debit", "test");
+check("no alert once turned off", lowBalanceMails.length === 2);
+
+userRepos.setLowBalanceMailHook(null);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 9. Public pages
+// ────────────────────────────────────────────────────────────────────────────────
+
+check("public /pricing needs no auth", (await portalReq("/pricing")).status === 200);
+check("meta carries brand + social", typeof (await (await portalReq("/meta")).json()).brandName === "string");
+for (const path of ["/docs", "/terms", "/privacy"]) {
+  const res = await app.request(path);
+  check(`${path} serves an HTML page`, res.status === 200 && (await res.text()).includes("<html"));
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 
 console.log(`\n${pass} passed, ${fail} failed`);
 // Close the DB handle before removing the dir, or Windows refuses to delete the

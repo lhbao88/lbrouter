@@ -47,6 +47,8 @@ function rowToUser(row: any): User {
     hasPassword: Boolean(row.passwordHash),
     referralCode: row.referralCode ?? null,
     referredBy: row.referredBy ?? null,
+    lowBalanceThresholdMicros: row.lowBalanceThresholdMicros ?? null,
+    lowBalanceNotifiedAt: row.lowBalanceNotifiedAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -295,7 +297,15 @@ export function createUser(data: NewUser): User {
 
 export function updateUser(
   id: string,
-  patch: Partial<{ displayName: string; role: UserRole; disabled: boolean; passwordHash: string | null; emailVerified: boolean }>
+  patch: Partial<{
+    displayName: string;
+    role: UserRole;
+    disabled: boolean;
+    passwordHash: string | null;
+    emailVerified: boolean;
+    lowBalanceThresholdMicros: number | null;
+    lowBalanceNotifiedAt: string | null;
+  }>
 ): User | null {
   const existing = getUserById(id);
   if (!existing) return null;
@@ -309,6 +319,8 @@ export function updateUser(
   if (typeof patch.disabled === "boolean") { sets.push("disabled = ?"); vals.push(patch.disabled ? 1 : 0); }
   if (patch.passwordHash !== undefined) { sets.push("passwordHash = ?"); vals.push(patch.passwordHash); }
   if (typeof patch.emailVerified === "boolean") { sets.push("emailVerified = ?"); vals.push(patch.emailVerified ? 1 : 0); }
+  if ("lowBalanceThresholdMicros" in patch) { sets.push("lowBalanceThresholdMicros = ?"); vals.push(patch.lowBalanceThresholdMicros ?? null); }
+  if ("lowBalanceNotifiedAt" in patch) { sets.push("lowBalanceNotifiedAt = ?"); vals.push(patch.lowBalanceNotifiedAt ?? null); }
 
   if (sets.length === 0) return existing;
   sets.push("updatedAt = ?");
@@ -416,7 +428,55 @@ export function adjustWallet(
     return next;
   });
 
-  return run();
+  const balance = run();
+  // After the balance is committed, reconcile the low-balance alert: fire one
+  // when it drops below the user's threshold, clear the flag when a top-up lifts
+  // it back above. Outside the transaction and best-effort — an email must never
+  // roll back a wallet write.
+  maybeLowBalanceAlert(userId, balance);
+  return balance;
+}
+
+/**
+ * Send (or reset) a user's low-balance alert based on their current balance.
+ *
+ * Fires at most one email per dip: once sent, `lowBalanceNotifiedAt` is stamped
+ * and no further alert goes out until a top-up carries the balance back above the
+ * threshold, which clears the stamp so a later dip can alert again. A null
+ * threshold (opted out) or an unset email is a no-op. Fire-and-forget so a slow
+ * relay never blocks the wallet write that triggered it.
+ */
+export function maybeLowBalanceAlert(userId: string, balanceMicros: number): void {
+  const user = getUserById(userId);
+  if (!user || !user.email) return;
+  const threshold = user.lowBalanceThresholdMicros;
+  if (threshold === null || threshold <= 0) return;
+
+  const db = getDb();
+  const now = new Date().toISOString();
+
+  if (balanceMicros < threshold) {
+    if (user.lowBalanceNotifiedAt) return; // already warned for this dip
+    db.prepare("UPDATE users SET lowBalanceNotifiedAt = ? WHERE id = ?").run(now, userId);
+    void lowBalanceMailHook?.(user.email, balanceMicros / MICROS_PER_USD, threshold / MICROS_PER_USD);
+  } else if (user.lowBalanceNotifiedAt) {
+    // Back above the line — arm the alert again for next time.
+    db.prepare("UPDATE users SET lowBalanceNotifiedAt = NULL WHERE id = ?").run(userId);
+  }
+}
+
+/**
+ * The low-balance mail sender, installed by the mailer at startup.
+ *
+ * A hook rather than a direct import so `userRepos` does not depend on the mailer
+ * (which imports settings, which imports repos — keeping the graph acyclic). Null
+ * until `installBilling`-style wiring runs; a build with no mailer simply stamps
+ * the flag without sending, which is harmless.
+ */
+type LowBalanceMailHook = (to: string, balanceUsd: number, thresholdUsd: number) => Promise<unknown>;
+let lowBalanceMailHook: LowBalanceMailHook | null = null;
+export function setLowBalanceMailHook(hook: LowBalanceMailHook | null): void {
+  lowBalanceMailHook = hook;
 }
 
 export function getTransactions(userId: string, limit = 50): CreditTransaction[] {

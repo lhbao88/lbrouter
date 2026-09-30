@@ -12,7 +12,8 @@ import admin from "./api/admin.js";
 import portal from "./api/portal.js";
 import { pruneReplayState } from "./store/replayStore.js";
 import { installBilling } from "./store/userRepos.js";
-import { pruneEmailTokens } from "./store/userRepos.js";
+import { pruneEmailTokens, setLowBalanceMailHook } from "./store/userRepos.js";
+import { sendLowBalance } from "./services/mailer.js";
 
 const app = new Hono();
 
@@ -67,6 +68,11 @@ app.use("/app/*", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: (p) => p.r
 // The portal is the front door: "/" and the legacy "/app" both open it.
 app.get("/", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/index.html" }));
 app.get("/app", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/index.html" }));
+
+// Static portal pages: docs, terms, privacy. Extensionless URLs map to the .html.
+app.get("/docs", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/docs.html" }));
+app.get("/terms", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/terms.html" }));
+app.get("/privacy", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/privacy.html" }));
 
 // The admin dashboard moves to /admin (its assets stay under /dashboard/*).
 app.get("/admin", serveStatic({ root: PUBLIC_DIR, rewriteRequestPath: () => "/index.html" }));
@@ -220,6 +226,8 @@ export function start(): void {
   getDb();
   // Wire the wallet-debit hook into the usage-logging path.
   installBilling();
+  // Wire the low-balance alert email so a wallet dip can notify the user.
+  setLowBalanceMailHook(sendLowBalance);
   startUsagePruning();
 
   server = serve(

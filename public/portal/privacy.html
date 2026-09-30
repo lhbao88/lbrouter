@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Privacy Policy</title>
+<link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<div class="doc-page">
+  <header class="doc-head">
+    <a class="doc-brand" href="/"><span class="logo">br</span><span>brouter</span></a>
+    <a class="linklike" href="/">← Back to home</a>
+  </header>
+  <main class="doc-body">
+    <h1>Privacy Policy</h1>
+    <p class="muted">This is a template provided as a starting point. The operator should review and adapt it to their jurisdiction and practices.</p>
+
+    <h2>What we store</h2>
+    <ul>
+      <li>Your account: email, display name, and a hashed password (never the password itself).</li>
+      <li>API keys (stored hashed) and their usage: timestamps, model, token counts, and status — used for billing and to show you your own usage.</li>
+      <li>Wallet balance and credit transactions.</li>
+      <li>For referrals, the signup IP address, used only to prevent reward abuse.</li>
+    </ul>
+
+    <h2>Request content</h2>
+    <p>The prompts and responses you send are forwarded to the upstream model provider to fulfil your request. This gateway records usage metadata (token counts, latency, status) but is not designed to store your prompt or completion text. Upstream providers have their own data policies.</p>
+
+    <h2>Email</h2>
+    <p>Your email address is used for account verification, password resets, billing notifications, and — if you opt in — low-balance alerts.</p>
+
+    <h2>Sharing</h2>
+    <p>We do not sell your data. Data is shared with upstream model providers only as needed to serve your requests, and with payment processors if you make a payment.</p>
+
+    <h2>Your choices</h2>
+    <p>You can update your profile and delete your API keys at any time. Contact the operator to close your account.</p>
+  </main>
+  <footer class="doc-foot">Contact the operator of this gateway with any privacy questions.</footer>
+</div>
+<script>fetch("/api/portal/meta").then(r=>r.json()).then(m=>{if(m.brandName)document.title=m.brandName+" — Privacy Policy";}).catch(()=>{});</script>
+</body>
+</html>

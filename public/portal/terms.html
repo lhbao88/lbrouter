@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Terms of Service</title>
+<link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<div class="doc-page">
+  <header class="doc-head">
+    <a class="doc-brand" href="/"><span class="logo">br</span><span>brouter</span></a>
+    <a class="linklike" href="/">← Back to home</a>
+  </header>
+  <main class="doc-body">
+    <h1>Terms of Service</h1>
+    <p class="muted">These are template terms provided as a starting point. The operator of this gateway should review and adapt them, and consult a lawyer before relying on them.</p>
+
+    <h2>1. The service</h2>
+    <p>This service routes API requests to third-party AI model providers on your behalf. Availability, model behaviour, and results depend on those upstream providers and are not guaranteed.</p>
+
+    <h2>2. Accounts</h2>
+    <p>You are responsible for the security of your account and API keys. Keep your keys secret; you are responsible for all usage and charges incurred through them.</p>
+
+    <h2>3. Acceptable use</h2>
+    <p>Do not use the service for anything unlawful, to infringe others' rights, to generate prohibited content, or in violation of the upstream providers' own terms. The operator may suspend accounts that do.</p>
+
+    <h2>4. Credit and billing</h2>
+    <p>Paid usage draws down prepaid credit metered per token at the rates shown in the catalog. Credit is non-transferable. Prices may change; changes do not apply retroactively to usage already billed.</p>
+
+    <h2>5. No warranty</h2>
+    <p>The service is provided "as is", without warranties of any kind. To the maximum extent permitted by law, the operator is not liable for indirect or consequential damages.</p>
+
+    <h2>6. Changes</h2>
+    <p>These terms may be updated. Continued use after a change constitutes acceptance.</p>
+  </main>
+  <footer class="doc-foot">Last updated: on deployment. Contact the operator for questions.</footer>
+</div>
+<script>fetch("/api/portal/meta").then(r=>r.json()).then(m=>{if(m.brandName)document.title=m.brandName+" — Terms of Service";}).catch(()=>{});</script>
+</body>
+</html>

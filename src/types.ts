@@ -582,6 +582,10 @@ export interface User {
   referralCode: string | null;
   /** The user id that referred this account, set once at signup. Null otherwise. */
   referredBy: string | null;
+  /** Wallet balance (micro-USD) below which a low-balance email is sent. Null = off. */
+  lowBalanceThresholdMicros: number | null;
+  /** When the current low-balance alert was last sent; cleared when topped back up. */
+  lowBalanceNotifiedAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

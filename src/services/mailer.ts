@@ -179,6 +179,23 @@ export async function sendTopupResolved(
   return deliver(to, `${brand}: top-up ${verb}`, text, html);
 }
 
+/** Warn a user their wallet has dropped below the threshold they set. */
+export async function sendLowBalance(to: string, balanceUsd: number, thresholdUsd: number): Promise<boolean> {
+  const brand = brandName();
+  const portal = `${resolvedPublicUrl()}/#wallet`;
+  const text =
+    `Your ${brand} credit balance is low: $${balanceUsd.toFixed(2)} (below your $${thresholdUsd.toFixed(2)} alert).\n\n` +
+    `Top up to avoid interruptions to paid models:\n${portal}\n`;
+  const html = layout(
+    brand,
+    "Your credit is running low",
+    `<p>Your balance is <b>$${balanceUsd.toFixed(2)}</b>, below the <b>$${thresholdUsd.toFixed(2)}</b> alert you set.</p>` +
+      `<p><a class="btn" href="${escapeHtml(portal)}">Top up your wallet</a></p>` +
+      `<p class="muted">You'll get this reminder once until you top up again.</p>`
+  );
+  return deliver(to, `${brand}: low credit balance`, text, html);
+}
+
 // ── Templating ─────────────────────────────────────────────────────────────
 
 function escapeHtml(s: string): string {
