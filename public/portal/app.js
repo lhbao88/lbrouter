@@ -37,6 +37,8 @@ const state = {
   wallet: null,
   usage: null,
   authMode: "login", // "login" | "register"
+  // A referral code captured from the /#ref= link, replayed at register.
+  pendingReferral: "",
 };
 
 // ── API ──────────────────────────────────────────────────────────────────
@@ -179,6 +181,9 @@ function setAuthMode(mode) {
   // Forgot-password and remember-me only make sense on the sign-in view.
   const authRow = document.querySelector(".auth-row");
   if (authRow) authRow.style.display = register ? "none" : "";
+  // A referral note appears on the register view when a code is in hand.
+  const refNote = document.getElementById("authReferral");
+  if (refNote) refNote.hidden = !(register && state.pendingReferral && state.meta?.referralEnabled);
   $("#authError").textContent = "";
 }
 
@@ -197,7 +202,9 @@ $("#authForm").addEventListener("submit", async (e) => {
   const remember = state.authMode === "register" ? true : ($("#authRemember")?.checked ?? true);
   try {
     const path = state.authMode === "register" ? "/register" : "/login";
-    const body = state.authMode === "register" ? { email, password, displayName } : { email, password };
+    const body = state.authMode === "register"
+      ? { email, password, displayName, referralCode: state.pendingReferral || undefined }
+      : { email, password };
     const data = await api("POST", path, body, false);
     // The server asks for a code when email verification is required.
     if (data.verificationRequired) {
@@ -323,8 +330,22 @@ async function bootApp() {
     return;
   }
   renderRailUser();
+  // Show the Referral tab only when the program is on for this user.
+  await refreshReferralNav();
   const initial = (location.hash || "#overview").replace("#", "");
-  switchView(["overview", "keys", "catalog", "usage", "wallet", "settings"].includes(initial) ? initial : "overview");
+  switchView(["overview", "keys", "catalog", "usage", "wallet", "referral", "settings"].includes(initial) ? initial : "overview");
+}
+
+/** Reveal the Referral nav item when the program is enabled; hide otherwise. */
+async function refreshReferralNav() {
+  const nav = document.getElementById("navReferral");
+  if (!nav) return;
+  try {
+    state.referral = await api("GET", "/referral");
+  } catch {
+    state.referral = { enabled: false };
+  }
+  nav.hidden = !state.referral?.enabled;
 }
 
 function renderRailUser() {
@@ -340,6 +361,7 @@ async function renderView(view) {
     else if (view === "catalog") await renderCatalog(target);
     else if (view === "usage") await renderUsage(target);
     else if (view === "wallet") await renderWallet(target);
+    else if (view === "referral") await renderReferral(target);
     else if (view === "settings") await renderSettings(target);
   } catch (err) {
     target.innerHTML = `<div class="empty-state"><h3>Could not load</h3><p>${esc(err.message)}</p></div>`;
@@ -787,6 +809,74 @@ function txLabel(type) {
   return { topup: "Top-up", debit: "Usage", adjustment: "Adjustment", signup_grant: "Welcome credit" }[type] || type;
 }
 
+// ── Referral ───────────────────────────────────────────────────────────────
+
+async function renderReferral(target) {
+  const r = await api("GET", "/referral");
+  state.referral = r;
+  if (!r.enabled) {
+    target.innerHTML = `<div class="view-head"><h2>Referral</h2></div><div class="empty-state"><h3>Not available</h3><p>The referral program is currently turned off.</p></div>`;
+    return;
+  }
+
+  const rewardLine =
+    r.refereeRewardUsd > 0 && r.referrerRewardUsd > 0
+      ? `Your friend gets <b>${usd(r.refereeRewardUsd)}</b> and you get <b>${usd(r.referrerRewardUsd)}</b> when they sign up.`
+      : r.referrerRewardUsd > 0
+        ? `You get <b>${usd(r.referrerRewardUsd)}</b> in credit for each friend who signs up.`
+        : `Your friend gets <b>${usd(r.refereeRewardUsd)}</b> in credit when they sign up with your link.`;
+
+  const invitees = r.invitees.length
+    ? r.invitees.map((i) => `
+        <tr>
+          <td>${esc(i.displayName)}</td>
+          <td class="muted">${esc(i.email || "—")}</td>
+          <td>${relTime(i.createdAt)}</td>
+          <td class="num ${i.rewarded ? "pos" : ""}">${
+            i.rewarded
+              ? (i.rewardUsd > 0 ? "+" + usd(i.rewardUsd) : "—")
+              : '<span class="muted" title="A signup from an IP address you had already referred from earns no reward.">not counted</span>'
+          }</td>
+        </tr>`).join("")
+    : `<tr><td colspan="4" class="muted" style="text-align:center;padding:2rem">No referrals yet — share your link to get started.</td></tr>`;
+
+  target.innerHTML = `
+    <div class="view-head"><h2>Referral</h2><p>Invite friends, earn credit.</p></div>
+
+    <div class="hero">
+      <p class="hero-label">You've earned</p>
+      <div class="hero-amount">${usd(r.earnedUsd)}</div>
+      <div class="hero-meta"><span>${r.count} friend${r.count === 1 ? "" : "s"} joined</span></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Your invite link</div>
+      <p class="muted" style="margin:0 0 .8rem">${rewardLine}</p>
+      <div class="ref-share">
+        <input type="text" id="refLink" readonly value="${esc(r.link)}">
+        <button class="btn btn-primary" onclick="copyReferral()">Copy link</button>
+      </div>
+      <p class="muted" style="margin:.7rem 0 0;font-size:12.5px">Or share your code: <span class="mono" style="color:var(--signal)">${esc(r.code)}</span></p>
+      <p class="muted" style="margin:.6rem 0 0;font-size:12px">Only genuine sign-ups count: a new account from an IP address you have already referred from is recorded but earns no credit.</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">People you've referred</div>
+      <table class="tbl"><thead><tr><th>Name</th><th>Email</th><th>Joined</th><th class="num">Reward</th></tr></thead><tbody>${invitees}</tbody></table>
+    </div>
+  `;
+}
+
+window.copyReferral = async function () {
+  const link = document.getElementById("refLink")?.value;
+  if (!link) return;
+  try { await navigator.clipboard.writeText(link); toast("Invite link copied"); }
+  catch {
+    const el = document.getElementById("refLink");
+    el.select(); document.execCommand("copy"); toast("Invite link copied");
+  }
+};
+
 /** The display title for a combo name, from the loaded catalog; falls back to @name. */
 function catalogTitle(comboName) {
   const entry = state.catalog.find((c) => c.comboName === comboName);
@@ -836,15 +926,25 @@ window.closeModal = closeModal;
     return;
   }
 
+  // A referral link is /#ref=<code>: capture it, switch to the register view,
+  // and replay it when the account is created. Stored before auth so it survives
+  // even if the visitor already has a session (they may register a second time).
+  if (location.hash.startsWith("#ref=")) {
+    state.pendingReferral = decodeURIComponent(location.hash.slice("#ref=".length));
+    history.replaceState(null, "", location.pathname);
+  }
+
   try {
     state.providers = await api("GET", "/providers", null, false);
   } catch {
     state.providers = { social: [] };
   }
   renderSocial();
-  setAuthMode("login");
-  // Fill the sign-in aside's sample curl with the real domain even before login.
-  loadMeta();
+  // Fill the sign-in aside's sample curl with the real domain even before login,
+  // and learn whether referral is on (for the register-view note).
+  await loadMeta();
+  // A captured referral code opens the register view straight away.
+  setAuthMode(state.pendingReferral && state.meta?.referralEnabled ? "register" : "login");
 
   // A password-reset email links to /#reset=<code> — open the reset screen with
   // the code prefilled rather than treating it as a login.

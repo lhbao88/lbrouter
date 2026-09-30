@@ -66,6 +66,7 @@ import {
   getTopupRequest,
   resolveTopupRequest,
   countPendingTopups,
+  getReferralStats,
   usdToMicros,
   microsToUsd,
 } from "../store/userRepos.js";
@@ -1720,6 +1721,8 @@ function userView(u: ReturnType<typeof getAllUsers>[number]) {
     hasPassword: u.hasPassword,
     balanceUsd: microsToUsd(wallet.balanceMicros),
     balanceMicros: wallet.balanceMicros,
+    /** Whether this account signed up through someone's referral link. */
+    referred: Boolean(u.referredBy),
     createdAt: u.createdAt,
   };
 }
@@ -1729,7 +1732,16 @@ admin.get("/users", (c) => c.json(getAllUsers().map(userView)));
 admin.get("/users/:id", (c) => {
   const user = getUserById(c.req.param("id"));
   if (!user) return c.json({ error: "User not found" }, 404);
-  return c.json({ ...userView(user), transactions: getTransactions(user.id, 50) });
+  const referral = getReferralStats(user.id);
+  return c.json({
+    ...userView(user),
+    transactions: getTransactions(user.id, 50),
+    referral: {
+      code: referral.code,
+      count: referral.count,
+      earnedUsd: microsToUsd(referral.earnedMicros),
+    },
+  });
 });
 
 admin.patch("/users/:id", async (c) => {

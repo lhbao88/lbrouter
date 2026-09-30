@@ -124,6 +124,36 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
   {
+    key: "referralEnabled",
+    label: "Referral program",
+    help: "Give each user a referral link. When someone signs up with it, both can be rewarded with credit (amounts below). Turning this off hides referral UI and stops new rewards; existing balances are untouched.",
+    type: "boolean",
+    default: false,
+    group: "User portal",
+  },
+  {
+    key: "referralRefereeRewardUsd",
+    label: "Referral reward — new user",
+    help: "Credit (USD) given to a new account that signs up with a referral code. 0 means the invitee gets nothing.",
+    type: "number",
+    default: 0,
+    min: 0,
+    max: 1000,
+    unit: "USD",
+    group: "User portal",
+  },
+  {
+    key: "referralReferrerRewardUsd",
+    label: "Referral reward — referrer",
+    help: "Credit (USD) given to the referrer when someone signs up with their code. Granted once per referred account.",
+    type: "number",
+    default: 0,
+    min: 0,
+    max: 1000,
+    unit: "USD",
+    group: "User portal",
+  },
+  {
     key: "googleAuthEnabled",
     label: "Google sign-in",
     help: "Show the 'Continue with Google' button on the portal. Requires the Google client ID and secret below to be set.",
@@ -274,6 +304,9 @@ export interface Settings {
   maxFailurePenalty: number;
   usageRetentionDays: number;
   signupGrantUsd: number;
+  referralEnabled: boolean;
+  referralRefereeRewardUsd: number;
+  referralReferrerRewardUsd: number;
   googleAuthEnabled: boolean;
   googleClientId: string;
   googleClientSecret: string;
@@ -390,6 +423,9 @@ export function getSettings(): Settings {
     maxFailurePenalty: readNumber("maxFailurePenalty"),
     usageRetentionDays: readNumber("usageRetentionDays"),
     signupGrantUsd: readNumber("signupGrantUsd"),
+    referralEnabled: readBoolean("referralEnabled"),
+    referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),
+    referralReferrerRewardUsd: readNumber("referralReferrerRewardUsd"),
     googleAuthEnabled: readBoolean("googleAuthEnabled"),
     googleClientId: readString("googleClientId"),
     googleClientSecret: readString("googleClientSecret"),
@@ -528,6 +564,24 @@ export function requireEmailVerification(): boolean {
 /** The brand name shown in emails and on the portal. */
 export function brandName(): string {
   return getSettings().brandName || "brouter";
+}
+
+/**
+ * The referral program's configuration, as the portal reads it. `enabled` is
+ * true only when the switch is on *and* at least one side pays something — a
+ * program that rewards nobody is pointless to show.
+ */
+export function resolvedReferral(): {
+  enabled: boolean;
+  refereeRewardUsd: number;
+  referrerRewardUsd: number;
+} {
+  const s = getSettings();
+  return {
+    enabled: s.referralEnabled && (s.referralRefereeRewardUsd > 0 || s.referralReferrerRewardUsd > 0),
+    refereeRewardUsd: s.referralRefereeRewardUsd,
+    referrerRewardUsd: s.referralReferrerRewardUsd,
+  };
 }
 
 /**

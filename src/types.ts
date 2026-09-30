@@ -578,6 +578,10 @@ export interface User {
   disabled: boolean;
   /** True when a password is set — an OAuth-only account has none. Never the hash itself. */
   hasPassword: boolean;
+  /** This account's own shareable referral code, minted on first need. */
+  referralCode: string | null;
+  /** The user id that referred this account, set once at signup. Null otherwise. */
+  referredBy: string | null;
   createdAt: string;
   updatedAt: string;
 }

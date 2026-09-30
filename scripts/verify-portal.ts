@@ -18,6 +18,7 @@ const { config } = await import("../src/config.js");
 const { app } = await import("../src/index.js");
 const repos = await import("../src/store/repos.js");
 const userRepos = await import("../src/store/userRepos.js");
+const settings = await import("../src/settings.js");
 const { closeDb } = await import("../src/store/db.js");
 
 let pass = 0;
@@ -305,6 +306,80 @@ check("broadcast needs a body", (await adminReq("/email/broadcast", { method: "P
 check("broadcast needs recipients when not 'all'", (await adminReq("/email/broadcast", { method: "POST", body: JSON.stringify({ userIds: [], subject: "s", body: "b" }) })).status === 400);
 check("broadcast fails cleanly with SMTP unconfigured", (await adminReq("/email/broadcast", { method: "POST", body: JSON.stringify({ recipients: "all", subject: "s", body: "b" }) })).status === 400);
 check("portal token cannot broadcast", (await app.request("/api/email/broadcast", { method: "POST", headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" }, body: "{}" })).status === 401);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 7. Referral program
+// ────────────────────────────────────────────────────────────────────────────────
+
+// Off by default: the /referral endpoint reports disabled and no code leaks.
+const refOff = await (await portalReq("/referral", {}, userToken)).json();
+check("referral is off by default", refOff.enabled === false);
+
+// Turn it on with rewards for both sides.
+await settings.updateSetting("referralEnabled", true);
+await settings.updateSetting("referralReferrerRewardUsd", 5);
+await settings.updateSetting("referralRefereeRewardUsd", 2);
+
+const refOn = await (await portalReq("/referral", {}, userToken)).json();
+check("referral turns on with a code + link", refOn.enabled === true && typeof refOn.code === "string" && refOn.code.length >= 6);
+check("the invite link carries the code", refOn.link.includes(`#ref=${refOn.code}`));
+const referrerCode = refOn.code;
+
+// A new account signs up with that code → both sides are rewarded.
+const refereeReg = await portalReq("/register", {
+  method: "POST",
+  body: JSON.stringify({ email: "invited@example.com", password: "hunter2hunter2", referralCode: referrerCode }),
+});
+check("referred signup succeeds", refereeReg.status === 201);
+const refereeBody = await refereeReg.json();
+const refereeId: string = refereeBody.user.id;
+
+check("the referee got the invitee reward", userRepos.getWallet(refereeId).balanceMicros === 2_000_000, `got ${userRepos.getWallet(refereeId).balanceMicros}`);
+check("the referrer got the referrer reward", userRepos.getWallet(userId).balanceMicros >= 5_000_000);
+
+const refAfter = await (await portalReq("/referral", {}, userToken)).json();
+check("referrer's stats show one referral", refAfter.count === 1 && refAfter.earnedUsd === 5);
+check("the invitee's email is masked", refAfter.invitees[0]?.email?.includes("•"));
+
+// A bogus code at signup is ignored, not an error.
+const badRef = await portalReq("/register", {
+  method: "POST",
+  body: JSON.stringify({ email: "noref@example.com", password: "hunter2hunter2", referralCode: "ZZZZZZZZ" }),
+});
+check("an unknown referral code does not block signup", badRef.status === 201);
+
+// Self-referral cannot be farmed: a second signup with the same referee is a
+// no-op (one referral per referred account), and codes are unique.
+check("a code cannot refer twice for one referee", userRepos.recordReferral(userId, refereeId) === null);
+
+// IP de-duplication: a second referee from the same IP the referrer already used
+// is recorded but pays nothing to either side.
+const referrerBalBefore = userRepos.getWallet(userId).balanceMicros;
+const dupReg = await portalReq("/register", {
+  method: "POST",
+  headers: { "x-forwarded-for": "203.0.113.9" },
+  body: JSON.stringify({ email: "dup1@example.com", password: "hunter2hunter2", referralCode: referrerCode }),
+});
+const dup1Id = (await dupReg.json()).user.id;
+check("first signup from a new IP is rewarded", userRepos.getWallet(userId).balanceMicros === referrerBalBefore + 5_000_000, `got ${userRepos.getWallet(userId).balanceMicros}`);
+check("...and the referee was paid", userRepos.getWallet(dup1Id).balanceMicros === 2_000_000);
+
+const balAfterFirst = userRepos.getWallet(userId).balanceMicros;
+const dup2 = await portalReq("/register", {
+  method: "POST",
+  headers: { "x-forwarded-for": "203.0.113.9" }, // same IP as dup1
+  body: JSON.stringify({ email: "dup2@example.com", password: "hunter2hunter2", referralCode: referrerCode }),
+});
+const dup2Id = (await dup2.json()).user.id;
+check("a same-IP signup still succeeds", dup2.status === 201);
+check("...but the referrer earns nothing more", userRepos.getWallet(userId).balanceMicros === balAfterFirst, `got ${userRepos.getWallet(userId).balanceMicros}`);
+check("...and the duplicate referee gets no bonus", userRepos.getWallet(dup2Id).balanceMicros === 0);
+
+const refDup = await (await portalReq("/referral", {}, userToken)).json();
+check("the duplicate is listed but marked not rewarded", refDup.invitees.some((i: any) => i.rewarded === false));
+check("the headline count excludes the unrewarded one", refDup.count === 2, `got ${refDup.count}`);
+
+await settings.updateSetting("referralEnabled", false);
 
 // ────────────────────────────────────────────────────────────────────────────────
 

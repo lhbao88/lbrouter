@@ -12,7 +12,7 @@
  */
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral } from "../settings.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import {
   isEmailConfigured,
@@ -45,6 +45,10 @@ import {
   consumeEmailToken,
   createTopupRequest,
   getTopupRequestsByUser,
+  getUserByReferralCode,
+  setReferredBy,
+  recordReferral,
+  getReferralStats,
   usdToMicros,
   microsToUsd,
 } from "../store/userRepos.js";
@@ -86,6 +90,25 @@ function isBodyError(v: any): v is { __error: string } {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * The client's IP for referral de-duplication.
+ *
+ * Behind the reverse proxy brouter is designed to run behind (see DEPLOY.md),
+ * the real client address is in `X-Forwarded-For` (first hop) or `X-Real-IP`;
+ * a direct connection has neither, and we return null rather than guess — the
+ * referral then simply skips the duplicate check. Only the first XFF entry is
+ * trusted; the rest can be spoofed by the client.
+ */
+function clientIp(c: Context): string | null {
+  const xff = c.req.header("x-forwarded-for");
+  if (xff) {
+    const first = xff.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  const real = c.req.header("x-real-ip");
+  return real?.trim() || null;
+}
+
 /** Public shape of the signed-in user plus wallet, for the portal to render. */
 function meView(user: User) {
   const wallet = getWallet(user.id);
@@ -126,7 +149,14 @@ portal.get("/providers", (c) => {
  * the admin password) so a signed-out visitor's page can render without a 401.
  */
 portal.get("/meta", (c) => {
-  return c.json({ baseUrl: `${resolvedPublicUrl()}/v1` });
+  const referral = resolvedReferral();
+  return c.json({
+    baseUrl: `${resolvedPublicUrl()}/v1`,
+    // So the sign-up form can show a referral-code field only when the program
+    // is on. A referral code arriving while it is off is simply ignored.
+    referralEnabled: referral.enabled,
+    referralRefereeRewardUsd: referral.refereeRewardUsd,
+  });
 });
 
 portal.post("/register", async (c) => {
@@ -153,6 +183,12 @@ portal.post("/register", async (c) => {
   const mustVerify = requireEmailVerification() && isEmailConfigured();
   const user = createUser({ email, passwordHash, displayName, emailVerified: !mustVerify });
 
+  // Attach a referral if a valid code was supplied. Done at account creation
+  // (before verification) so the link is recorded even if the user takes a while
+  // to confirm; the reward itself is only granted once the account is active —
+  // here for the immediate path, or in verify-email for the gated path.
+  applyReferral(user.id, data.referralCode);
+
   if (mustVerify) {
     const code = issueEmailToken(user.id, email, "verify");
     await sendVerification(email, code);
@@ -164,9 +200,42 @@ portal.post("/register", async (c) => {
   if (grant > 0) {
     adjustWallet(user.id, usdToMicros(grant), "signup_grant", "signup");
   }
+  grantReferralReward(user.id, clientIp(c));
 
   return c.json({ token: issueToken(user), user: meView(user) }, 201);
 });
+
+/**
+ * Link a new account to its referrer, if `code` names a valid one.
+ *
+ * Sets `referredBy` on the account (once — a second call is a no-op) but does
+ * NOT grant credit yet; `grantReferralReward` does that once the account is
+ * active, so a referrer cannot farm rewards from accounts that never verify.
+ * An unknown or self code is silently ignored: a bad referral must not block a
+ * signup.
+ */
+function applyReferral(refereeId: string, code: unknown): void {
+  const raw = typeof code === "string" ? code.trim() : "";
+  if (!raw || !resolvedReferral().enabled) return;
+  const referrer = getUserByReferralCode(raw);
+  if (!referrer || referrer.id === refereeId) return;
+  try {
+    setReferredBy(refereeId, referrer.id);
+  } catch {
+    /* a bad referral never blocks a signup */
+  }
+}
+
+/** Grant the referral reward for an account that has just become active. */
+function grantReferralReward(refereeId: string, signupIp: string | null): void {
+  const user = getUserById(refereeId);
+  if (!user?.referredBy) return;
+  try {
+    recordReferral(user.referredBy, refereeId, signupIp);
+  } catch {
+    /* best effort — a failed reward must not break the signup response */
+  }
+}
 
 /** Confirm a verification code, activate the account, and sign the user in. */
 portal.post("/verify-email", async (c) => {
@@ -186,6 +255,7 @@ portal.post("/verify-email", async (c) => {
   // only handed to an account that actually confirmed a working address.
   const grant = signupGrantUsd();
   if (grant > 0) adjustWallet(user.id, usdToMicros(grant), "signup_grant", "signup");
+  grantReferralReward(user.id, clientIp(c));
 
   return c.json({ token: issueToken(user), user: meView(user) });
 });
@@ -579,6 +649,40 @@ portal.get("/topup-requests", (c) => {
       resolvedAt: r.resolvedAt,
     }))
   );
+});
+
+// ── Referral program ──────────────────────────────────────────────────────────
+
+/**
+ * The signed-in user's referral summary: their code, a ready-to-share link, the
+ * per-side rewards, and who they've referred. 404-equivalent (disabled shape)
+ * when the program is off, so the portal hides the tab.
+ */
+portal.get("/referral", (c) => {
+  const user = c.get("user");
+  const referral = resolvedReferral();
+  if (!referral.enabled) {
+    return c.json({ enabled: false });
+  }
+  const stats = getReferralStats(user.id);
+  return c.json({
+    enabled: true,
+    code: stats.code,
+    link: `${resolvedPublicUrl()}/#ref=${encodeURIComponent(stats.code)}`,
+    refereeRewardUsd: referral.refereeRewardUsd,
+    referrerRewardUsd: referral.referrerRewardUsd,
+    count: stats.count,
+    earnedUsd: microsToUsd(stats.earnedMicros),
+    invitees: stats.invitees.map((i) => ({
+      displayName: i.displayName,
+      email: i.email,
+      createdAt: i.createdAt,
+      rewardUsd: microsToUsd(i.rewardMicros),
+      // False when the referral was recorded but paid nothing (a duplicate IP),
+      // so the portal can show why an entry earned no credit.
+      rewarded: i.rewarded,
+    })),
+  });
 });
 
 export default portal;

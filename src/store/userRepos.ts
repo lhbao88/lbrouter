@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { getDb } from "./db.js";
 import { getApiKeyById, setChargeUsageHook } from "./repos.js";
+import { resolvedReferral } from "../settings.js";
 import type {
   User,
   UserRole,
@@ -44,6 +45,8 @@ function rowToUser(row: any): User {
     emailVerified: row.emailVerified === 1,
     disabled: row.disabled === 1,
     hasPassword: Boolean(row.passwordHash),
+    referralCode: row.referralCode ?? null,
+    referredBy: row.referredBy ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -65,6 +68,193 @@ export function getUserByEmail(email: string): User | null {
 export function getPasswordHash(userId: string): string | null {
   const row = getDb().prepare("SELECT passwordHash FROM users WHERE id = ?").get(userId) as any;
   return row?.passwordHash ?? null;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Referral codes + rewards
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** Look a user up by their shareable referral code (case-insensitive). */
+export function getUserByReferralCode(code: string): User | null {
+  const trimmed = code.trim().toUpperCase();
+  if (!trimmed) return null;
+  const row = getDb().prepare("SELECT * FROM users WHERE referralCode = ?").get(trimmed) as any;
+  return row ? rowToUser(row) : null;
+}
+
+/**
+ * Record which account referred this one. Set once and never overwritten — the
+ * relationship is immutable, so a second call (or a self-referral) is a no-op.
+ */
+export function setReferredBy(refereeId: string, referrerId: string): void {
+  if (refereeId === referrerId) return;
+  const referee = getUserById(refereeId);
+  if (!referee || referee.referredBy) return;
+  getDb()
+    .prepare("UPDATE users SET referredBy = ?, updatedAt = ? WHERE id = ? AND referredBy IS NULL")
+    .run(referrerId, new Date().toISOString(), refereeId);
+}
+
+/** A short, unambiguous code — no 0/O/1/I — random enough to be unguessable. */
+function generateReferralCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let out = "";
+  const bytes = randomBytes(8);
+  for (let i = 0; i < 8; i++) out += alphabet[bytes[i] % alphabet.length];
+  return out;
+}
+
+/**
+ * Return a user's referral code, minting and persisting one on first need.
+ *
+ * Codes are assigned lazily rather than in `createUser`, so accounts that predate
+ * the program get one the first time they open the Referrals view — no backfill
+ * migration required. The unique index makes a rare collision a constraint error;
+ * a handful of retries makes that effectively impossible.
+ */
+export function ensureReferralCode(userId: string): string {
+  const existing = getUserById(userId);
+  if (!existing) throw new Error("User not found");
+  if (existing.referralCode) return existing.referralCode;
+
+  const db = getDb();
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const code = generateReferralCode();
+    try {
+      db.prepare("UPDATE users SET referralCode = ?, updatedAt = ? WHERE id = ?").run(
+        code,
+        new Date().toISOString(),
+        userId
+      );
+      return code;
+    } catch {
+      // Unique-index collision — try another code.
+    }
+  }
+  throw new Error("Could not allocate a referral code");
+}
+
+export interface ReferralRow {
+  id: string;
+  referrerId: string;
+  refereeId: string;
+  referrerRewardMicros: number;
+  refereeRewardMicros: number;
+  /** False when the referral was recorded but paid nothing (a duplicate IP). */
+  rewarded: boolean;
+  createdAt: string;
+}
+
+/**
+ * Record that `refereeId` was referred by `referrerId`, granting each side its
+ * reward through the wallet ledger.
+ *
+ * Guards, in order: the program must be on; a referee is referred at most once
+ * (the UNIQUE constraint on refereeId backs this, and it is checked first for a
+ * clean no-op); and self-referral is impossible.
+ *
+ * **IP de-duplication (anti-abuse):** when a `signupIp` is known and this
+ * referrer already has a referral recorded from the *same* IP, the new referral
+ * is still recorded — so the referrer sees the attempt — but marked `rewarded=0`
+ * and pays nothing to either side. This stops one person farming rewards by
+ * signing up repeatedly from the same machine. An unknown IP (no forwarded
+ * header) skips the check rather than blocking a genuine referral.
+ *
+ * Rewards are read from settings at grant time and frozen into the row, so a
+ * later rate change does not rewrite history. Wrapped in a transaction so the
+ * row and both credits commit together.
+ */
+export function recordReferral(
+  referrerId: string,
+  refereeId: string,
+  signupIp?: string | null
+): ReferralRow | null {
+  if (!referrerId || !refereeId || referrerId === refereeId) return null;
+  const referral = resolvedReferral();
+  if (!referral.enabled) return null;
+
+  const db = getDb();
+  const already = db.prepare("SELECT 1 FROM referrals WHERE refereeId = ?").get(refereeId);
+  if (already) return null;
+  if (!getUserById(referrerId) || !getUserById(refereeId)) return null;
+
+  const ip = typeof signupIp === "string" && signupIp.trim() ? signupIp.trim() : null;
+  // A prior referral from this referrer at the same IP means "pay nothing".
+  const duplicateIp = ip
+    ? Boolean(db.prepare("SELECT 1 FROM referrals WHERE referrerId = ? AND signupIp = ?").get(referrerId, ip))
+    : false;
+  const rewarded = !duplicateIp;
+
+  const referrerRewardMicros = rewarded ? usdToMicros(referral.referrerRewardUsd) : 0;
+  const refereeRewardMicros = rewarded ? usdToMicros(referral.refereeRewardUsd) : 0;
+  const id = randomBytes(8).toString("hex");
+  const now = new Date().toISOString();
+
+  const run = db.transaction(() => {
+    db.prepare(`
+      INSERT INTO referrals (id, referrerId, refereeId, referrerRewardMicros, refereeRewardMicros, signupIp, rewarded, createdAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, referrerId, refereeId, referrerRewardMicros, refereeRewardMicros, ip, rewarded ? 1 : 0, now);
+    if (referrerRewardMicros > 0) {
+      adjustWallet(referrerId, referrerRewardMicros, "adjustment", `referral:${refereeId}`);
+    }
+    if (refereeRewardMicros > 0) {
+      adjustWallet(refereeId, refereeRewardMicros, "adjustment", `referral-bonus:${referrerId}`);
+    }
+  });
+  run();
+
+  return {
+    id, referrerId, refereeId, referrerRewardMicros, refereeRewardMicros, rewarded, createdAt: now,
+  };
+}
+
+export interface ReferralStats {
+  code: string;
+  count: number;
+  earnedMicros: number;
+  invitees: Array<{ displayName: string; email: string | null; createdAt: string; rewardMicros: number; rewarded: boolean }>;
+}
+
+/** A user's referral summary: their code, how many they've referred, and earnings. */
+export function getReferralStats(userId: string): ReferralStats {
+  const code = ensureReferralCode(userId);
+  const db = getDb();
+  const rows = db
+    .prepare(`
+      SELECT r.referrerRewardMicros AS rewardMicros, r.rewarded AS rewarded, r.createdAt AS createdAt,
+             u.displayName AS displayName, u.email AS email
+      FROM referrals r JOIN users u ON u.id = r.refereeId
+      WHERE r.referrerId = ? ORDER BY r.createdAt DESC
+    `)
+    .all(userId) as any[];
+
+  return {
+    code,
+    // Only rewarded referrals count toward the headline "friends joined" figure;
+    // a duplicate-IP attempt is still listed but flagged, so the number matches
+    // what was actually paid.
+    count: rows.filter((r) => r.rewarded !== 0).length,
+    earnedMicros: rows.reduce((s, r) => s + (r.rewardMicros || 0), 0),
+    invitees: rows.map((r) => ({
+      // Only a first name / masked email is shown, so a referrer cannot harvest
+      // full addresses of people they referred.
+      displayName: r.displayName || "New user",
+      email: maskEmail(r.email),
+      createdAt: r.createdAt,
+      rewardMicros: r.rewardMicros || 0,
+      rewarded: r.rewarded !== 0,
+    })),
+  };
+}
+
+/** "ada@example.com" → "ad•••@example.com". Enough to recognise, not to harvest. */
+function maskEmail(email: string | null): string | null {
+  if (!email) return null;
+  const [local, domain] = email.split("@");
+  if (!domain) return null;
+  const head = local.slice(0, 2);
+  return `${head}${"•".repeat(Math.max(1, local.length - 2))}@${domain}`;
 }
 
 export interface NewUser {

@@ -104,7 +104,75 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 13");
   }
 
+  if (version < 14) {
+    console.log("Running migration 014...");
+    migration014(db);
+    db.pragma("user_version = 14");
+  }
+
+  if (version < 15) {
+    console.log("Running migration 015...");
+    migration015(db);
+    db.pragma("user_version = 15");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Referral anti-abuse: record the signup IP behind each referral, and whether it
+ * was rewarded, so a second signup from an IP the same referrer already used can
+ * be recorded but pay nothing.
+ *
+ * `signupIp` is nullable — a request with no derivable IP (a direct socket with
+ * no forwarded header) simply skips the duplicate check rather than blocking the
+ * referral. `rewarded` lets the ledger keep a row for an unrewarded (duplicate)
+ * referral, so the referrer sees the attempt was recorded but not paid, and an
+ * audit can tell a farmed signup from a real one. Existing rows predate the
+ * column and read back as rewarded=1 (they were paid when created).
+ */
+function migration015(db: Database.Database) {
+  addColumn(db, "referrals", "signupIp", "TEXT");
+  addColumn(db, "referrals", "rewarded", "INTEGER NOT NULL DEFAULT 1");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_referrals_ip ON referrals(referrerId, signupIp)");
+}
+
+/**
+ * Referral program: every account gets a shareable code, and a new account may
+ * name one at signup. Both sides can be rewarded with wallet credit.
+ *
+ * Additive:
+ *  - `users.referralCode` is a short unique code minted for each account (filled
+ *    lazily for accounts that predate this — see `ensureReferralCode`).
+ *  - `users.referredBy` records the referrer's user id, set once at signup and
+ *    never changed, so the relationship is immutable and self-referral is
+ *    impossible (a brand-new account has no id to give itself).
+ *  - `referrals` is the audit ledger: one row per successful referral, holding
+ *    both reward amounts actually granted and when they were. Rewards flow
+ *    through the same wallet ledger (`adjustWallet`) as every other credit, so
+ *    the money trail stays single-source.
+ *
+ * Amounts and the on/off switch are admin settings, not columns, so they can
+ * change without a migration; the `referrals` row captures what was granted at
+ * the time, which is what an audit needs.
+ */
+function migration014(db: Database.Database) {
+  addColumn(db, "users", "referralCode", "TEXT");
+  addColumn(db, "users", "referredBy", "TEXT");
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_referral_code ON users(referralCode)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users(referredBy)");
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS referrals (
+      id TEXT PRIMARY KEY,
+      referrerId TEXT NOT NULL,
+      refereeId TEXT NOT NULL UNIQUE,
+      referrerRewardMicros INTEGER NOT NULL DEFAULT 0,
+      refereeRewardMicros INTEGER NOT NULL DEFAULT 0,
+      createdAt TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrerId, createdAt);
+  `);
 }
 
 /**

@@ -215,6 +215,13 @@ a, .linklike {
 }
 .remember input { width: auto; accent-color: var(--signal); cursor: pointer; }
 .auth-forgot { font-size: 13px; }
+.auth-referral {
+  font-size: 13px; color: var(--signal);
+  background: var(--signal-glow); border: 1px solid rgba(53,224,216,0.3);
+  border-radius: var(--radius-sm); padding: 0.6rem 0.8rem;
+}
+.ref-share { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.ref-share input { flex: 1; min-width: 12rem; font-family: var(--font-mono); font-size: 13px; }
 .modal-hint { font-size: 13px; margin-top: 0.4rem; }
 .stack { display: grid; gap: 1rem; }
 .stack .field { margin: 0; }
