@@ -794,6 +794,32 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
   padding-bottom: 6px;
 }
 .settings-group:first-child { margin-top: 0; }
+
+/* Settings tab bar (built from group markers in buildSettingsTabs). */
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 0 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+.settings-tab {
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  font: 500 13px inherit;
+  font-family: inherit;
+  padding: 8px 12px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  white-space: nowrap;
+}
+.settings-tab:hover { color: var(--text); }
+.settings-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.settings-tab-panel[hidden] { display: none; }
+.settings-tab-panel > .field:first-child { margin-top: 0; }
+
 .settings-test { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .settings-test input { flex: 1; min-width: 180px; }
 .settings-test .field-hint { flex-basis: 100%; margin-top: 4px; }

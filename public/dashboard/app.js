@@ -2639,14 +2639,15 @@ async function showSettings() {
     return;
   }
 
-  // Build the field list, inserting an "info" heading whenever the group changes
-  // so the portal/social settings read as their own section.
+  // Build the field list. A marker div starts each group; onMount turns those
+  // markers into a tab bar so each config section is its own tab rather than one
+  // long scroll.
   const fields = [];
   let lastGroup = null;
   for (const def of schema) {
     const group = def.group || "General";
     if (group !== lastGroup) {
-      fields.push({ type: "info", html: `<h4 class="settings-group">${Modal.escape(group)}</h4>` });
+      fields.push({ type: "info", html: `<div class="settings-tab-marker" data-group="${Modal.escape(group)}"></div>` });
       lastGroup = group;
     }
     fields.push({
@@ -2678,8 +2679,8 @@ async function showSettings() {
     });
   }
 
-  // A "send test email" control at the end, so the operator can prove the SMTP
-  // settings work without waiting for a real signup.
+  // A "send test email" control. No group marker: it is the last field, so the
+  // tab builder folds it into the final group (Email (SMTP)) automatically.
   fields.push({
     type: "info",
     html: `<div class="settings-test">
@@ -2692,7 +2693,10 @@ async function showSettings() {
   const values = await Modal.form("Settings", fields, {
     subtitle: "Applied immediately — no restart needed.",
     submitLabel: "Save",
-    onMount() {
+    wide: true,
+    onMount(body) {
+      buildSettingsTabs(body);
+
       // Wire the "send test email" control. It calls the server with whatever is
       // currently saved (the test uses stored settings), so tell the user to Save
       // first if they just changed the SMTP fields.
@@ -2750,6 +2754,66 @@ async function showSettings() {
   } catch (error) {
     Toast.err(error.message);
   }
+}
+
+/**
+ * Turn the settings form's group markers into a tab bar.
+ *
+ * Each `.settings-tab-marker` sits just before the fields of one group. We read
+ * the group name off each marker, wrap every field up to the next marker into a
+ * per-tab panel, and build a row of tab buttons above them — so a long form
+ * (General / User portal / Email) becomes one tab per section. Runs entirely on
+ * the rendered DOM, so the form's read/validate logic is untouched.
+ */
+function buildSettingsTabs(body) {
+  const markers = [...body.querySelectorAll(".settings-tab-marker")];
+  if (markers.length < 2) return; // one group — a tab bar would be noise
+
+  // Group the field wrappers: everything between one marker and the next.
+  const groups = [];
+  markers.forEach((marker, i) => {
+    const name = marker.dataset.group || "General";
+    const panel = document.createElement("div");
+    panel.className = "settings-tab-panel";
+    // Collect siblings after the marker's own field wrapper until the next marker.
+    const startWrap = marker.closest(".field") || marker.parentElement;
+    let node = startWrap.nextElementSibling;
+    const nextMarkerWrap = markers[i + 1]
+      ? (markers[i + 1].closest(".field") || markers[i + 1].parentElement)
+      : null;
+    const nodes = [];
+    while (node && node !== nextMarkerWrap) {
+      nodes.push(node);
+      node = node.nextElementSibling;
+    }
+    // A group may already have a panel from a duplicate marker (e.g. the SMTP
+    // test block re-tags "Email (SMTP)"); merge into it instead of adding a tab.
+    const existing = groups.find((g) => g.name === name);
+    const target = existing ? existing.panel : panel;
+    nodes.forEach((n) => target.appendChild(n));
+    startWrap.remove();
+    if (!existing) groups.push({ name, panel });
+  });
+
+  if (groups.length < 2) return;
+
+  const bar = document.createElement("div");
+  bar.className = "settings-tabs";
+  groups.forEach((g, i) => {
+    g.panel.hidden = i !== 0;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "settings-tab" + (i === 0 ? " active" : "");
+    btn.textContent = g.name;
+    btn.addEventListener("click", () => {
+      groups.forEach((other) => { other.panel.hidden = other !== g; });
+      bar.querySelectorAll(".settings-tab").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+    bar.appendChild(btn);
+  });
+
+  body.prepend(bar);
+  groups.forEach((g) => body.appendChild(g.panel));
 }
 
 // ── Proxies ────────────────────────────────────────────────────────────────
