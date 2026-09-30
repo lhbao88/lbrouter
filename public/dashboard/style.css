@@ -820,9 +820,22 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
 .settings-tab-panel[hidden] { display: none; }
 .settings-tab-panel > .field:first-child { margin-top: 0; }
 
-.settings-test { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
-.settings-test input { flex: 1; min-width: 180px; }
-.settings-test .field-hint { flex-basis: 100%; margin-top: 4px; }
+.settings-test {
+  margin-top: 18px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+.settings-test-label { display: block; font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
+.settings-test .field-hint { margin: 0 0 10px; }
+.settings-test-row { display: flex; gap: 8px; align-items: center; }
+.settings-test-row input { flex: 1; min-width: 0; }
+.settings-test-row .btn { white-space: nowrap; flex-shrink: 0; }
+.settings-test #smtpTestResult { display: block; margin-top: 8px; }
+@media (max-width: 480px) {
+  .settings-test-row { flex-direction: column; align-items: stretch; }
+}
 .field-row { display: flex; gap: 10px; }
 .field-row > .field { flex: 1; }
 

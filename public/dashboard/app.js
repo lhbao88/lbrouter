@@ -2684,8 +2684,12 @@ async function showSettings() {
   fields.push({
     type: "info",
     html: `<div class="settings-test">
-      <input type="email" id="smtpTestTo" placeholder="you@example.com" />
-      <button type="button" class="btn btn-secondary btn-sm" id="smtpTestBtn">Send test email</button>
+      <label class="settings-test-label">Send a test email</label>
+      <p class="field-hint">Confirm your SMTP settings deliver. Uses the saved values — save first if you just changed them.</p>
+      <div class="settings-test-row">
+        <input type="email" id="smtpTestTo" placeholder="you@example.com" autocomplete="email" />
+        <button type="button" class="btn btn-secondary btn-sm" id="smtpTestBtn">Send test</button>
+      </div>
       <span class="field-hint" id="smtpTestResult"></span>
     </div>`,
   });
