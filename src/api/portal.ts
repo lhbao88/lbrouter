@@ -51,6 +51,8 @@ import {
   getReferralStats,
   usdToMicros,
   microsToUsd,
+  getUsageByKey,
+  getKeyUsageDetail,
 } from "../store/userRepos.js";
 import {
   createApiKey,
@@ -63,6 +65,7 @@ import {
   getComboActivity,
 } from "../store/repos.js";
 import type { ApiKeyPolicy } from "../store/repos.js";
+import { routeRequest } from "./v1.js";
 import type { OAuthProviderId, User } from "../types.js";
 
 type Vars = { Variables: { user: User } };
@@ -521,6 +524,68 @@ portal.get("/catalog", (c) => {
   return c.json(entries);
 });
 
+/**
+ * POST /playground — the portal's try-it box.
+ *
+ * Runs the *same* routing path a real call takes (`routeRequest`), so the model,
+ * scope and credit rules a user sees here are the ones their app will hit. The
+ * key is named by id and must belong to the caller; the plaintext key is never
+ * needed (and never available — keys are stored hashed), which is why this lives
+ * on the session-authenticated portal rather than on `/v1`.
+ *
+ * Non-streaming by design: a browser wants one JSON object to render, and the
+ * usage it logs is attributed to the chosen key exactly as a real call would be.
+ */
+portal.post("/playground", async (c) => {
+  const user = c.get("user");
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const keyId = String(data.keyId ?? "").trim();
+  const prompt = String(data.prompt ?? "").trim();
+  const comboName = String(data.model ?? "").replace(/^@/, "").trim();
+  if (!keyId) return c.json({ error: "Choose an API key." }, 400);
+  if (!prompt) return c.json({ error: "Enter a message." }, 400);
+  if (!comboName) return c.json({ error: "Choose a model." }, 400);
+
+  const key = getApiKeyById(keyId);
+  // Same 404 for "no such key" and "someone else's key" — no probing.
+  if (!key || key.userId !== user.id) return c.json({ error: "API key not found" }, 404);
+  if (!key.enabled) return c.json({ error: "That API key is disabled." }, 400);
+  // Only published models are reachable, matching what /v1 allows for a user key.
+  if (!getPublishedCatalog().some((e) => e.comboName === comboName)) {
+    return c.json({ error: `The model '@${comboName}' is not available.` }, 403);
+  }
+
+  const response = await routeRequest(
+    { model: `@${comboName}`, messages: [{ role: "user", content: prompt }], stream: false },
+    key,
+    "openai"
+  );
+
+  // Success passes straight through.
+  if (response.ok) return response;
+
+  /**
+   * A failure comes back as **200 with an `error` field**, never the upstream
+   * status.
+   *
+   * The portal client treats any 401 on a session request as "your session
+   * expired" and signs the user out — so relaying a provider's 401 (a bad
+   * upstream key, which is the operator's problem, not the user's) would log them
+   * out mid-sentence. The playground is an interactive box, not a REST contract,
+   * so it reports the failure in the body and lets the UI render it.
+   */
+  let message = `Request failed (${response.status})`;
+  try {
+    const payload = (await response.clone().json()) as any;
+    message = payload?.error?.message ?? payload?.message ?? message;
+  } catch {
+    /* keep the generic message */
+  }
+  return c.json({ ok: false, upstreamStatus: response.status, error: message });
+});
+
 // ── API keys (scoped to the user) ──────────────────────────────────────────────
 
 /** Only combos the user is actually allowed to attach — the published set. */
@@ -555,6 +620,55 @@ function keyView(key: { id: string; label: string; keyPreview: string; enabled: 
 portal.get("/keys", (c) => {
   const user = c.get("user");
   return c.json(getApiKeysByUser(user.id).map(keyView));
+});
+
+/**
+ * Per-key usage rollup: every key the user owns with its request count, tokens,
+ * and spend. Registered before `/keys/:id` so "usage" is not read as an id.
+ */
+portal.get("/keys/usage", (c) => {
+  const user = c.get("user");
+  const hours = Number(c.req.query("hours"));
+  const rows = getUsageByKey(user.id, Number.isFinite(hours) && hours > 0 ? hours : undefined);
+  return c.json(
+    rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      keyPreview: r.keyPreview,
+      enabled: r.enabled !== 0,
+      lastUsedAt: r.lastUsedAt ?? null,
+      requests: r.requests ?? 0,
+      failures: r.failures ?? 0,
+      tokens: (r.promptTokens ?? 0) + (r.completionTokens ?? 0),
+      spendUsd: microsToUsd(r.spendMicros ?? 0),
+    }))
+  );
+});
+
+/** One key's detail: its settings plus lifetime totals and recent requests. */
+portal.get("/keys/:id/usage", (c) => {
+  const user = c.get("user");
+  const id = c.req.param("id");
+  const detail = getKeyUsageDetail(user.id, id);
+  if (!detail) return c.json({ error: "API key not found" }, 404);
+  return c.json({
+    key: {
+      id: detail.key.id,
+      label: detail.key.label,
+      keyPreview: detail.key.keyPreview,
+      enabled: detail.key.enabled !== 0,
+      lastUsedAt: detail.key.lastUsedAt ?? null,
+      createdAt: detail.key.createdAt,
+    },
+    totals: {
+      requests: detail.totals.requests,
+      failures: detail.totals.failures,
+      promptTokens: detail.totals.promptTokens,
+      completionTokens: detail.totals.completionTokens,
+      spendUsd: microsToUsd(detail.totals.spendMicros),
+    },
+    logs: detail.logs,
+  });
 });
 
 portal.post("/keys", async (c) => {

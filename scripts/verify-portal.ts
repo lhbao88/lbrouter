@@ -19,7 +19,7 @@ const { app } = await import("../src/index.js");
 const repos = await import("../src/store/repos.js");
 const userRepos = await import("../src/store/userRepos.js");
 const settings = await import("../src/settings.js");
-const { closeDb } = await import("../src/store/db.js");
+const { getDb, closeDb } = await import("../src/store/db.js");
 
 let pass = 0;
 let fail = 0;
@@ -424,6 +424,63 @@ userRepos.setLowBalanceMailHook(null);
 // ────────────────────────────────────────────────────────────────────────────────
 // 9. Public pages
 // ────────────────────────────────────────────────────────────────────────────────
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 10. Per-key usage + playground
+// ────────────────────────────────────────────────────────────────────────────────
+
+// A dedicated key, so the rollup numbers are exactly the rows seeded here and
+// not confused with usage earlier sections logged against this user's other keys.
+const freshKey = await (await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "usage-test" }) }, userToken)).json();
+const keyId: string = freshKey.apiKey.id;
+
+// Seed a couple of usage rows for that key so the rollup has something to show.
+// A portal key's model must be a published combo, so publish one first.
+userRepos.upsertCatalogEntry("fleet-test", { access: "free", visibility: "public", enabled: true });
+userRepos.upsertCatalogEntry("paid-test", { access: "paid", visibility: "public", enabled: true, priceInputPerMTokensMicros: 3_000_000, priceOutputPerMTokensMicros: 6_000_000 });
+
+const conn = getDb();
+conn.prepare(`
+  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`).run("u1", new Date().toISOString(), "fleet-test", "m", "p", "c1", 200, 120, 1000, 500, keyId);
+conn.prepare(`
+  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`).run("u2", new Date().toISOString(), "paid-test", "m", "p", "c1", 200, 200, 1000, 1000, keyId);
+conn.prepare(`
+  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`).run("u3", new Date().toISOString(), "paid-test", "m", "p", "c1", 500, 300, 0, 0, keyId);
+
+const byKey = await (await portalReq("/keys/usage", {}, userToken)).json();
+const mine = byKey.find((r: any) => r.id === keyId);
+check("per-key rollup lists the key with its requests", mine?.requests === 3, `got ${mine?.requests}`);
+check("...counts tokens", mine?.tokens === 3500, `got ${mine?.tokens}`);
+check("...and prices only the paid combo", mine?.spendUsd === 0.009, `got ${mine?.spendUsd}`);
+
+const detail = await (await portalReq(`/keys/${keyId}/usage`, {}, userToken)).json();
+check("key detail totals count failures", detail.totals.failures === 1, `got ${detail.totals.failures}`);
+check("key detail logs the recent calls", detail.logs.length === 3);
+check("key detail never leaks the key hash", JSON.stringify(detail).includes("keyHash") === false);
+
+// Another user must not be able to read this key's detail.
+const otherUser = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "nosy@example.com", password: "hunter2hunter2" }) })).json();
+check("a key detail is not readable by another user", (await portalReq(`/keys/${keyId}/usage`, {}, otherUser.token)).status === 404);
+
+// Playground: rejects a key that is not the caller's, and a bad model.
+check("playground rejects a foreign key", (await portalReq("/playground", { method: "POST", body: JSON.stringify({ keyId, model: "fleet-test", prompt: "hi" }) }, otherUser.token)).status === 404);
+check("playground rejects an unpublished model", (await portalReq("/playground", { method: "POST", body: JSON.stringify({ keyId, model: "nope", prompt: "hi" }) }, userToken)).status === 403);
+check("playground requires a prompt", (await portalReq("/playground", { method: "POST", body: JSON.stringify({ keyId, model: "fleet-test", prompt: "" }) }, userToken)).status === 400);
+
+// An upstream failure (a bad provider key here) must NOT come back as 401: the
+// portal client signs the user out on any 401, so a provider error would log them
+// out mid-message. It reports 200 with ok:false and the upstream status inside.
+const upFail = await portalReq("/playground", { method: "POST", body: JSON.stringify({ keyId, model: "fleet-test", prompt: "hello" }) }, userToken);
+check("an upstream failure is not a 401", upFail.status !== 401, `got ${upFail.status}`);
+const upBody = await upFail.json();
+check("...it reports ok:false with the upstream status", upBody.ok === false && typeof upBody.upstreamStatus === "number", JSON.stringify(upBody).slice(0, 120));
+check("...and keeps the session alive", (await portalReq("/me", {}, userToken)).status === 200);
 
 check("public /pricing needs no auth", (await portalReq("/pricing")).status === 200);
 check("meta carries brand + social", typeof (await (await portalReq("/meta")).json()).brandName === "string");

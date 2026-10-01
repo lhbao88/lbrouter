@@ -699,3 +699,39 @@ a, .linklike {
   padding: 1rem; overflow-x: auto; white-space: pre; margin: 0.6rem 0;
 }
 .doc-foot { margin-top: 3rem; padding-top: 1.4rem; border-top: 1px solid var(--line-soft); color: var(--text-faint); font-size: 13px; }
+
+/* ── Modal variants ──────────────────────────────────────────────────── */
+
+.modal-wide { max-width: 46rem; }
+.stat-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.8rem; }
+@media (max-width: 620px) { .stat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.stat-row .stat { padding: 0.9rem; }
+.stat-row .stat-value { font-size: 1.35rem; }
+.table-wrap { border: 1px solid var(--line-soft); border-radius: var(--radius-sm); }
+
+/* ── Playground ──────────────────────────────────────────────────────── */
+
+.pg-controls { display: grid; grid-template-columns: 1.4fr 1fr; gap: 0.9rem; margin-bottom: 0.4rem; }
+@media (max-width: 620px) { .pg-controls { grid-template-columns: 1fr; } }
+
+.pg-thread {
+  min-height: 16rem; max-height: 32rem; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 0.7rem;
+  padding: 1rem; margin: 0.6rem 0 0.9rem;
+  background: var(--ink-900); border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+}
+.pg-msg { max-width: 80%; padding: 0.7rem 0.95rem; border-radius: 12px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.pg-user { align-self: flex-end; background: var(--signal-deep); color: #04201f; border-bottom-right-radius: 4px; }
+.pg-bot { align-self: flex-start; background: var(--ink-700); border: 1px solid var(--line-soft); border-bottom-left-radius: 4px; }
+.pg-error { align-self: flex-start; background: rgba(255, 107, 129, 0.12); border: 1px solid rgba(255, 107, 129, 0.3); color: var(--rose); }
+.pg-meta { align-self: flex-start; color: var(--text-faint); font-size: 12px; margin-top: -0.3rem; }
+
+.pg-compose { display: flex; gap: 0.6rem; align-items: flex-end; }
+.pg-compose textarea {
+  flex: 1; min-width: 0; resize: vertical; min-height: 2.6rem;
+  font: 400 14px/1.6 var(--font-body); color: var(--text);
+  background: var(--ink-900); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 0.6rem 0.75rem;
+}
+.pg-compose textarea:focus { outline: none; border-color: var(--signal); }
+@media (max-width: 480px) { .pg-compose { flex-direction: column; align-items: stretch; } .pg-compose .btn { width: 100%; } }

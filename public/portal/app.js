@@ -422,6 +422,7 @@ async function renderView(view) {
     if (view === "overview") await renderOverview(target);
     else if (view === "keys") await renderKeys(target);
     else if (view === "catalog") await renderCatalog(target);
+    else if (view === "playground") await renderPlayground(target);
     else if (view === "usage") await renderUsage(target);
     else if (view === "wallet") await renderWallet(target);
     else if (view === "referral") await renderReferral(target);
@@ -488,12 +489,18 @@ async function renderOverview(target) {
 // ── API keys ─────────────────────────────────────────────────────────────
 
 async function renderKeys(target) {
-  const [keys, catalog] = await Promise.all([api("GET", "/keys"), api("GET", "/catalog")]);
+  const [keys, catalog, usage] = await Promise.all([
+    api("GET", "/keys"),
+    api("GET", "/catalog"),
+    api("GET", "/keys/usage").catch(() => []),
+  ]);
   state.keys = keys;
   state.catalog = catalog;
+  // Usage-by-key, indexed so each card can show what that key has been doing.
+  const usageById = new Map((usage || []).map((u) => [u.id, u]));
 
   const list = keys.length
-    ? keys.map((k) => keyCard(k)).join("")
+    ? keys.map((k) => keyCard(k, usageById.get(k.id))).join("")
     : `<div class="empty-state"><h3>No keys yet</h3><p>Create a key, attach a model, and start routing.</p></div>`;
 
   target.innerHTML = `
@@ -503,10 +510,14 @@ async function renderKeys(target) {
   `;
 }
 
-function keyCard(k) {
+function keyCard(k, usage) {
   const combos = (k.allowedCombos || []).length
     ? k.allowedCombos.map((c) => `<span class="chip">${esc(catalogTitle(c))}</span>`).join("")
     : `<span class="chip chip-all">All public models</span>`;
+  // A compact usage line from the per-key rollup (last 30 days).
+  const used = usage
+    ? `${num(usage.requests)} requests · ${num(usage.tokens)} tokens · ${usd(usage.spendUsd)} · last used ${relTime(k.lastUsedAt)}`
+    : `${num(k.requestCount)} requests · last used ${relTime(k.lastUsedAt)}`;
   return `
     <div class="card">
       <div class="card-row">
@@ -515,16 +526,57 @@ function keyCard(k) {
           <div class="mono muted">${esc(k.keyPreview)}</div>
         </div>
         <div style="display:flex;gap:.4rem;flex-wrap:wrap">
-          <button class="btn btn-sm" onclick="openAttach('${esc(k.id)}')">Models</button>
+          <button class="btn btn-sm" onclick="openKeyDetail('${esc(k.id)}')">Usage</button>
+          <button class="btn btn-sm btn-ghost" onclick="openAttach('${esc(k.id)}')">Models</button>
           <button class="btn btn-sm btn-ghost" onclick="rotateKey('${esc(k.id)}')">Rotate</button>
           <button class="btn btn-sm btn-danger" onclick="deleteKey('${esc(k.id)}')">Delete</button>
         </div>
       </div>
       <div style="margin-top:.7rem">${combos}</div>
-      <div class="muted" style="margin-top:.7rem;font-size:12.5px">${num(k.requestCount)} requests · last used ${relTime(k.lastUsedAt)}</div>
+      <div class="muted" style="margin-top:.7rem;font-size:12.5px">${used}</div>
     </div>
   `;
 }
+
+/**
+ * A key's own usage report — its lifetime totals and recent requests — opened
+ * from the Usage button on a key card.
+ */
+window.openKeyDetail = async function (id) {
+  let d;
+  try { d = await api("GET", `/keys/${id}/usage`); }
+  catch (err) { toast(err.message, true); return; }
+  const t = d.totals;
+  const rows = d.logs.length
+    ? d.logs.map((l) => `
+        <tr>
+          <td class="muted">${relTime(l.ts)}</td>
+          <td>${l.combo ? `<span class="mono">@${esc(l.combo)}</span>` : esc(l.model)}</td>
+          <td>${statusPill(l.status)}</td>
+          <td class="num">${num(l.promptTokens + l.completionTokens)}</td>
+          <td class="num">${num(l.latencyMs)}ms</td>
+        </tr>`).join("")
+    : `<tr><td colspan="5" class="muted" style="text-align:center;padding:1.4rem">No requests through this key yet.</td></tr>`;
+
+  modal({
+    title: `Usage · ${d.key.label}`,
+    sub: `Key ${d.key.keyPreview} — created ${relTime(d.key.createdAt)}`,
+    fields: `
+      <div class="stat-row">
+        <div class="stat"><div class="stat-label">Requests</div><div class="stat-value">${num(t.requests)}</div></div>
+        <div class="stat"><div class="stat-label">Failures</div><div class="stat-value">${num(t.failures)}</div></div>
+        <div class="stat"><div class="stat-label">Tokens</div><div class="stat-value">${num(t.promptTokens + t.completionTokens)}</div></div>
+        <div class="stat"><div class="stat-label">Spend</div><div class="stat-value">${usd(t.spendUsd)}</div></div>
+      </div>
+      <div class="table-wrap" style="margin-top:1rem;max-height:22rem;overflow:auto">
+        <table class="tbl"><thead><tr><th>When</th><th>Model</th><th>Status</th><th class="num">Tokens</th><th class="num">Latency</th></tr></thead><tbody>${rows}</tbody></table>
+      </div>`,
+    confirmLabel: "Close",
+    wide: true,
+    info: true,
+    onConfirm: async () => { closeModal(); },
+  });
+};
 
 window.openCreateKey = async function () {
   const catalog = state.catalog.length ? state.catalog : await api("GET", "/catalog");
@@ -703,6 +755,122 @@ async function renderCatalog(target) {
     <div class="cards grid grid-2">${cards}</div>
   `;
 }
+
+// ── Playground ────────────────────────────────────────────────────────────
+
+/**
+ * A try-it box: pick a shared model, type a prompt, get an answer — calling the
+ * gateway's own /v1 surface with a key the user owns, so it exercises the real
+ * path (routing, scope, billing) rather than a mock.
+ *
+ * The key is chosen explicitly and used once per send; it is never stored. A key
+ * with no models attached can reach every public model, which is the common case
+ * and needs no extra setup.
+ */
+async function renderPlayground(target) {
+  const [catalog, keys] = await Promise.all([api("GET", "/catalog"), api("GET", "/keys")]);
+  state.catalog = catalog;
+  state.keys = keys;
+
+  if (!keys.length) {
+    target.innerHTML = `
+      <div class="view-head"><h2>Playground</h2><p>Try a model without writing any code.</p></div>
+      <div class="empty-state"><h3>Create a key first</h3><p>The playground calls the API with one of your keys. Create one under <b>API keys</b>, then come back.</p>
+        <button class="btn btn-primary" style="margin-top:.8rem" onclick="renderView('keys')">Go to API keys</button></div>`;
+    return;
+  }
+  if (!catalog.length) {
+    target.innerHTML = `
+      <div class="view-head"><h2>Playground</h2><p>Try a model without writing any code.</p></div>
+      <div class="empty-state"><h3>No models published</h3><p>The operator hasn't shared any models yet.</p></div>`;
+    return;
+  }
+
+  target.innerHTML = `
+    <div class="view-head"><h2>Playground</h2><p>Send a message through the gateway with one of your keys.</p></div>
+
+    <div class="panel">
+      <div class="pg-controls">
+        <label class="field"><span>Model</span>
+          <select id="pgModel">${catalog.map((c) => `<option value="${esc(c.comboName)}">${esc(c.title || c.comboName)}${c.access === "paid" ? " · paid" : " · free"}</option>`).join("")}</select>
+        </label>
+        <label class="field"><span>API key</span>
+          <select id="pgKey">${keys.filter((k) => k.enabled).map((k) => `<option value="${esc(k.id)}">${esc(k.label)}</option>`).join("")}</select>
+        </label>
+      </div>
+      <p class="field-hint" id="pgNotice"></p>
+
+      <div class="pg-thread" id="pgThread">
+        <div class="empty-state" style="padding:2rem"><p>Type a message below to try the model.</p></div>
+      </div>
+
+      <div class="pg-compose">
+        <textarea id="pgInput" rows="2" placeholder="Say hello…"></textarea>
+        <button class="btn btn-primary" id="pgSend" onclick="playgroundSend(this)">Send</button>
+      </div>
+    </div>
+  `;
+}
+
+window.playgroundSend = async function (btn) {
+  const input = $("#pgInput");
+  const text = input.value.trim();
+  if (!text) return;
+  const model = $("#pgModel").value;
+  const keyId = $("#pgKey").value;
+  const catalog = state.catalog.find((c) => c.comboName === model);
+  const notice = $("#pgNotice");
+  if (catalog?.access === "paid") {
+    const bal = state.me?.wallet?.balanceUsd ?? 0;
+    if (bal <= 0) { notice.textContent = "This model is paid and your balance is empty — top up first."; return; }
+  }
+  notice.textContent = "";
+
+  const thread = $("#pgThread");
+  // Drop the placeholder once a real exchange starts.
+  thread.querySelector(".empty-state")?.remove();
+  const userBlock = document.createElement("div");
+  userBlock.className = "pg-msg pg-user";
+  userBlock.textContent = text;
+  thread.appendChild(userBlock);
+  const replyBlock = document.createElement("div");
+  replyBlock.className = "pg-msg pg-bot";
+  replyBlock.textContent = "…";
+  thread.appendChild(replyBlock);
+  thread.scrollTop = thread.scrollHeight;
+  input.value = "";
+  btn.disabled = true;
+
+  try {
+    // The key is named by id and routed server-side with the session — the
+    // plaintext key is never sent (it cannot be: keys are stored hashed).
+    const data = await api("POST", "/playground", { keyId, model, prompt: text });
+    // The endpoint answers 200 with `ok:false` on an upstream failure, so the
+    // caller's session is not invalidated by the provider's own auth errors.
+    if (data?.ok === false) {
+      replyBlock.classList.add("pg-error");
+      replyBlock.textContent = data.error || "Request failed.";
+      return;
+    }
+    const answer = data?.choices?.[0]?.message?.content;
+    replyBlock.textContent = answer || "(empty response)";
+    const usage = data?.usage;
+    if (usage) {
+      const meta = document.createElement("div");
+      meta.className = "pg-meta";
+      meta.textContent = `${num((usage.prompt_tokens || 0) + (usage.completion_tokens || 0))} tokens`;
+      thread.appendChild(meta);
+    }
+    // Refresh the balance shown elsewhere after a paid call.
+    state.me = await api("GET", "/me").catch(() => state.me);
+  } catch (err) {
+    replyBlock.classList.add("pg-error");
+    replyBlock.textContent = err.message;
+  } finally {
+    btn.disabled = false;
+    thread.scrollTop = thread.scrollHeight;
+  }
+};
 
 // ── Usage ────────────────────────────────────────────────────────────────
 
@@ -969,18 +1137,20 @@ function catalogTitle(comboName) {
 
 // ── Modal helpers ──────────────────────────────────────────────────────────
 
-function modal({ title, sub, fields, confirmLabel, onConfirm }) {
+function modal({ title, sub, fields, confirmLabel, onConfirm, wide, info }) {
   const root = $("#modalRoot");
+  // An "info" modal has nothing to cancel — it shows one dismissing button.
+  const actions = info
+    ? `<button type="submit" class="btn btn-primary">${esc(confirmLabel || "Close")}</button>`
+    : `<button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+       <button type="submit" class="btn btn-primary">${esc(confirmLabel)}</button>`;
   root.innerHTML = `
     <div class="modal-backdrop" id="modalBackdrop">
-      <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal${wide ? " modal-wide" : ""}" role="dialog" aria-modal="true">
         <h3>${esc(title)}</h3>
         ${sub ? `<p class="modal-sub">${esc(sub)}</p>` : ""}
         <form id="modalForm">${fields}<div class="modal-error" id="modalError"></div>
-          <div class="modal-actions">
-            <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
-            <button type="submit" class="btn btn-primary">${esc(confirmLabel)}</button>
-          </div>
+          <div class="modal-actions">${actions}</div>
         </form>
       </div>
     </div>`;

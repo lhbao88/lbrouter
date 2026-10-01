@@ -137,8 +137,15 @@ function scopeViolation(
   return "This API key is not allowed to use this model.";
 }
 
-/** Route a validated client request. Strategy results stay OpenAI-normalised. */
-async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" | "claude"): Promise<Response> {
+/**
+ * Route a validated client request. Strategy results stay OpenAI-normalised.
+ *
+ * Exported for the portal playground, which already holds a validated `ApiKey`
+ * record for one of the caller's own keys and needs the same routing, scope and
+ * billing path a real `/v1` call takes — rather than a parallel implementation
+ * that could drift.
+ */
+export async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" | "claude"): Promise<Response> {
   try {
     const modelStr = body.model;
 

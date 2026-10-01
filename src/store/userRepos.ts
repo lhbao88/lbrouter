@@ -723,6 +723,101 @@ export function getUserUsageLogs(userId: string, limit = 100): any[] {
     .all(userId, safe);
 }
 
+/**
+ * Per-key rollup for the portal's API-key detail view: for every key the user
+ * owns, how much it has been used and when it was last active.
+ *
+ * Scoped by the join on `k.userId`, so a user can only ever see their own keys —
+ * the key id alone is never trusted as the caller's authority. Spend follows the
+ * same catalog-price formula as {@link getUserUsage}. Keys with no usage still
+ * appear (LEFT JOIN), so the list matches the API-keys tab.
+ */
+export function getUsageByKey(userId: string, sinceHours = 24 * 30): any[] {
+  const db = getDb();
+  const hours = Number.isFinite(sinceHours) && sinceHours > 0 ? sinceHours : 24 * 30;
+  const since = new Date(Date.now() - hours * 3600_000).toISOString();
+  return db
+    .prepare(`
+      SELECT
+        k.id,
+        k.label,
+        k.keyPreview,
+        k.enabled,
+        k.requestCount,
+        k.lastUsedAt,
+        COUNT(u.id) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
+        COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(
+          CASE WHEN c.access = 'paid' THEN
+            (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
+             + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+          ELSE 0 END
+        ), 0) AS spendMicros
+      FROM api_keys k
+      LEFT JOIN usage u ON u.apiKeyId = k.id AND u.ts >= ?
+      LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE k.userId = ?
+      GROUP BY k.id
+      ORDER BY COALESCE(k.lastUsedAt, k.createdAt) DESC
+    `)
+    .all(since, userId)
+    .map((r: any) => ({ ...r, spendMicros: Math.round(r.spendMicros ?? 0) }));
+}
+
+/**
+ * One key's usage detail, for the API-key detail view. Returns null when the key
+ * does not exist *or* belongs to a different user — the two are deliberately
+ * indistinguishable so the endpoint cannot be used to probe for other users' key
+ * ids.
+ */
+export function getKeyUsageDetail(userId: string, keyId: string, limit = 100): any | null {
+  const db = getDb();
+  const key = db
+    .prepare("SELECT id, label, keyPreview, enabled, requestCount, lastUsedAt, createdAt FROM api_keys WHERE id = ? AND userId = ?")
+    .get(keyId, userId) as any;
+  if (!key) return null;
+
+  const safe = Number.isFinite(limit) && limit > 0 ? Math.min(500, Math.floor(limit)) : 100;
+  const totals = db
+    .prepare(`
+      SELECT
+        COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
+        COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(
+          CASE WHEN c.access = 'paid' THEN
+            (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
+             + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+          ELSE 0 END
+        ), 0) AS spendMicros
+      FROM usage u LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE u.apiKeyId = ?
+    `)
+    .get(keyId) as any;
+
+  const logs = db
+    .prepare(`
+      SELECT ts, combo, model, status, latencyMs, promptTokens, completionTokens, error
+      FROM usage WHERE apiKeyId = ? ORDER BY ts DESC LIMIT ?
+    `)
+    .all(keyId, safe);
+
+  return {
+    key,
+    totals: {
+      requests: totals?.requests ?? 0,
+      failures: totals?.failures ?? 0,
+      promptTokens: totals?.promptTokens ?? 0,
+      completionTokens: totals?.completionTokens ?? 0,
+      spendMicros: Math.round(totals?.spendMicros ?? 0),
+    },
+    logs,
+  };
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // Email tokens (verification codes, password-reset tokens)
 // ────────────────────────────────────────────────────────────────────────────────
