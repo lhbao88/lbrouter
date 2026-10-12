@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { decodeJwtPayload } from "./codex.js";
 import { proxyFetch } from "../net/proxyFetch.js";
@@ -31,6 +32,13 @@ const APP_VERSION = "2.0.0";
  * product decision on the user's behalf.
  */
 const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant.";
+
+/**
+ * What the conversation/turn ids are derived with, so an id says nothing about
+ * the words it was made from. Fresh per process, as the client's own ids are one
+ * conversation's own within a run.
+ */
+const SALT = randomBytes(16).toString("hex");
 
 /**
  * CodeBuddy / WorkBuddy speak plain OpenAI on `<host>/v2/chat/completions`, so
@@ -92,6 +100,20 @@ export class CodeBuddyExecutor extends BaseExecutor {
       headers["X-Tenant-Id"] ??= enterpriseId;
     }
 
+    /**
+     * The conversation ids, which are what a *chat* needs and a model scan or a
+     * connection test does not — the reason those two succeed while a real send
+     * is answered `code 11128` "Illegal API invocation from an unapproved
+     * channel". The backend tracks a chat as a conversation and refuses one whose
+     * headers do not name it; the test path sends no messages to key an id from,
+     * so it never trips the check.
+     *
+     * Only sent when the body is a chat with something to key on: an id made up
+     * for a request that named no conversation would be a conversation of its own,
+     * which is exactly the fragmentation these ids exist to prevent.
+     */
+    this.attachConversationHeaders(headers, body);
+
     return headers;
   }
 
@@ -112,6 +134,105 @@ export class CodeBuddyExecutor extends BaseExecutor {
   private resolveEnterpriseId(credentials: ConnectionCredentials): string | null {
     const stored = credentials.providerSpecificData?.enterpriseId;
     return typeof stored === "string" && stored.trim() ? stored.trim() : null;
+  }
+
+  /**
+   * Name the conversation, the turn and the message a chat belongs to.
+   *
+   * The ids are derived, not random, so that the several requests composing one
+   * user send carry the same turn id and the backend can count the send once
+   * rather than once per step; the message id is fresh each request, as the
+   * desktop client's is. A per-process salt keeps the derivation opaque, so an id
+   * never reveals the message text it was made from.
+   */
+  private attachConversationHeaders(headers: Record<string, string>, body: any): void {
+    if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return;
+
+    const conversation = this.conversationKey(body);
+    const messageId = randomBytes(16).toString("hex");
+    headers["X-Conversation-Message-ID"] = messageId;
+    headers["X-Request-ID"] = messageId;
+
+    const turn = this.turnKey(body);
+    // A turn is a conversation's own: two conversations whose user message reads
+    // the same are still two sends, not one.
+    headers["X-Conversation-Request-ID"] = turn
+      ? this.idFor("turn", `${conversation}|${turn}`)
+      : randomBytes(16).toString("hex");
+
+    if (conversation) headers["X-Conversation-ID"] = this.idFor("conversation", conversation);
+  }
+
+  /**
+   * The 32 hex digits these ids are made of, derived from a name for the thing
+   * and what names it. Opaque in both directions, as the client's own are.
+   */
+  private idFor(kind: string, key: string): string {
+    return createHash("sha256").update(`${SALT}|${kind}|${key}`).digest("hex").slice(0, 32);
+  }
+
+  /**
+   * Name the user send a chat answers: its last user message that is the user's
+   * own, by position and content. Every step of one send repeats it; the user's
+   * next message changes it. Empty for a chat whose last such message has nothing
+   * signable (an empty message) or which has none.
+   */
+  private turnKey(chat: any): string {
+    const messages: any[] = Array.isArray(chat?.messages) ? chat.messages : [];
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role !== "user" || this.answeredBefore(messages, i)) continue;
+      const signature = this.signatureOf(messages[i].content);
+      return signature ? `u${i}:${signature}` : "";
+    }
+    return "";
+  }
+
+  /**
+   * Name the conversation a chat belongs to: its first user message, which every
+   * later turn of it repeats. Empty for a chat with no user message, which then
+   * gets no conversation id at all.
+   */
+  private conversationKey(chat: any): string {
+    const messages: any[] = Array.isArray(chat?.messages) ? chat.messages : [];
+    for (const message of messages) {
+      if (message?.role !== "user") continue;
+      const signature = this.signatureOf(message.content);
+      if (signature) return `first:${signature}`;
+    }
+    return "";
+  }
+
+  /**
+   * Whether the message at `i` answers the one before it — a tool's result, or an
+   * assistant's calls — rather than carrying the user's own words. Such a message
+   * is skipped when keying a turn, so a multi-step tool exchange stays one turn
+   * instead of becoming a new one on every step.
+   */
+  private answeredBefore(messages: any[], i: number): boolean {
+    const previous = messages[i - 1];
+    if (!previous || typeof previous !== "object") return false;
+    if (previous.role === "tool") return true;
+    return previous.role === "assistant" && Array.isArray(previous.tool_calls) && previous.tool_calls.length > 0;
+  }
+
+  /**
+   * A message content's signature: its text, and a digest of every part that is
+   * not text (an image, a file), so a turn of images alone is a turn of its own.
+   * A tool result carried in a user message is left out — it is not what the user
+   * said, and it changes with every step of the send.
+   */
+  private signatureOf(content: any): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    let out = "";
+    for (const part of content) {
+      const type = part?.type ?? "";
+      if (type === "" || type === "text") out += typeof part?.text === "string" ? part.text : "";
+      else if (type !== "tool_result" && type !== "tool-result") {
+        out += `[${type}:${createHash("sha256").update(JSON.stringify(part)).digest("hex").slice(0, 8)}]`;
+      }
+    }
+    return out;
   }
 
   /**

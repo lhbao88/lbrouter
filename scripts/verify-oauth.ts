@@ -589,6 +589,66 @@ try {
     check("stream is still set", noSystem.stream === true, String(noSystem.stream));
   }
 
+  // ── the conversation ids a chat needs and a scan does not ─────────────────
+  {
+    const exec = new CodeBuddyExecutor("codebuddy");
+    const creds = { accessToken: "tok" } as any;
+    const chat = (messages: any[]) => {
+      const body = exec.transformRequest("m", { messages, stream: true }, true, creds);
+      return exec.buildHeaders(creds, true, body);
+    };
+
+    // A real send is refused "Illegal API invocation from an unapproved channel"
+    // without these; a model scan, which has no messages, never sees the check.
+    const h = chat([
+      { role: "system", content: "s" },
+      { role: "user", content: "hello" },
+    ]);
+    check("a chat carries a conversation id", !!h["X-Conversation-ID"], h["X-Conversation-ID"] ?? "(absent)");
+    check("and a turn id", !!h["X-Conversation-Request-ID"], h["X-Conversation-Request-ID"] ?? "(absent)");
+    check("and a message id", !!h["X-Conversation-Message-ID"], h["X-Conversation-Message-ID"] ?? "(absent)");
+    // The message and request ids are the same value, as the client has them.
+    check("the message id is the request id", h["X-Conversation-Message-ID"] === h["X-Request-ID"], h["X-Request-ID"] ?? "(absent)");
+
+    // Every step of one send repeats the turn id, so the backend counts the send
+    // once however many requests it takes.
+    const step = chat([
+      { role: "system", content: "s" },
+      { role: "user", content: "hello" },
+      { role: "assistant", content: "", tool_calls: [{ id: "1", function: { name: "t", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "1", content: "result" },
+    ]);
+    check("the same send repeats its turn id", step["X-Conversation-Request-ID"] === h["X-Conversation-Request-ID"], step["X-Conversation-Request-ID"] ?? "(absent)");
+    check("and its conversation id", step["X-Conversation-ID"] === h["X-Conversation-ID"], step["X-Conversation-ID"] ?? "(absent)");
+    // ...but each request is its own message.
+    check("while the message id is fresh each request", step["X-Conversation-Message-ID"] !== h["X-Conversation-Message-ID"]);
+
+    // The user's next message starts a new turn.
+    const next = chat([
+      { role: "system", content: "s" },
+      { role: "user", content: "hello" },
+      { role: "assistant", content: "hi" },
+      { role: "user", content: "how are you" },
+    ]);
+    check("a new user message is a new turn", next["X-Conversation-Request-ID"] !== h["X-Conversation-Request-ID"]);
+    // Same conversation, though: the first user message is unchanged.
+    check("but the same conversation", next["X-Conversation-ID"] === h["X-Conversation-ID"]);
+
+    // A scan passes no body, and must not get ids made up from nothing.
+    const scan = exec.buildHeaders(creds, false);
+    check("a bodiless scan sends no conversation id", !("X-Conversation-ID" in scan), scan["X-Conversation-ID"] ?? "(absent)");
+    check("and no turn id", !("X-Conversation-Request-ID" in scan));
+
+    // Two conversations whose opening message reads the same are still distinct
+    // per-process salts/keys — but within one process, they must differ when the
+    // content differs.
+    const other = chat([
+      { role: "system", content: "s" },
+      { role: "user", content: "something else" },
+    ]);
+    check("a different opening message is a different conversation", other["X-Conversation-ID"] !== h["X-Conversation-ID"]);
+  }
+
   // ── the catalogue is the CLI agent's, read with the CLI User-Agent ────────
   {
     const exec = new CodeBuddyExecutor("codebuddy");
