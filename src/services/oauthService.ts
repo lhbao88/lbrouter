@@ -4,7 +4,7 @@ import { getRegistryEntry } from "../providers/index.js";
 import { generatePKCE, buildAuthUrl, exchangeCode } from "../oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../oauth/deviceCode.js";
 import { requestOpenAIDeviceCode, pollOpenAIDeviceToken } from "../oauth/openaiDevice.js";
-import { requestAuthState, pollAuthToken } from "../oauth/externalLink.js";
+import { requestAuthState, pollAuthToken, fetchLoginIdentity } from "../oauth/externalLink.js";
 import { captureLoopbackCode, type LoopbackCapture } from "../oauth/loopback.js";
 import { createConnection, getConnectionById, updateConnection } from "../store/repos.js";
 import { config, publicBaseUrl } from "../config.js";
@@ -183,10 +183,25 @@ async function beginGrant(
   if (oauth.flow === "external-link") {
     if (!oauth.stateUrl) throw new Error("Provider is missing stateUrl");
 
+    /**
+     * `loginSessionId` is minted fresh per attempt, exactly as the provider's own
+     * client does: it is what distinguishes this sign-in from an earlier tab the
+     * user left open, so the page and the token poll agree on which attempt is
+     * being finished.
+     */
+    const consentParams = oauth.consentParams
+      ? Object.fromEntries(
+          Object.entries(oauth.consentParams).map(([k, v]) =>
+            v === "{session}" ? [k, randomBytes(16).toString("hex")] : [k, v]
+          )
+        )
+      : undefined;
+
     const { state, authUrl } = await requestAuthState(
       oauth.stateUrl,
       oauth.platform || "CLI",
-      oauth.staticHeaders
+      oauth.staticHeaders,
+      consentParams
     );
     session.authState = state;
     // `state` is the provider's, and it is what the poll is keyed on; the
@@ -368,12 +383,38 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
       return session;
     }
 
-    session.connectionId = persistConnection(session, {
-      accessToken: link.accessToken,
-      refreshToken: link.refreshToken,
-      expiresAt: link.expiresAt,
-      idToken: link.idToken,
-    });
+    /**
+     * The token says what the account may do, not who it is. The identity the
+     * request headers need (uid, enterprise) is read from the account endpoint,
+     * best-effort — a login that produced a working token but could not be
+     * enriched still succeeds, just without the attribution headers.
+     */
+    let identity: { userId?: string; enterpriseId?: string; nickname?: string } | null = null;
+    if (oauth.accountUrl) {
+      identity = await fetchLoginIdentity(
+        oauth.accountUrl,
+        session.authState!,
+        link.accessToken,
+        oauth.staticHeaders
+      );
+    }
+
+    session.connectionId = persistConnection(
+      session,
+      {
+        accessToken: link.accessToken,
+        refreshToken: link.refreshToken,
+        expiresAt: link.expiresAt,
+        idToken: link.idToken,
+      },
+      identity
+        ? {
+            userId: identity.userId,
+            enterpriseId: identity.enterpriseId,
+            accountEmail: identity.nickname,
+          }
+        : undefined
+    );
     session.status = "success";
     return session;
   }
@@ -557,7 +598,13 @@ function parseRedirectInput(
  */
 function persistConnection(
   session: OAuthSession,
-  tokens: { accessToken: string; refreshToken?: string; expiresAt?: string; idToken?: string }
+  tokens: { accessToken: string; refreshToken?: string; expiresAt?: string; idToken?: string },
+  /**
+   * Identity the login learned about the account, for providers whose request
+   * headers depend on it. Merged into `providerSpecificData` rather than
+   * replacing it, so anything an earlier step recorded survives.
+   */
+  identity?: Record<string, unknown>
 ): string {
   const entry = getRegistryEntry(session.provider);
   const existing = session.connectionId ? getConnectionById(session.connectionId) : null;
@@ -574,6 +621,14 @@ function persistConnection(
     ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
     ...(tokens.expiresAt ? { expiresAt: tokens.expiresAt } : {}),
     ...(tokens.idToken ? { idToken: tokens.idToken } : {}),
+    ...(identity
+      ? {
+          providerSpecificData: {
+            ...(existing?.credentials?.providerSpecificData ?? {}),
+            ...Object.fromEntries(Object.entries(identity).filter(([, v]) => v !== undefined)),
+          },
+        }
+      : {}),
     lastRefreshAt: new Date().toISOString(),
   };
 

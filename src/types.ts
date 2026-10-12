@@ -238,6 +238,18 @@ export interface ProviderOAuthConfig {
   stateUrl?: string;
   tokenPollUrl?: string;
   /**
+   * An endpoint that names the account a finished sign-in belongs to (uid,
+   * enterprise), asked with the token once it arrives. Its absence simply means
+   * the login is not enriched; the connection still works.
+   */
+  accountUrl?: string;
+  /**
+   * Params appended to the consent URL the provider hands back. Some sign-in
+   * pages expect a client `version` and a per-attempt session id before they
+   * track the attempt the token poll is watching.
+   */
+  consentParams?: Record<string, string>;
+  /**
    * A refresh endpoint that does not speak the RFC 6749 `refresh_token` grant.
    *
    * CodeBuddy takes the refresh token in a header of its own and expects a plugin

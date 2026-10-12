@@ -63,11 +63,18 @@ async function readJson(response: Response, what: string): Promise<any> {
  * The `platform` value is what the provider uses to tell a CLI login from its web
  * one; the caller passes it because the provider expects a specific string (the
  * CLI sends `CLI`).
+ *
+ * `consentParams` are appended to the returned `authUrl`. This provider's sign-in
+ * page expects a client `version` and a `loginSessionId`, and the desktop client
+ * adds both before opening it; a page opened without them is the page but not the
+ * session the token poll is watching. Kept generic — the caller decides what to
+ * append — because it is the provider's own convention, not the flow's.
  */
 export async function requestAuthState(
   stateUrl: string,
   platform: string,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  consentParams: Record<string, string> = {}
 ): Promise<{ state: string; authUrl: string }> {
   let response: Response;
   try {
@@ -104,7 +111,77 @@ export async function requestAuthState(
     );
   }
 
-  return { state: payload.state, authUrl: payload.authUrl };
+  let authUrl = payload.authUrl;
+  if (Object.keys(consentParams).length) {
+    try {
+      const url = new URL(authUrl);
+      for (const [k, v] of Object.entries(consentParams)) url.searchParams.set(k, v);
+      authUrl = url.toString();
+    } catch {
+      // A malformed URL is the provider's problem to answer for at the browser;
+      // the login still works without the extra params on hosts that ignore them.
+    }
+  }
+
+  return { state: payload.state, authUrl };
+}
+
+/**
+ * Fetch the account identity a finished sign-in belongs to.
+ *
+ * Asked *after* the token arrives, with the token: the login itself carries no
+ * user id, so the account's uid and enterprise have to be read off the account
+ * endpoint. This is what lets a request be attributed to a user and, for a team
+ * account, answered as the team rather than the personal one.
+ *
+ * Best-effort by design: a login that produced a working token but could not be
+ * enriched must still succeed. The identity headers are an improvement to the
+ * request, not a precondition for it.
+ */
+export async function fetchLoginIdentity(
+  accountUrl: string,
+  state: string,
+  accessToken: string,
+  headers: Record<string, string> = {}
+): Promise<{ userId?: string; enterpriseId?: string; nickname?: string } | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${accountUrl}?state=${encodeURIComponent(state)}`, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${accessToken}`,
+        ...headers,
+      },
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    return null;
+  }
+
+  if (!response.ok) return null;
+
+  const body = await readJson(response, "Login account").catch(() => null);
+  if (!body) return null;
+
+  const payload = unwrap<{
+    uid?: string;
+    enterpriseId?: string;
+    nickname?: string;
+    phoneNumber?: string;
+  }>(body);
+
+  if (!payload || typeof payload !== "object") return null;
+
+  const result: { userId?: string; enterpriseId?: string; nickname?: string } = {};
+  if (typeof payload.uid === "string" && payload.uid) result.userId = payload.uid;
+  if (typeof payload.enterpriseId === "string" && payload.enterpriseId.trim()) {
+    result.enterpriseId = payload.enterpriseId.trim();
+  }
+  const name = payload.nickname || payload.phoneNumber;
+  if (typeof name === "string" && name) result.nickname = name;
+
+  return Object.keys(result).length ? result : null;
 }
 
 /**
@@ -190,23 +267,30 @@ export async function pollAuthToken(
   }
 
   /**
-   * Anything else is "keep waiting" unless the provider says the attempt is dead.
-   * A `code` other than 0 with a message is how this backend reports a login that
-   * was abandoned or expired; a bare 401/404 mid-poll is the ordinary
-   * not-yet-approved answer and must not end the session.
+   * "Not approved yet" is the normal answer for as long as the user is still on
+   * the provider's page, and it is not always framed as success: this backend
+   * answers with a non-zero `code` while the sign-in is pending (11217) and again
+   * while the account is still being prepared (12151), both of which mean retry,
+   * not fail. They are matched by code rather than by the message text, which is
+   * localised and would drift.
+   *
+   * Everything that is not one of these and carries no token is likewise treated
+   * as "keep waiting" — the poll's own deadline is what ends a login nobody
+   * finishes, and guessing a failure from an unrecognised shape would end good
+   * logins early. The codes below are the only two this backend uses to say
+   * "wait", so a login that is actually dead still ends at the deadline.
    */
-  const code = body?.code;
-  if (code !== undefined && code !== 0) {
+  const PENDING_CODES = new Set([11217, 12151]);
+  const code = typeof body?.code === "number" ? body.code : undefined;
+  if (code !== undefined && code !== 0 && !PENDING_CODES.has(code)) {
     const msg = String(body?.msg || "").toLowerCase();
+    // A message that names an ended attempt is still worth surfacing over the
+    // bare code, since the code alone says nothing to the user.
     if (msg.includes("expire") || msg.includes("invalid") || msg.includes("denied")) {
       return { status: "error", error: body.msg || "Sign-in was rejected" };
     }
-  }
-
-  if (response.ok) return { status: "pending" };
-
-  if (response.status === 400 || response.status === 401 || response.status === 404) {
-    return { status: "pending" };
+    // An unenumerated code with no such wording is treated as pending: the
+    // retry path is safe, the give-up path is not.
   }
 
   return { status: "pending" };

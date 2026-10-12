@@ -18,7 +18,8 @@ import {
 } from "../src/oauth/refresh.js";
 import { exchangeCode } from "../src/oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../src/oauth/deviceCode.js";
-import { requestAuthState, pollAuthToken, refreshExternalLink } from "../src/oauth/externalLink.js";
+import { requestAuthState, pollAuthToken, refreshExternalLink, fetchLoginIdentity } from "../src/oauth/externalLink.js";
+import { CodeBuddyExecutor } from "../src/executors/codebuddy.js";
 import { config } from "../src/config.js";
 import {
   startLogin,
@@ -194,8 +195,23 @@ const server: Server = createServer((req, res) => {
       // Not approved, and the backend says so without a token.
       case "link-pending":
         return json(200, { code: 0, msg: "OK", data: {} });
+      // The same "not yet", said with the code this backend actually uses rather
+      // than an empty body — the poll must retry on it, not fail the login.
+      case "link-pending-code":
+        return json(200, { code: 11217, msg: "not signed in" });
+      // The account-preparing code, the other retryable answer.
+      case "link-account-pending":
+        return json(200, { code: 12151, msg: "account not ready" });
       case "link-expired":
         return json(200, { code: 4001, msg: "login state expired" });
+      // The identity endpoint, asked with the token once it has arrived. Reachable
+      // both as `/t/link-account` and as the flow-shaped `/t/link/auth/account`.
+      case "link-account":
+        return json(200, {
+          code: 0,
+          msg: "OK",
+          data: { uid: "uid-42", enterpriseId: "ent-9", nickname: "Someone" },
+        });
       case "link-refresh":
         return json(200, {
           code: 0,
@@ -433,6 +449,87 @@ try {
     }
   }
 
+  // ── the two retryable "not yet" codes ─────────────────────────────────────
+  {
+    // The backend says "keep waiting" with a non-zero code, not an empty body.
+    // Reading either as a failure would end a login the user is still finishing.
+    const pendingCode = await pollAuthToken(`http://127.0.0.1:${port}/t/link-pending-code`, "s");
+    check("the not-signed-in code stays pending", pendingCode.status === "pending", pendingCode.status);
+
+    const accountPending = await pollAuthToken(`http://127.0.0.1:${port}/t/link-account-pending`, "s");
+    check("the account-preparing code stays pending", accountPending.status === "pending", accountPending.status);
+  }
+
+  // ── the identity a finished sign-in belongs to ────────────────────────────
+  {
+    const who = await fetchLoginIdentity(`http://127.0.0.1:${port}/t/link-account`, "s1", "tok");
+    check("the login identity carries the uid", who?.userId === "uid-42", who?.userId);
+    check("and the enterprise", who?.enterpriseId === "ent-9", who?.enterpriseId);
+
+    // Best-effort: a login that already produced a token must not fail because
+    // the enrichment could not be read.
+    const none = await fetchLoginIdentity(`http://127.0.0.1:${port}/t/nope`, "s1", "tok");
+    check("an unreachable identity endpoint is not fatal", none === null, JSON.stringify(none));
+  }
+
+  // ── the request headers the API gates on ──────────────────────────────────
+  {
+    const exec = new CodeBuddyExecutor("codebuddy");
+
+    const bare = exec.buildHeaders({ accessToken: "tok" }, false, {});
+    check(
+      "the User-Agent gate is always sent",
+      /^WorkBuddy\//.test(bare["User-Agent"] ?? ""),
+      bare["User-Agent"] ?? "(absent)"
+    );
+    check("the product marker is sent", bare["X-Product"] === "SaaS", bare["X-Product"]);
+    check("the IDE identity is sent", bare["X-IDE-Name"] === "WorkBuddy" && !!bare["X-IDE-Version"], bare["X-IDE-Name"]);
+    check("the agent purpose is sent", bare["X-Agent-Purpose"] === "conversation", bare["X-Agent-Purpose"]);
+
+    // Identity headers come from the stored sign-in, verbatim (the reference
+    // client does not URL-encode the user id).
+    const withId = exec.buildHeaders(
+      { accessToken: "tok", providerSpecificData: { userId: "u+1@x", enterpriseId: "ent-7" } },
+      false,
+      {}
+    );
+    check("the user id is sent unencoded", withId["X-User-Id"] === "u+1@x", withId["X-User-Id"]);
+    check("the enterprise pair is sent together", withId["X-Enterprise-Id"] === "ent-7" && withId["X-Tenant-Id"] === "ent-7", `${withId["X-Enterprise-Id"]}/${withId["X-Tenant-Id"]}`);
+
+    // A personal account carries no enterprise and must send none.
+    const personal = exec.buildHeaders({ accessToken: "tok", providerSpecificData: { userId: "u1" } }, false, {});
+    check("a personal account sends no enterprise header", !("X-Enterprise-Id" in personal), JSON.stringify(personal["X-Enterprise-Id"]));
+
+    // The international build's own header, which comes from the registry rather
+    // than the executor, so it is only present on that connection.
+    const ai = new CodeBuddyExecutor("workbuddyai");
+    const aiHeaders = ai.buildHeaders({ accessToken: "tok" }, false, {});
+    check("the international build sends its agent type", aiHeaders["X-Agent-Type"] === "main", aiHeaders["X-Agent-Type"]);
+    const cn = new CodeBuddyExecutor("workbuddy");
+    check("the China build does not", !("X-Agent-Type" in cn.buildHeaders({ accessToken: "tok" }, false, {})), "(present)");
+  }
+
+  // ── the three builds are registered and distinct ──────────────────────────
+  {
+    const cb = getRegistryEntry("codebuddy")!;
+    const cn = getRegistryEntry("workbuddy")!;
+    const ai = getRegistryEntry("workbuddyai")!;
+
+    check("workbuddy (China) is registered", cn?.category === "oauth" && cn.oauth?.platform === "workbuddy", cn?.oauth?.platform);
+    check("workbuddy AI (international) is registered", ai?.category === "oauth" && ai.oauth?.platform === "workbuddy-ai", ai?.oauth?.platform);
+    check("all three use the external-link flow", [cb, cn, ai].every((e) => e.oauth?.flow === "external-link"));
+
+    // Distinct hosts, so a routing mistake cannot silently send one build's
+    // traffic to another's account.
+    const hosts = new Set([cb, cn, ai].map((e) => new URL(e.transport.baseUrl).host));
+    check("their chat hosts are all different", hosts.size === 3, [...hosts].join(", "));
+    check("all chat paths are the v2 completions path", [cb, cn, ai].every((e) => e.transport.baseUrl.endsWith("/v2/chat/completions")));
+
+    // Streamed-only: a request that asks for an object is refused by these hosts.
+    check("the China build forces a stream", cn.transport.forceStream === true);
+    check("the international build forces a stream", ai.transport.forceStream === true);
+  }
+
   {
     // The whole login through the service: start, see the consent URL, poll
     // until the token lands. This is the path the dashboard drives, so a break
@@ -442,6 +539,8 @@ try {
     Object.assign(entry.oauth!, {
       stateUrl: `http://127.0.0.1:${port}/t/link/auth/state`,
       tokenPollUrl: `http://127.0.0.1:${port}/t/link/auth/token`,
+      accountUrl: `http://127.0.0.1:${port}/t/link/auth/account`,
+      consentParams: { version: "2.0.0", loginSessionId: "{session}" },
     });
     linkPolls = 0;
     try {
@@ -449,6 +548,11 @@ try {
       check("external-link login starts", session.status === "pending", session.status);
       check("the flow type is carried", session.flow === "external-link", session.flow);
       check("the provider's consent URL is handed to the dashboard", /\/login\?platform=CLI/.test(session.authUrl ?? ""), session.authUrl);
+      // The sign-in page expects the client version and a per-attempt session id;
+      // opening it without them is a different page than the poll is watching.
+      const consent = new URL(session.authUrl!);
+      check("the consent URL carries the client version", consent.searchParams.get("version") === "2.0.0", consent.searchParams.get("version") ?? "(absent)");
+      check("and a fresh login session id", (consent.searchParams.get("loginSessionId") ?? "").length >= 16, consent.searchParams.get("loginSessionId") ?? "(absent)");
       // Nothing listens for a redirect here, so the dashboard must not be told to
       // wait for one — it shows a spinner and polls instead.
       check("no redirect is awaited", session.manualCompletion !== true && !session.redirectUri);
@@ -464,6 +568,10 @@ try {
         check("storing the access token", created.credentials.accessToken === "link-access", created.credentials.accessToken);
         check("and the refresh token, which is what keeps it alive", created.credentials.refreshToken === "link-refresh", created.credentials.refreshToken);
         check("as a codebuddy connection", created.provider === "codebuddy", created.provider);
+        // The identity the request headers need is captured at login, since the
+        // token itself carries no user id.
+        check("the account uid is captured", created.credentials.providerSpecificData?.userId === "uid-42", String(created.credentials.providerSpecificData?.userId));
+        check("and the enterprise", created.credentials.providerSpecificData?.enterpriseId === "ent-9", String(created.credentials.providerSpecificData?.enterpriseId));
       }
     } finally {
       Object.assign(entry.oauth!, original);

@@ -58,6 +58,11 @@ export default {
      * `fetchModels` is written for it.
      */
     modelsUrl: "https://www.codebuddy.ai/v3/config",
+    /**
+     * `X-Domain` names the tenant the request belongs to; the `User-Agent` and
+     * the `X-IDE-*` / `X-Agent-*` group are added by the executor, which owns the
+     * client-version constant they share.
+     */
     headers: {
       "X-Domain": "www.codebuddy.ai",
     },
@@ -75,7 +80,15 @@ export default {
     stateUrl: "https://www.codebuddy.ai/v2/plugin/auth/state",
     tokenPollUrl: "https://www.codebuddy.ai/v2/plugin/auth/token",
     refreshUrl: "https://www.codebuddy.ai/v2/plugin/auth/token/refresh",
+    // Names the account once the token lands, which is where the uid and
+    // enterprise the request headers need come from.
+    accountUrl: "https://www.codebuddy.ai/v2/plugin/login/account",
     platform: "CLI",
+    /**
+     * The sign-in page is opened with the client version and a per-attempt
+     * session id; `{session}` is replaced with a fresh random id each login.
+     */
+    consentParams: { version: "2.0.0", loginSessionId: "{session}" },
     scopes: [],
     staticHeaders: {
       "X-Domain": "www.codebuddy.ai",

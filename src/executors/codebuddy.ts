@@ -3,18 +3,39 @@ import { decodeJwtPayload } from "./codex.js";
 import type { ConnectionCredentials } from "../types.js";
 
 /**
- * CodeBuddy speaks plain OpenAI on `/v2/chat/completions`, so there is nothing to
- * translate. What it does need is a user identity on every request: the CLI sends
- * `X-User-Id`, and the account-scoped endpoints behind this one read it to pick
- * the right tenant. Without it a request can be answered as whichever account the
- * token maps to by default — which for a token that spans organisations is not
- * necessarily the one the user signed in as.
+ * The client version the WorkBuddy/CodeBuddy API accepts, sent as
+ * `User-Agent: WorkBuddy/<version>`.
  *
- * The value comes from the stored credentials when the login captured it, and
- * otherwise out of the access token's own claims. A token that carries neither is
- * still sent as-is rather than failing here: the header is an optimisation for
- * account resolution, and refusing the request over its absence would break
- * accounts for which the default resolution is already correct.
+ * This is a gate, not a nicety: the endpoint refuses a request that does not
+ * present it (`error 10085`, "please upgrade"), so a router that omits the header
+ * gets every call rejected no matter how valid the token is. The value is the
+ * desktop app's own version and will need bumping when Tencent raises the floor —
+ * it is the one number here that drifts. Verified against the reference
+ * implementation in `@magpie-community/opencode-workbuddy-auth`, which pins the
+ * same string.
+ */
+const WORKBUDDY_UA_VERSION = "5.5.6";
+
+/** The version the sign-in page is opened with, appended to the consent URL. */
+const APP_VERSION = "2.0.0";
+
+/**
+ * CodeBuddy / WorkBuddy speak plain OpenAI on `<host>/v2/chat/completions`, so
+ * there is nothing to translate. What they do need is the client identity the
+ * desktop app presents on every request — and unlike most providers here this is
+ * load-bearing three times over:
+ *
+ *  - `User-Agent: WorkBuddy/<version>` gates the API outright (error 10085).
+ *  - `X-User-Id` and the `X-IDE-*` / `X-Agent-*` group are how the service files
+ *    the request under a client: without them a request is still answered, but it
+ *    is attributed to no client at all (the empty 使用端 the usage list shows).
+ *  - `X-Enterprise-Id` / `X-Tenant-Id` are what make a team account answer *as*
+ *    the team; their absence silently returns the personal account's data.
+ *
+ * The identity headers are read from the credentials the login captured, and
+ * fall back to the access token's own claims. Nothing here is fabricated: an
+ * account that carries no enterprise id simply sends none, which is what the
+ * desktop app does for a personal account too.
  */
 export class CodeBuddyExecutor extends BaseExecutor {
   buildHeaders(
@@ -24,11 +45,38 @@ export class CodeBuddyExecutor extends BaseExecutor {
   ): Record<string, string> {
     const headers = super.buildHeaders(credentials, stream, body);
 
+    // The gate first, and unconditionally: a request without it is refused before
+    // anything else about it is considered.
+    if (!headers["User-Agent"]) headers["User-Agent"] = `WorkBuddy/${WORKBUDDY_UA_VERSION}`;
+
+    /**
+     * The attribution group the desktop app sends so the request is counted
+     * against a client. `X-Agent-Type` is only for the international build (the
+     * China build's client does not send it), which the registry marks by putting
+     * the flag in the transport's own headers rather than duplicating the logic
+     * here — see `X-Agent-Type` in `registry/workbuddyai.ts`.
+     */
+    headers["X-Product"] ??= "SaaS";
+    headers["X-IDE-Type"] ??= "WorkBuddy";
+    headers["X-IDE-Name"] ??= "WorkBuddy";
+    headers["X-IDE-Version"] ??= WORKBUDDY_UA_VERSION;
+    headers["X-Agent-Purpose"] ??= "conversation";
+    headers["X-Agent-Intent"] ??= "craft";
+    headers["X-Requested-With"] ??= "XMLHttpRequest";
+
     const userId = this.resolveUserId(credentials);
     if (userId && !headers["X-User-Id"]) {
-      // The CLI URL-encodes this; the value is an identity, not a path segment,
-      // so an unencoded one with a `+` or `@` would not survive the hop intact.
-      headers["X-User-Id"] = encodeURIComponent(userId);
+      // Sent verbatim, not URL-encoded: it is an opaque identity, and the
+      // reference client passes it through as-is.
+      headers["X-User-Id"] = userId;
+    }
+
+    const enterpriseId = this.resolveEnterpriseId(credentials);
+    if (enterpriseId) {
+      // Both, with the same value: the desktop app's interceptor sets the pair
+      // together, and the service reads whichever it needs.
+      headers["X-Enterprise-Id"] ??= enterpriseId;
+      headers["X-Tenant-Id"] ??= enterpriseId;
     }
 
     return headers;
@@ -47,4 +95,11 @@ export class CodeBuddyExecutor extends BaseExecutor {
 
     return null;
   }
+
+  private resolveEnterpriseId(credentials: ConnectionCredentials): string | null {
+    const stored = credentials.providerSpecificData?.enterpriseId;
+    return typeof stored === "string" && stored.trim() ? stored.trim() : null;
+  }
 }
+
+export { APP_VERSION as CODEBUDDY_APP_VERSION, WORKBUDDY_UA_VERSION };

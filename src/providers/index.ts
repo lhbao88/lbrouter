@@ -29,6 +29,8 @@ import copilot from "./registry/copilot.js";
 import codex from "./registry/codex.js";
 import claudecode from "./registry/claudecode.js";
 import codebuddy from "./registry/codebuddy.js";
+import workbuddy from "./registry/workbuddy.js";
+import workbuddyai from "./registry/workbuddyai.js";
 import custom from "./registry/custom.js";
 import customAnthropic from "./registry/customAnthropic.js";
 import type { ModelInfo, ProviderOAuthConfig, RegistryEntry } from "../types.js";
@@ -66,6 +68,8 @@ const REGISTRY: RegistryEntry[] = [
   codex,
   claudecode,
   codebuddy,
+  workbuddy,
+  workbuddyai,
   // Last so it sits at the bottom of the provider picker — it is the fallback
   // for anything the registry does not cover.
   custom,
