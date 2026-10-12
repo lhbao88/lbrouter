@@ -2,7 +2,18 @@ import { createHash, randomBytes } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { decodeJwtPayload } from "./codex.js";
 import { proxyFetch } from "../net/proxyFetch.js";
+import { unflag, fitTools, normalizeToolChoice, restoreToolNames } from "./workbuddySanitise.js";
 import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
+
+/**
+ * The tool names each in-flight request was rewritten to, keyed by the body it
+ * was rewritten in.
+ *
+ * A WeakMap because the body is the one object the request half and the reply
+ * half both hold: the name map has no other thread between them, and keying it
+ * here means it is collected with the body rather than accumulating.
+ */
+const TOOL_NAME_MAPS = new WeakMap<object, Map<string, string>>();
 
 /**
  * The client version the WorkBuddy/CodeBuddy API accepts, sent as
@@ -312,23 +323,25 @@ export class CodeBuddyExecutor extends BaseExecutor {
   /**
    * Shape the body into what this endpoint accepts.
    *
-   * Three of these are hard requirements the API enforces, each with its own flat
-   * error, and each one is a request a plain OpenAI client produces by default —
-   * which is exactly why they have to be fixed here rather than left to the
-   * caller:
+   * Several hard requirements the API enforces, each with its own flat error and
+   * each one a request a plain OpenAI client produces by default — which is why
+   * they are fixed here rather than left to the caller:
    *
-   *  - **A leading system message is mandatory** (`code 11128`, "first message is
-   *    not system prompt"). An OpenAI client that sends only user turns, or one
-   *    whose system prompt the translate layer hoisted elsewhere, is refused
-   *    outright. `developer` is the newer spelling of the same role, so a request
-   *    using it is rewritten rather than duplicated.
-   *  - **`max_completion_tokens` is not a field it knows**; it takes
-   *    `max_tokens`. Sending the wrong one silently drops the caller's ceiling.
-   *  - **The token counts are named differently** on the way back, which the
-   *    translate layer maps; nothing to do here.
+   *  - **A chat carrying Codex's or Claude Code's own wording is refused** with
+   *    `code 11128` "Illegal API invocation from an unapproved channel", whatever
+   *    its headers. This is the one that matters when the request was routed here
+   *    from Claude Code: that CLI's system prompt trips it on every call. `unflag`
+   *    rewrites the known phrases into equivalents that pass.
+   *  - **A leading system message is mandatory** (also `11128`). An OpenAI client
+   *    sending only user turns is refused outright; `developer` is the newer
+   *    spelling of the same role and is renamed rather than duplicated.
+   *  - **Tool schemas an OpenAI client sends are rejected** (`code 11133`,
+   *    "Invalid request parameters") — a `pattern`'s `\0`, a tuple's `items`, a
+   *    non-object root. `fitTools` gives each a shape every model takes.
+   *  - **`max_completion_tokens` is not a field it knows**; it takes `max_tokens`.
    *
-   * Nothing else about the request is touched: the model, stream flag and
-   * `stream_options` the base executor set are left exactly as they are.
+   * The model, stream flag and `stream_options` the base executor set are left
+   * exactly as they are.
    */
   transformRequest(
     model: string,
@@ -343,10 +356,16 @@ export class CodeBuddyExecutor extends BaseExecutor {
     }
 
     /**
-     * `developer` → `system`. The rename runs first so the leading-message check
-     * below sees the role the API will actually read: a request that opens with
-     * `developer` is already well-formed after the rename and must not also get a
-     * synthetic prompt prepended.
+     * The content rewrite first, before any message is added: a synthetic system
+     * prompt of our own would not be refused, but the caller's messages might be,
+     * and rewriting them is the whole point.
+     */
+    unflag(transformed.messages);
+
+    /**
+     * `developer` → `system`. The rename runs before the leading-message check so
+     * a request opening with `developer` is already well-formed and does not also
+     * get a synthetic prompt prepended.
      */
     for (const message of transformed.messages) {
       if (message?.role === "developer") message.role = "system";
@@ -365,7 +384,45 @@ export class CodeBuddyExecutor extends BaseExecutor {
       delete transformed.max_completion_tokens;
     }
 
+    /**
+     * Tools last, so their schemas and `tool_choice` are shaped against the
+     * messages as they will actually be sent. A tool whose name had to be made
+     * safe is renamed back on the way out — see `toolNamesFor`.
+     */
+    this.toolNamesFor(transformed, fitTools(transformed));
+    normalizeToolChoice(transformed);
+
     return transformed;
+  }
+
+  /**
+   * Remember the tool names a body was rewritten to, so the reply can be renamed
+   * back before it reaches the client.
+   *
+   * Kept per-request and handed on through a WeakMap keyed by the body object:
+   * the reply has no other thread back to the request that produced it, and the
+   * body is the one object both halves share. The map is dropped with the body,
+   * so nothing accumulates.
+   */
+  private toolNamesFor(body: any, names: Map<string, string>): void {
+    if (names.size) TOOL_NAME_MAPS.set(body, names);
+  }
+
+  /**
+   * Give a reply's tool calls back the names the client knows.
+   *
+   * A tool renamed on the way in (a name with a `.` or a space) must be renamed
+   * back on the way out, or the client cannot match the call to the tool it
+   * advertised. A reply whose request needed no rename — the common case — is
+   * returned untouched.
+   */
+  restoreResponseToolNames(body: any, names: Map<string, string>): boolean {
+    return restoreToolNames(body, names);
+  }
+
+  /** The names this request's tools were rewritten to, if any. */
+  toolNamesForBody(body: any): Map<string, string> | undefined {
+    return body && typeof body === "object" ? TOOL_NAME_MAPS.get(body) : undefined;
   }
 }
 

@@ -589,6 +589,114 @@ try {
     check("stream is still set", noSystem.stream === true, String(noSystem.stream));
   }
 
+  // ── the wording the endpoint refuses ──────────────────────────────────────
+  {
+    const exec = new CodeBuddyExecutor("codebuddy");
+    const creds = { accessToken: "tok" } as any;
+    const run = (messages: any[]) =>
+      exec.transformRequest("m", { messages, stream: true }, true, creds);
+
+    // "Illegal API invocation from an unapproved channel" is answered to a chat
+    // holding Codex's or Claude Code's own wording, whatever the headers — so a
+    // request routed here from Claude Code is refused on every call until its
+    // system prompt is rewritten.
+    const body = run([
+      {
+        role: "system",
+        content: "x-anthropic-billing-header: abc\nYou are Claude Code, Anthropic's official CLI for Claude",
+      },
+      { role: "user", content: "Main branch (you will usually use this for PRs)" },
+      { role: "user", content: "Codex CLI is an open source project led by OpenAI." },
+    ]);
+    const all = JSON.stringify(body.messages);
+    check("the billing header is stripped", !all.includes("x-anthropic-billing-header"), all.slice(0, 80));
+    check("the Claude Code phrase is rewritten", !/official CLI for Claude/.test(all), "still present");
+    check("the PR-branch phrase is rewritten", !/you will usually use this/.test(all), "still present");
+    check("the Codex phrase is rewritten", /The Codex CLI is an open source/.test(all), "not rewritten");
+    // The rewrite must not silently drop the caller's prompt.
+    check("the messages survive the rewrite", body.messages.length === 3, String(body.messages.length));
+
+    // A billing-header-only system block is dropped entirely rather than left
+    // empty, which is what the reference does.
+    const onlyBilling = run([
+      { role: "system", content: "x-anthropic-billing-header: abc\n" },
+      { role: "user", content: "hi" },
+    ]);
+    check(
+      "an emptied system block is dropped",
+      !onlyBilling.messages.some((m: any) => m.role === "system" && !String(m.content).trim()),
+      JSON.stringify(onlyBilling.messages[0])
+    );
+
+    // A clean chat is left byte-for-byte alone apart from the synthetic system
+    // prompt the shape requires.
+    const clean = run([{ role: "user", content: "hello" }]);
+    check("a clean user message is untouched", clean.messages[1]?.content === "hello", JSON.stringify(clean.messages[1]));
+    // The lookbehind leaves "the Codex CLI is…" alone: only the bare sentence is refused.
+    const withThe = run([
+      { role: "user", content: "Read the Codex CLI is an open source project led by OpenAI. page" },
+    ]);
+    check("a quoted phrase keeps its 'the'", /the Codex CLI is an open source/.test(JSON.stringify(withThe.messages)), "rewritten");
+  }
+
+  // ── tool schemas the endpoint's models reject ─────────────────────────────
+  {
+    const exec = new CodeBuddyExecutor("codebuddy");
+    const creds = { accessToken: "tok" } as any;
+
+    const body = exec.transformRequest(
+      "m",
+      {
+        messages: [
+          { role: "user", content: "hi" },
+          { role: "assistant", content: "", tool_calls: [{ id: "1", function: { name: "my.tool", arguments: "{}" } }] },
+        ],
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: "my.tool",
+              parameters: { anyOf: [{ type: "object", properties: { a: { type: "string", pattern: "\\0" } } }] },
+            },
+          },
+        ],
+        tool_choice: { type: "function", function: { name: "my.tool" } },
+      },
+      true,
+      creds
+    );
+
+    check("a tool name with a dot is made safe", body.tools[0].function.name === "my_tool", body.tools[0].function.name);
+    // The root becomes an object and the pattern's \0 becomes \u0000 (JSON shows
+    // it as the character, not the escape).
+    check("the parameters root becomes an object", body.tools[0].function.parameters.type === "object", body.tools[0].function.parameters.type);
+    // The regex source `\0` (two characters) becomes the escape `\u0000` (six),
+    // which matches the same NUL but is not the rejected spelling.
+    check("the NUL pattern is escaped", body.tools[0].function.parameters.properties.a.pattern === "\\u0000", JSON.stringify(body.tools[0].function.parameters.properties.a.pattern));
+    // The history must name the tool as the tool list now does, or a replayed
+    // call points at a tool that is not there.
+    check("the history is renamed to match", body.messages[2].tool_calls[0].function.name === "my_tool", body.messages[2].tool_calls[0].function.name);
+    // And the object tool_choice becomes the string form the endpoint takes.
+    check("tool_choice becomes the first-name string", body.tool_choice === "my_tool", JSON.stringify(body.tool_choice));
+
+    // A tool the client named legally is left exactly as it was.
+    const plain = exec.transformRequest(
+      "m",
+      {
+        messages: [{ role: "user", content: "hi" }],
+        tools: [{ type: "function", function: { name: "read_file", parameters: { type: "object", properties: {} } } }],
+      },
+      true,
+      creds
+    );
+    check("a safe tool name is left alone", plain.tools[0].function.name === "read_file", plain.tools[0].function.name);
+
+    // The names are remembered for the reply, keyed by the body.
+    const names = exec.toolNamesForBody(body);
+    check("the rename is remembered for the reply", names?.get("my_tool") === "my.tool", JSON.stringify([...(names ?? [])]));
+    check("a body with no renames has no map", exec.toolNamesForBody(plain) === undefined);
+  }
+
   // ── the conversation ids a chat needs and a scan does not ─────────────────
   {
     const exec = new CodeBuddyExecutor("codebuddy");
