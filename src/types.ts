@@ -132,7 +132,14 @@ export interface CanonicalRequest {
 export type ProviderCategory = "apikey" | "oauth";
 export type ProviderFormat = "openai" | "claude" | "gemini" | "openai-responses";
 export type AuthScheme = "bearer" | "raw"; // raw = no scheme prefix
-export type OAuthFlow = "pkce" | "device";
+/**
+ * "external-link" is the third grant brouter speaks, alongside PKCE and RFC 8628
+ * device code. The provider mints its own consent URL and a `state`, the user
+ * approves in a browser, and the router polls a token endpoint by that state
+ * until the token appears — no code to exchange, no device code to type in.
+ * CodeBuddy is the provider it was added for; see `src/oauth/externalLink.ts`.
+ */
+export type OAuthFlow = "pkce" | "device" | "external-link";
 
 /** What a per-model test found, kept so the picker can show which ids work. */
 export interface ModelTestResult {
@@ -223,6 +230,30 @@ export interface ProviderOAuthConfig {
   loopbackRedirect?: { port: number; path: string; host?: string };
   /** Required for the device flow. */
   deviceCodeUrl?: string;
+  /**
+   * Required for the external-link flow. `stateUrl` is POSTed to for a
+   * `{ state, authUrl }` pair; `tokenPollUrl` is GET-polled with that state until
+   * the token arrives. See `src/oauth/externalLink.ts`.
+   */
+  stateUrl?: string;
+  tokenPollUrl?: string;
+  /**
+   * A refresh endpoint that does not speak the RFC 6749 `refresh_token` grant.
+   *
+   * CodeBuddy takes the refresh token in a header of its own and expects a plugin
+   * marker, so it cannot go through `refreshToken()`. When this is set, refresh
+   * uses `refreshExternalLink()` instead. Absent means the ordinary grant.
+   */
+  refreshUrl?: string;
+  /** Header carrying the refresh token for `refreshUrl` (default `X-Refresh-Token`). */
+  refreshHeader?: string;
+  /**
+   * Headers every auth call of this provider needs, independent of the token —
+   * the tenant/domain marker CodeBuddy routes by, in practice.
+   */
+  staticHeaders?: Record<string, string>;
+  /** Value sent as `?platform=` on the external-link calls (default `"CLI"`). */
+  platform?: string;
   /**
    * How the device flow talks to the provider. "standard" is RFC 8628 — a
    * form-encoded device_code grant, which is what GitHub and xAI use. "openai"
@@ -725,6 +756,12 @@ export interface OAuthSession {
   verificationUri?: string;
   interval?: number;
   expiresAt?: number;
+  /**
+   * external-link: the `state` the provider minted for this login, which is what
+   * the token poll is keyed on. Distinct from `state` above, which for PKCE is
+   * this session's own id — here the value is the provider's, not ours.
+   */
+  authState?: string;
   // result
   status: "pending" | "success" | "error";
   error?: string;

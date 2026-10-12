@@ -4,6 +4,7 @@ import { CodexExecutor } from "./codex.js";
 import { CopilotExecutor } from "./copilot.js";
 import { GeminiCliExecutor } from "./geminicli.js";
 import { GrokCliExecutor } from "./grokcli.js";
+import { CodeBuddyExecutor } from "./codebuddy.js";
 import { PROVIDERS } from "../providers/index.js";
 
 /**
@@ -15,6 +16,7 @@ const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
   copilot: CopilotExecutor,
   geminicli: GeminiCliExecutor,
   grokcli: GrokCliExecutor,
+  codebuddy: CodeBuddyExecutor,
 };
 
 const cache = new Map<string, BaseExecutor>();
@@ -40,4 +42,5 @@ export { CodexExecutor } from "./codex.js";
 export { CopilotExecutor } from "./copilot.js";
 export { GeminiCliExecutor } from "./geminicli.js";
 export { GrokCliExecutor } from "./grokcli.js";
+export { CodeBuddyExecutor } from "./codebuddy.js";
 

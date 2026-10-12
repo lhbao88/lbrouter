@@ -1,7 +1,8 @@
-import type { Connection, ConnectionCredentials, ProxyConfig } from "../types.js";
+import type { Connection, ConnectionCredentials, ProviderOAuthConfig, ProxyConfig } from "../types.js";
 import { updateConnection, getConnectionById } from "../store/repos.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { proxyFetch } from "../net/proxyFetch.js";
+import { refreshExternalLink } from "./externalLink.js";
 
 // Refresh lock per connection (prevent concurrent refresh)
 const refreshLocks = new Map<string, Promise<ConnectionCredentials>>();
@@ -144,7 +145,14 @@ export async function refreshConnectionToken(
   connection: Connection,
   tokenUrl: string,
   clientId: string,
-  clientSecret?: string
+  clientSecret?: string,
+  /**
+   * A provider whose refresh is not the RFC 6749 grant. When set, `tokenUrl` and
+   * `clientId` are ignored and the provider's own refresh endpoint is used
+   * instead — CodeBuddy's header-carried refresh token is the case this exists
+   * for. See `refreshExternalLink`.
+   */
+  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders">
 ): Promise<ConnectionCredentials> {
   // Check if refresh already in progress
   const existingLock = refreshLocks.get(connection.id);
@@ -164,13 +172,40 @@ export async function refreshConnectionToken(
 
     console.log(`[refreshConnectionToken] Refreshing token for: ${connection.label}`);
 
-    const newTokens = await refreshToken(
-      tokenUrl,
-      clientId,
-      oldRefreshToken,
-      resolveProxyConfig(connection),
-      clientSecret
-    );
+    let newTokens: {
+      accessToken: string;
+      refreshToken?: string;
+      expiresAt?: string;
+      idToken?: string;
+    };
+    if (externalLink?.refreshUrl) {
+      try {
+        newTokens = await refreshExternalLink(
+          externalLink.refreshUrl,
+          oldRefreshToken,
+          externalLink.staticHeaders,
+          externalLink.refreshHeader
+        );
+      } catch (error: any) {
+        /**
+         * The token endpoint answering 4xx is how this provider says the grant is
+         * gone; a transport failure is worth another try. The message is the only
+         * signal available — the endpoint does not speak OAuth error codes — so a
+         * 4xx is read as permanent and everything else as transient.
+         */
+        const text = String(error?.message || "");
+        const permanent = /\b(400|401|403)\b/.test(text);
+        throw new OAuthRefreshError(text, permanent);
+      }
+    } else {
+      newTokens = await refreshToken(
+        tokenUrl,
+        clientId,
+        oldRefreshToken,
+        resolveProxyConfig(connection),
+        clientSecret
+      );
+    }
 
     /**
      * Merge onto whatever is in the store *now*, not onto the copy this call
@@ -239,7 +274,11 @@ export async function ensureFreshConnection(connection: Connection): Promise<Con
     oauth.tokenUrl,
     oauth.clientId,
     oauth.refreshLeadMs,
-    oauth.clientSecret
+    oauth.clientSecret,
+    // Present only for the providers whose refresh is not the RFC 6749 grant.
+    oauth.refreshUrl
+      ? { refreshUrl: oauth.refreshUrl, refreshHeader: oauth.refreshHeader, staticHeaders: oauth.staticHeaders }
+      : undefined
   );
 }
 
@@ -259,7 +298,8 @@ export async function maybeRefreshConnection(
   tokenUrl: string,
   clientId: string,
   refreshLeadMs?: number,
-  clientSecret?: string
+  clientSecret?: string,
+  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders">
 ): Promise<Connection> {
   const { expiresAt, refreshToken } = connection.credentials;
 
@@ -280,7 +320,8 @@ export async function maybeRefreshConnection(
         connection,
         tokenUrl,
         clientId,
-        clientSecret
+        clientSecret,
+        externalLink
       );
       return {
         ...connection,

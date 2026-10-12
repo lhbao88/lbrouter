@@ -1750,7 +1750,15 @@ async function runOAuthSession(session) {
          <p class="field-hint">If nothing opened, <a href="${session.authUrl}" target="_blank" rel="noopener">open it manually</a>.</p>
          <p class="field-hint" id="oauthStatus"><span class="spinner"></span> Waiting for approval…</p>`;
 
-  if (session.flow === "pkce") window.open(session.authUrl, "_blank", "noopener");
+  /**
+   * Both browser-based grants open the consent page for the user. They differ
+   * only in how the login finishes — PKCE waits for a redirect back to brouter,
+   * external-link has the server poll the provider — and neither difference
+   * changes what the user does here, which is approve in the new tab.
+   */
+  if (session.flow === "pkce" || session.flow === "external-link") {
+    window.open(session.authUrl, "_blank", "noopener");
+  }
 
   const dialog = Modal.custom({
     title: `Sign in to ${provider?.name || session.provider}`,

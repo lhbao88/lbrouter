@@ -4,6 +4,7 @@ import { getRegistryEntry } from "../providers/index.js";
 import { generatePKCE, buildAuthUrl, exchangeCode } from "../oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../oauth/deviceCode.js";
 import { requestOpenAIDeviceCode, pollOpenAIDeviceToken } from "../oauth/openaiDevice.js";
+import { requestAuthState, pollAuthToken } from "../oauth/externalLink.js";
 import { captureLoopbackCode, type LoopbackCapture } from "../oauth/loopback.js";
 import { createConnection, getConnectionById, updateConnection } from "../store/repos.js";
 import { config, publicBaseUrl } from "../config.js";
@@ -172,6 +173,31 @@ async function beginGrant(
   session: OAuthSession,
   oauth: ProviderOAuthConfig
 ): Promise<void> {
+  /**
+   * External-link: the provider mints the consent URL and the state, so there is
+   * nothing for brouter to build and — crucially — no redirect to receive. The
+   * poll is the only thing that finishes the login, which is why this flow works
+   * the same whether brouter runs on localhost or behind a public domain: the
+   * browser never has to come back to it.
+   */
+  if (oauth.flow === "external-link") {
+    if (!oauth.stateUrl) throw new Error("Provider is missing stateUrl");
+
+    const { state, authUrl } = await requestAuthState(
+      oauth.stateUrl,
+      oauth.platform || "CLI",
+      oauth.staticHeaders
+    );
+    session.authState = state;
+    // `state` is the provider's, and it is what the poll is keyed on; the
+    // dashboard's poll and cancel paths both read `session.state`, so keeping the
+    // two in step here is what lets the existing poll machinery work unchanged.
+    session.state = state;
+    session.authUrl = authUrl;
+    session.interval = 3;
+    return;
+  }
+
   if (oauth.flow === "device") {
     if (!oauth.deviceCodeUrl) throw new Error("Provider is missing deviceCodeUrl");
 
@@ -289,7 +315,12 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
   const session = getSession(id);
   if (!session) throw new Error("Login session expired — start again");
   if (session.status !== "pending") return session;
-  if (session.flow !== "device") return session;
+  /**
+   * Only the two flow types that are *advanced* by polling get here. A PKCE login
+   * is finished by its redirect arriving, so polling it is meaningless; both
+   * device and external-link only move when the token endpoint is asked again.
+   */
+  if (session.flow !== "device" && session.flow !== "external-link") return session;
 
   if (session.expiresAt && Date.now() > session.expiresAt) {
     session.status = "error";
@@ -301,6 +332,49 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
   if (!oauth) {
     session.status = "error";
     session.error = "Provider no longer supports OAuth";
+    return session;
+  }
+
+  /**
+   * External-link polls its own endpoint by the provider's state — it has no
+   * device code and no interval negotiation, so it answers a much smaller union
+   * than the device poll and is handled before it.
+   */
+  if (session.flow === "external-link") {
+    if (!oauth.tokenPollUrl) {
+      session.status = "error";
+      session.error = "Provider is missing tokenPollUrl";
+      return session;
+    }
+
+    let link: Awaited<ReturnType<typeof pollAuthToken>>;
+    try {
+      link = await pollAuthToken(oauth.tokenPollUrl, session.authState!, oauth.staticHeaders);
+    } catch (error: any) {
+      // Same contract as the device poll: a hiccup keeps the session pending and
+      // is retried on the next dashboard tick.
+      console.warn(`[pollLogin] External-link poll failed, will retry: ${error.message}`);
+      session.error = error.message;
+      return session;
+    }
+
+    if (link.status === "pending") {
+      session.error = undefined;
+      return session;
+    }
+    if (link.status === "error") {
+      session.status = "error";
+      session.error = link.error;
+      return session;
+    }
+
+    session.connectionId = persistConnection(session, {
+      accessToken: link.accessToken,
+      refreshToken: link.refreshToken,
+      expiresAt: link.expiresAt,
+      idToken: link.idToken,
+    });
+    session.status = "success";
     return session;
   }
 

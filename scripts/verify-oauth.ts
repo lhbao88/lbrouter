@@ -18,6 +18,7 @@ import {
 } from "../src/oauth/refresh.js";
 import { exchangeCode } from "../src/oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../src/oauth/deviceCode.js";
+import { requestAuthState, pollAuthToken, refreshExternalLink } from "../src/oauth/externalLink.js";
 import { config } from "../src/config.js";
 import {
   startLogin,
@@ -46,7 +47,9 @@ function check(label: string, cond: boolean, detail = "") {
 
 let hits = 0;
 let pollCount = 0;
+let linkPolls = 0;
 let lastForm: URLSearchParams = new URLSearchParams();
+let lastHeaders: Record<string, string> = {};
 
 const server: Server = createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -54,7 +57,16 @@ const server: Server = createServer((req, res) => {
   req.on("end", () => {
     hits++;
     lastForm = new URLSearchParams(Buffer.concat(chunks).toString());
-    const mode = (req.url ?? "").split("/")[2] ?? "ok";
+    lastHeaders = Object.fromEntries(
+      Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), String(v)])
+    );
+    const path = (req.url ?? "").split("?")[0];
+    const segments = path.split("/").filter(Boolean);
+    // The external-link flow names its own paths, shaped like the real provider's
+    // (`/t/link/auth/state`, `/t/link/auth/token`, `/t/link/auth/refresh`), so
+    // under the `link` mode the last path segment is what tells them apart.
+    const mode =
+      segments[1] === "link" ? `link-${segments[segments.length - 1] ?? ""}` : (segments[1] ?? "ok");
     // Only the OpenAI device flow needs two endpoints under one mode, since it
     // derives the poll URL from the usercode URL rather than being told both.
     const tail = (req.url ?? "").split("/")[3] ?? "";
@@ -144,6 +156,54 @@ const server: Server = createServer((req, res) => {
           });
         }
         return json(404, {});
+      // ── external-link flow ──
+      // The provider mints its own consent URL and state; the router only reads
+      // them back and polls. CodeBuddy's return shape is the `{ code, data }`
+      // envelope, which is what these cases reproduce.
+      case "link-state":
+        return json(200, {
+          code: 0,
+          msg: "OK",
+          data: {
+            state: "srv-state-1",
+            authUrl: "https://example.test/login?platform=CLI&state=srv-state-1",
+          },
+        });
+      // A backend that answers a bare body instead of the envelope: the parser
+      // has to accept both, because the international and China hosts differ here.
+      case "link-state-bare":
+        return json(200, {
+          state: "srv-state-2",
+          authUrl: "https://example.test/login?platform=CLI&state=srv-state-2",
+        });
+      case "link-state-bad":
+        return json(200, { code: 0, msg: "OK", data: { state: "srv-state-3" } });
+      // First poll not approved, then approved — the sequence a real user makes.
+      case "link-token":
+        linkPolls++;
+        if (linkPolls === 1) return json(401, {});
+        return json(200, {
+          code: 0,
+          msg: "OK",
+          data: {
+            accessToken: "link-access",
+            refreshToken: "link-refresh",
+            expiresIn: 3600,
+          },
+        });
+      // Not approved, and the backend says so without a token.
+      case "link-pending":
+        return json(200, { code: 0, msg: "OK", data: {} });
+      case "link-expired":
+        return json(200, { code: 4001, msg: "login state expired" });
+      case "link-refresh":
+        return json(200, {
+          code: 0,
+          msg: "OK",
+          data: { accessToken: "link-access-2", expiresIn: 3600 },
+        });
+      case "link-refresh-revoked":
+        return json(400, { code: 4003, msg: "refresh token invalid" });
       case "denied":
         return json(200, { error: "access_denied" });
       case "expired":
@@ -282,6 +342,132 @@ try {
       unreachable = e;
     }
     check("an unreachable token endpoint is not permanent", unreachable?.permanent === false, unreachable?.message?.slice(0, 70));
+  }
+
+  // ── external-link flow ────────────────────────────────────────────────────
+  {
+    const state = await requestAuthState(`http://127.0.0.1:${port}/t/link/auth/state`, "CLI");
+    check("external-link: the state comes back from the provider", state.state === "srv-state-1", state.state);
+    check("and the consent URL with it", /\/login\?platform=CLI/.test(state.authUrl), state.authUrl);
+    // The platform is a query param, not a body field — the endpoint reads it
+    // from the URL, and sending it in the body would ask for the wrong surface.
+    check("the platform is asked for in the query string", state.authUrl.includes("platform=CLI"), state.authUrl);
+
+    // The bare-body host must parse too, or the China backend hangs forever.
+    const bare = await requestAuthState(`http://127.0.0.1:${port}/t/link-state-bare`, "CLI");
+    check("a backend without the {code,data} envelope still parses", bare.state === "srv-state-2", bare.state);
+
+    let missing: any;
+    try {
+      await requestAuthState(`http://127.0.0.1:${port}/t/link-state-bad`, "CLI");
+    } catch (e) {
+      missing = e;
+    }
+    check("a state response with no authUrl is an error", /missing state\/authUrl/.test(missing?.message ?? ""), missing?.message?.slice(0, 60));
+  }
+
+  {
+    linkPolls = 0;
+    const first = await pollAuthToken(`http://127.0.0.1:${port}/t/link/auth/token`, "srv-state-1");
+    check("external-link: an unapproved poll is pending, not an error", first.status === "pending", first.status);
+
+    const second = await pollAuthToken(`http://127.0.0.1:${port}/t/link/auth/token`, "srv-state-1");
+    check("then the token arrives", second.status === "success", second.status);
+    if (second.status === "success") {
+      check("with the access token", second.accessToken === "link-access", second.accessToken);
+      check("and the refresh token", second.refreshToken === "link-refresh", second.refreshToken);
+      check("expiresIn becomes an absolute expiry", !!second.expiresAt && new Date(second.expiresAt) > new Date(), second.expiresAt);
+    }
+
+    // A 200 with an empty payload is "not yet", the ordinary mid-login answer.
+    const empty = await pollAuthToken(`http://127.0.0.1:${port}/t/link-pending`, "s");
+    check("an empty payload stays pending", empty.status === "pending", empty.status);
+
+    // A non-zero code that names an expiry is a dead attempt, not "wait more".
+    const dead = await pollAuthToken(`http://127.0.0.1:${port}/t/link-expired`, "s");
+    check("an expired state ends the login", dead.status === "error", dead.status);
+  }
+
+  {
+    const fresh = await refreshExternalLink(`http://127.0.0.1:${port}/t/link-refresh`, "old-refresh");
+    check("external-link refresh returns the new token", fresh.accessToken === "link-access-2", fresh.accessToken);
+    // The token travels in its own header, not a form body — the endpoint is not
+    // the RFC grant and would not find it anywhere else.
+    check("the refresh token is carried in X-Refresh-Token", lastHeaders["x-refresh-token"] === "old-refresh", lastHeaders["x-refresh-token"] ?? "(absent)");
+    check("and the plugin marker is sent", lastHeaders["x-auth-refresh-source"] === "plugin", lastHeaders["x-auth-refresh-source"] ?? "(absent)");
+
+    let revoked: any;
+    try {
+      await refreshExternalLink(`http://127.0.0.1:${port}/t/link-refresh-revoked`, "dead");
+    } catch (e) {
+      revoked = e;
+    }
+    check("a rejected refresh is an error", /Token refresh failed: 400/.test(revoked?.message ?? ""), revoked?.message?.slice(0, 60));
+  }
+
+  {
+    // A connection on the real registry entry: refreshing must route through the
+    // external-link path, not the RFC grant, or it fails against the provider.
+    const entry = getRegistryEntry("codebuddy")!;
+    check("codebuddy is registered as an oauth provider", entry.category === "oauth");
+    check("with the external-link flow", entry.oauth?.flow === "external-link", entry.oauth?.flow);
+    check("and a refresh endpoint of its own", !!entry.oauth?.refreshUrl);
+    // The base URL must be the /v2 path the host actually serves, not /v1.
+    check("pointed at the v2 chat path", entry.transport.baseUrl.endsWith("/v2/chat/completions"), entry.transport.baseUrl);
+
+    const original = { ...entry.oauth! };
+    Object.assign(entry.oauth!, {
+      tokenPollUrl: `http://127.0.0.1:${port}/t/link-pending`,
+      refreshUrl: `http://127.0.0.1:${port}/t/link-refresh`,
+    });
+    try {
+      const conn = oauthConnection(
+        "codebuddy-refresh",
+        { accessToken: "stale", refreshToken: "old-refresh", expiresAt: expiringSoon() },
+        "codebuddy"
+      );
+      const refreshed = await ensureFreshConnection(getConnectionById(conn.id)!);
+      check("a codebuddy connection refreshes through its own endpoint", refreshed.credentials.accessToken === "link-access-2", refreshed.credentials.accessToken);
+    } finally {
+      Object.assign(entry.oauth!, original);
+    }
+  }
+
+  {
+    // The whole login through the service: start, see the consent URL, poll
+    // until the token lands. This is the path the dashboard drives, so a break
+    // here is a login that never finishes in the UI.
+    const entry = getRegistryEntry("codebuddy")!;
+    const original = { ...entry.oauth! };
+    Object.assign(entry.oauth!, {
+      stateUrl: `http://127.0.0.1:${port}/t/link/auth/state`,
+      tokenPollUrl: `http://127.0.0.1:${port}/t/link/auth/token`,
+    });
+    linkPolls = 0;
+    try {
+      const session = await startLogin("codebuddy", "CodeBuddy test");
+      check("external-link login starts", session.status === "pending", session.status);
+      check("the flow type is carried", session.flow === "external-link", session.flow);
+      check("the provider's consent URL is handed to the dashboard", /\/login\?platform=CLI/.test(session.authUrl ?? ""), session.authUrl);
+      // Nothing listens for a redirect here, so the dashboard must not be told to
+      // wait for one — it shows a spinner and polls instead.
+      check("no redirect is awaited", session.manualCompletion !== true && !session.redirectUri);
+
+      const first = await pollLogin(session.id);
+      check("an unapproved poll leaves the session pending", first.status === "pending", first.status);
+
+      const done = await pollLogin(session.id);
+      check("approval completes the login", done.status === "success", done.error ?? done.status);
+      check("and a connection is created", !!done.connectionId);
+      if (done.connectionId) {
+        const created = getConnectionById(done.connectionId)!;
+        check("storing the access token", created.credentials.accessToken === "link-access", created.credentials.accessToken);
+        check("and the refresh token, which is what keeps it alive", created.credentials.refreshToken === "link-refresh", created.credentials.refreshToken);
+        check("as a codebuddy connection", created.provider === "codebuddy", created.provider);
+      }
+    } finally {
+      Object.assign(entry.oauth!, original);
+    }
   }
 
   // ── persistence ───────────────────────────────────────────────────────────
