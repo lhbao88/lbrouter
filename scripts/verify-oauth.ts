@@ -220,6 +220,23 @@ const server: Server = createServer((req, res) => {
         });
       case "link-refresh-revoked":
         return json(400, { code: 4003, msg: "refresh token invalid" });
+      // The product config: the catalogue lives under the agent named "cli", not
+      // at the top level, and the ids are what a CLI connection may name.
+      case "cfg":
+        return json(200, {
+          code: 0,
+          msg: "OK",
+          data: {
+            agents: [
+              { name: "ide", models: ["ide-only-alias", "fast-model"] },
+              { name: "cli", models: ["deepseek-v4.1-flash", "glm-5.3"] },
+            ],
+            models: [
+              { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+              { id: "glm-5.3", name: "GLM 5.3" },
+            ],
+          },
+        });
       case "denied":
         return json(200, { error: "access_denied" });
       case "expired":
@@ -507,6 +524,108 @@ try {
     check("the international build sends its agent type", aiHeaders["X-Agent-Type"] === "main", aiHeaders["X-Agent-Type"]);
     const cn = new CodeBuddyExecutor("workbuddy");
     check("the China build does not", !("X-Agent-Type" in cn.buildHeaders({ accessToken: "tok" }, false, {})), "(present)");
+  }
+
+  // ── the body the API insists on ───────────────────────────────────────────
+  {
+    const exec = new CodeBuddyExecutor("codebuddy");
+    const creds = { accessToken: "tok" } as any;
+
+    // code 11128: "first message is not system prompt" — a request that opens
+    // with a user turn is refused outright, and a plain OpenAI client produces
+    // exactly that whenever it sends no system prompt.
+    const noSystem = exec.transformRequest(
+      "m",
+      { messages: [{ role: "user", content: "hi" }], stream: true },
+      true,
+      creds
+    );
+    check("a chat without a system prompt gets one", noSystem.messages[0]?.role === "system", noSystem.messages[0]?.role);
+    check("and the caller's turn is kept", noSystem.messages[1]?.content === "hi", JSON.stringify(noSystem.messages[1]));
+
+    // A chat that already opens with a system message is left alone — inventing
+    // a second one would push the caller's own prompt out of first position.
+    const withSystem = exec.transformRequest(
+      "m",
+      { messages: [{ role: "system", content: "be terse" }, { role: "user", content: "hi" }], stream: true },
+      true,
+      creds
+    );
+    check("an existing system prompt is not duplicated", withSystem.messages.length === 2, String(withSystem.messages.length));
+    check("and it stays first", withSystem.messages[0].content === "be terse", withSystem.messages[0].content);
+
+    // `developer` is the newer spelling of system; renaming it must also satisfy
+    // the leading-message rule, not trigger a synthetic prompt on top of it.
+    const developer = exec.transformRequest(
+      "m",
+      { messages: [{ role: "developer", content: "be terse" }, { role: "user", content: "hi" }], stream: true },
+      true,
+      creds
+    );
+    check("a developer prompt becomes a system one", developer.messages[0].role === "system", developer.messages[0].role);
+    check("and is not doubled up", developer.messages.length === 2, String(developer.messages.length));
+
+    // max_completion_tokens is not a field this endpoint knows; it takes max_tokens.
+    const tokens = exec.transformRequest(
+      "m",
+      { messages: [{ role: "user", content: "hi" }], max_completion_tokens: 512, stream: true },
+      true,
+      creds
+    );
+    check("max_completion_tokens is moved to max_tokens", tokens.max_tokens === 512, String(tokens.max_tokens));
+    check("and the unknown field is gone", !("max_completion_tokens" in tokens));
+
+    // A caller that set max_tokens itself keeps its own value.
+    const kept = exec.transformRequest(
+      "m",
+      { messages: [{ role: "user", content: "hi" }], max_tokens: 100, max_completion_tokens: 512, stream: true },
+      true,
+      creds
+    );
+    check("an explicit max_tokens wins", kept.max_tokens === 100, String(kept.max_tokens));
+
+    // The base executor's own work must survive: model, stream and the usage flag.
+    check("the model is still set", noSystem.model === "m", noSystem.model);
+    check("stream is still set", noSystem.stream === true, String(noSystem.stream));
+  }
+
+  // ── the catalogue is the CLI agent's, read with the CLI User-Agent ────────
+  {
+    const exec = new CodeBuddyExecutor("codebuddy");
+    const config = {
+      data: {
+        agents: [
+          { name: "ide", models: ["ide-only-alias", "fast-model"] },
+          { name: "cli", models: ["deepseek-v4.1-flash", "glm-5.3"] },
+        ],
+        models: [
+          { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+          { id: "glm-5.3", name: "GLM 5.3" },
+        ],
+      },
+    };
+
+    // Point modelsUrl at the mock, which returns the config above for this path.
+    const models = await exec.fetchModels(
+      { accessToken: "tok" } as any,
+      null,
+      `http://127.0.0.1:${port}/t/cfg/config`
+    );
+    check("the scan reads the cli agent's models", Array.isArray(models) && models.length === 2, JSON.stringify(models));
+    check("and not the IDE's aliases", !!models && !models.some((m) => m.id === "ide-only-alias"), JSON.stringify(models?.map((m) => m.id)));
+
+    // The scan must ask with the CLI User-Agent: a bare WorkBuddy/<v> is answered
+    // with the IDE's config, which is a different (and unusable) model list.
+    check(
+      "and asks with the CLI User-Agent",
+      (lastHeaders["user-agent"] ?? "").startsWith("CLI/"),
+      lastHeaders["user-agent"] ?? "(absent)"
+    );
+
+    // A failed scan returns null so the caller falls back to the curated list
+    // rather than failing the connection.
+    const failed = await exec.fetchModels({ accessToken: "tok" } as any, null, `http://127.0.0.1:${port}/t/nope`);
+    check("a failed scan falls back rather than throwing", failed === null, JSON.stringify(failed));
   }
 
   // ── the three builds are registered and distinct ──────────────────────────

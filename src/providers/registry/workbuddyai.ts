@@ -53,15 +53,22 @@ export default {
     },
   },
   /**
-   * The international build's catalogue. Unlike the China build these are the
-   * service's own aliases (`default-model`, `fast-model`, …) rather than vendor
-   * ids — which is what this build serves, so they are listed as they are.
+   * A fallback catalogue for a connection that has not been scanned.
+   *
+   * This build serves *both* the service's own aliases (`default-model`,
+   * `fast-model`, …) and concrete vendor ids, and it is the vendor ids that are
+   * worth leading with: an alias hides which model actually answered, and the
+   * `default-model`/`fast-model` names carry no vendor identity to pick by. They
+   * are listed last for the caller who wants whatever the service considers the
+   * default. The real list comes from `/v3/config`; a scan replaces this.
    */
   models: [
-    { id: "default-model", name: "Default" },
-    { id: "fast-model", name: "Fast" },
-    { id: "balanced-model", name: "Balanced" },
-    { id: "primary-model", name: "Primary" },
-    { id: "deep-model", name: "Deep" },
+    { id: "gpt-5.5", name: "GPT-5.5" },
+    { id: "gemini-3.5-flash", name: "Gemini 3.5 Flash" },
+    { id: "glm-5.3", name: "GLM 5.3" },
+    { id: "kimi-k3", name: "Kimi K3" },
+    { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+    { id: "minimax-m3", name: "MiniMax M3" },
+    { id: "hy3", name: "Hunyuan 3" },
   ],
 } satisfies RegistryEntry;

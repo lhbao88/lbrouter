@@ -1,6 +1,7 @@
 import { BaseExecutor } from "./base.js";
 import { decodeJwtPayload } from "./codex.js";
-import type { ConnectionCredentials } from "../types.js";
+import { proxyFetch } from "../net/proxyFetch.js";
+import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
 
 /**
  * The client version the WorkBuddy/CodeBuddy API accepts, sent as
@@ -18,6 +19,18 @@ const WORKBUDDY_UA_VERSION = "5.5.6";
 
 /** The version the sign-in page is opened with, appended to the consent URL. */
 const APP_VERSION = "2.0.0";
+
+/**
+ * The system prompt a chat gets when the caller sent none.
+ *
+ * The endpoint requires the first message to be a system one and refuses the
+ * request otherwise (`code 11128`), so a caller that sent only user turns needs
+ * one invented. The wording is deliberately the same generic line the reference
+ * client uses: it is not a prompt anyone relies on, only a message that satisfies
+ * the shape, and inventing something with more opinion would be brouter making a
+ * product decision on the user's behalf.
+ */
+const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant.";
 
 /**
  * CodeBuddy / WorkBuddy speak plain OpenAI on `<host>/v2/chat/completions`, so
@@ -99,6 +112,139 @@ export class CodeBuddyExecutor extends BaseExecutor {
   private resolveEnterpriseId(credentials: ConnectionCredentials): string | null {
     const stored = credentials.providerSpecificData?.enterpriseId;
     return typeof stored === "string" && stored.trim() ? stored.trim() : null;
+  }
+
+  /**
+   * Read the account's own catalogue from the product config.
+   *
+   * Not a `GET /models` list, and not the shape the generic scan reads:
+   * `/v3/config` answers `data.agents[]` — one entry per surface — and the models
+   * a CLI connection may use are the ones named by the agent whose `name` is
+   * `"cli"`, resolved against `data.models[]` for their display names.
+   *
+   * Why this has to be the CLI list and not whatever the generic parser finds:
+   * **the config is chosen by the User-Agent it is asked with.** A bare
+   * `WorkBuddy/<version>` gets CodeBuddy IDE's config, whose model ids are the
+   * IDE's internal aliases — a list that is real but that a CLI-style request is
+   * not served. Asking with the CLI User-Agent is what returns the ids a chat can
+   * actually name, which is the whole difference between a scan that helps and
+   * one that produces a connection which fails on every request.
+   */
+  async fetchModels(
+    credentials: ConnectionCredentials,
+    proxyConfig: ProxyConfig | null,
+    modelsUrl: string
+  ): Promise<ModelInfo[] | null> {
+    const headers = this.buildHeaders(credentials, false);
+    delete headers["Content-Type"];
+    // The one header that changes *which* config is answered, so it is set
+    // explicitly rather than left to whatever the gate would send on its own.
+    headers["User-Agent"] = `CLI/${APP_VERSION} WorkBuddy/${WORKBUDDY_UA_VERSION}`;
+
+    let response: Response;
+    try {
+      response = await proxyFetch(
+        modelsUrl,
+        { method: "GET", headers, signal: AbortSignal.timeout(30_000) },
+        proxyConfig
+      );
+    } catch {
+      // A scan failure falls back to the curated list; it must not fail the
+      // connection, so a transport error is reported as "no opinion".
+      return null;
+    }
+
+    if (!response.ok) return null;
+
+    const body: any = await response.json().catch(() => null);
+    const config = body?.data ?? body;
+    if (!config || typeof config !== "object") return null;
+
+    /**
+     * `agents` sits at `data.agents` on the authenticated config, but the same
+     * endpoint answers an anonymous request with `data.agent.agents` — so the
+     * list is looked for in both places rather than assuming the authenticated
+     * shape will always be the one that arrives.
+     */
+    const agents: any[] = Array.isArray(config.agents)
+      ? config.agents
+      : Array.isArray(config.agent?.agents)
+        ? config.agent.agents
+        : [];
+    const cli = agents.find((a: any) => a?.name === "cli");
+    const ids: string[] = Array.isArray(cli?.models) ? cli.models : [];
+    if (ids.length === 0) return null;
+
+    const described = new Map<string, any>(
+      (Array.isArray(config.models) ? config.models : []).map((m: any) => [m?.id, m])
+    );
+
+    return ids
+      .filter((id) => typeof id === "string" && id)
+      .map((id) => {
+        const detail = described.get(id);
+        const name = typeof detail?.name === "string" && detail.name ? detail.name : id;
+        return { id, name };
+      });
+  }
+
+  /**
+   * Shape the body into what this endpoint accepts.
+   *
+   * Three of these are hard requirements the API enforces, each with its own flat
+   * error, and each one is a request a plain OpenAI client produces by default —
+   * which is exactly why they have to be fixed here rather than left to the
+   * caller:
+   *
+   *  - **A leading system message is mandatory** (`code 11128`, "first message is
+   *    not system prompt"). An OpenAI client that sends only user turns, or one
+   *    whose system prompt the translate layer hoisted elsewhere, is refused
+   *    outright. `developer` is the newer spelling of the same role, so a request
+   *    using it is rewritten rather than duplicated.
+   *  - **`max_completion_tokens` is not a field it knows**; it takes
+   *    `max_tokens`. Sending the wrong one silently drops the caller's ceiling.
+   *  - **The token counts are named differently** on the way back, which the
+   *    translate layer maps; nothing to do here.
+   *
+   * Nothing else about the request is touched: the model, stream flag and
+   * `stream_options` the base executor set are left exactly as they are.
+   */
+  transformRequest(
+    model: string,
+    body: any,
+    stream: boolean,
+    credentials: ConnectionCredentials
+  ): any {
+    const transformed = super.transformRequest(model, body, stream, credentials);
+
+    if (!Array.isArray(transformed.messages) || transformed.messages.length === 0) {
+      return transformed;
+    }
+
+    /**
+     * `developer` → `system`. The rename runs first so the leading-message check
+     * below sees the role the API will actually read: a request that opens with
+     * `developer` is already well-formed after the rename and must not also get a
+     * synthetic prompt prepended.
+     */
+    for (const message of transformed.messages) {
+      if (message?.role === "developer") message.role = "system";
+    }
+
+    if (transformed.messages[0]?.role !== "system") {
+      transformed.messages.unshift({ role: "system", content: DEFAULT_SYSTEM_PROMPT });
+    }
+
+    // The newer OpenAI spelling, which this endpoint does not recognise. Moved
+    // rather than copied so the request does not carry both.
+    if (transformed.max_completion_tokens !== undefined) {
+      if (transformed.max_tokens === undefined) {
+        transformed.max_tokens = transformed.max_completion_tokens;
+      }
+      delete transformed.max_completion_tokens;
+    }
+
+    return transformed;
   }
 }
 

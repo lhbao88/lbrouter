@@ -66,6 +66,13 @@ export default {
     headers: {
       "X-Domain": "www.codebuddy.ai",
     },
+    /**
+     * Streamed only: a non-streaming chat is refused outright with `code 11101`,
+     * "Non-stream chat request is currently not supported". The router asks for a
+     * stream regardless of what the client wanted and reassembles it when the
+     * client wanted one object.
+     */
+    forceStream: true,
     executor: "codebuddy",
   },
   oauth: {
