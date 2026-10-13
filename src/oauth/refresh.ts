@@ -152,7 +152,7 @@ export async function refreshConnectionToken(
    * instead — CodeBuddy's header-carried refresh token is the case this exists
    * for. See `refreshExternalLink`.
    */
-  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders">
+  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders" | "postExchange">
 ): Promise<ConnectionCredentials> {
   // Check if refresh already in progress
   const existingLock = refreshLocks.get(connection.id);
@@ -178,7 +178,28 @@ export async function refreshConnectionToken(
       expiresAt?: string;
       idToken?: string;
     };
-    if (externalLink?.refreshUrl) {
+    if (externalLink?.postExchange === "cline") {
+      /**
+       * Cline's own refresh, not the issuer's: the stored token is already the
+       * account's pair (the login traded the WorkOS token away), and refreshing it
+       * means Cline's endpoint with Cline's body. It rotates the refresh token, so
+       * what comes back replaces what was stored.
+       */
+      const { refreshClineAccount } = await import("./cline.js");
+      try {
+        const account = await refreshClineAccount(oldRefreshToken, resolveProxyConfig(connection));
+        newTokens = {
+          accessToken: `workos:${account.accessToken}`,
+          refreshToken: account.refreshToken,
+          expiresAt: account.expiresAt,
+        };
+      } catch (error: any) {
+        const text = String(error?.message || "");
+        // 401/403, and a 400 naming the token invalid, are the sign-in gone.
+        const permanent = /\b(400|401|403)\b/.test(text) && /invalid|expired|revoked|unauthorized|lapsed/i.test(text);
+        throw new OAuthRefreshError(text, permanent);
+      }
+    } else if (externalLink?.refreshUrl) {
       try {
         newTokens = await refreshExternalLink(
           externalLink.refreshUrl,
@@ -276,8 +297,13 @@ export async function ensureFreshConnection(connection: Connection): Promise<Con
     oauth.refreshLeadMs,
     oauth.clientSecret,
     // Present only for the providers whose refresh is not the RFC 6749 grant.
-    oauth.refreshUrl
-      ? { refreshUrl: oauth.refreshUrl, refreshHeader: oauth.refreshHeader, staticHeaders: oauth.staticHeaders }
+    oauth.refreshUrl || oauth.postExchange
+      ? {
+          refreshUrl: oauth.refreshUrl,
+          refreshHeader: oauth.refreshHeader,
+          staticHeaders: oauth.staticHeaders,
+          postExchange: oauth.postExchange,
+        }
       : undefined
   );
 }
@@ -299,7 +325,7 @@ export async function maybeRefreshConnection(
   clientId: string,
   refreshLeadMs?: number,
   clientSecret?: string,
-  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders">
+  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders" | "postExchange">
 ): Promise<Connection> {
   const { expiresAt, refreshToken } = connection.credentials;
 

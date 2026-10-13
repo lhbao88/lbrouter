@@ -7,6 +7,8 @@ import { GrokCliExecutor } from "./grokcli.js";
 import { CodeBuddyExecutor } from "./codebuddy.js";
 import { MiniMaxCodeExecutor } from "./minimaxcode.js";
 import { ZcodeExecutor } from "./zcode.js";
+import { ClineExecutor } from "./cline.js";
+import { FactoryExecutor } from "./factory.js";
 import { PROVIDERS } from "../providers/index.js";
 
 /**
@@ -21,6 +23,8 @@ const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
   codebuddy: CodeBuddyExecutor,
   minimaxcode: MiniMaxCodeExecutor,
   zcode: ZcodeExecutor,
+  cline: ClineExecutor,
+  factory: FactoryExecutor,
 };
 
 const cache = new Map<string, BaseExecutor>();
@@ -49,4 +53,6 @@ export { GrokCliExecutor } from "./grokcli.js";
 export { CodeBuddyExecutor } from "./codebuddy.js";
 export { MiniMaxCodeExecutor } from "./minimaxcode.js";
 export { ZcodeExecutor } from "./zcode.js";
+export { ClineExecutor } from "./cline.js";
+export { FactoryExecutor } from "./factory.js";
 

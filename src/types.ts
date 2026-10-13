@@ -267,6 +267,14 @@ export interface ProviderOAuthConfig {
   /** Value sent as `?platform=` on the external-link calls (default `"CLI"`). */
   platform?: string;
   /**
+   * A provider whose sign-in finishes in two steps: the device/PKCE grant
+   * returns the *issuer's* token, which still has to be traded at the product's
+   * own API for the account's pair. Cline is the case — a WorkOS token is not
+   * what its gateway takes — and the trade is named here so the service knows to
+   * make it. Absent means the grant's token is the credential.
+   */
+  postExchange?: "cline";
+  /**
    * The `zcode` flow: which platform to sign in to ("zai" or "bigmodel"), which
    * decides the flow's own host and the business API it resolves against. The
    * flow is bespoke because the handshake returns a session token that still has

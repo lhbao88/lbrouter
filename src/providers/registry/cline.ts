@@ -7,14 +7,18 @@ import type { RegistryEntry } from "../../types.js";
  * DeepSeek, Qwen, …) behind a single OpenAI-compatible base and `provider/model`
  * ids, billed from one wallet of credits.
  *
- * Auth here is an API key: the Cline extension itself signs in with an OAuth
- * "usage-billing" flow (Google/GitHub/email at app.cline.bot), but that flow
- * simply provisions the same account whose credits an API key then draws on.
- * brouter uses the key directly — like [[zai]] — since it is the account: create
- * one at app.cline.bot (Settings > API Keys) and paste it. There is no browser
- * grant a router could drive on the user's behalf, so we do not model the OAuth.
+ * Two ways in, and both draw on the same account:
  *
- * The OpenAI-compatible `/models` listing works, so a connection scan folds in
+ *  - **Sign in** with the Cline account. The grant is WorkOS's device flow under
+ *    Cline's own client, which means the token it returns is WorkOS's and still
+ *    has to be traded at Cline's `/auth/register` for the account's pair — see
+ *    `postExchange` and `src/oauth/cline.ts`. Refresh is Cline's own endpoint for
+ *    the same reason.
+ *  - **An API key** from app.cline.bot (Settings > API Keys), which is the
+ *    account too, for someone who would rather not sign in.
+ *
+ * Either way the gateway files a request under a client, and the executor sends
+ * Cline's own CLI identity so the account's models are served. A scan folds in
  * whatever the account is served; the curated list below only seeds safe leads.
  */
 export default {
@@ -28,11 +32,29 @@ export default {
     website: "https://cline.bot",
   },
   apiKeyUrl: "https://app.cline.bot/",
-  note: "Uses a Cline API key. Create one at app.cline.bot (Settings > API Keys) and paste it above — the key draws on your Cline credit wallet. The Cline app signs in with an OAuth flow, but that only provisions the same account the key bills against, so there is no separate browser sign-in to drive here. Cline is an aggregator: model ids are in `vendor/model` form (e.g. anthropic/claude-sonnet-5), and a connection scan will fold in whatever your account is served.",
+  note: "Sign in with your Cline account, or paste an API key from app.cline.bot (Settings > API Keys) — both draw on the same credit wallet. Cline is an aggregator: model ids are in `vendor/model` form (e.g. anthropic/claude-sonnet-5), and a connection scan folds in whatever your account is served.",
+  tosWarning:
+    "Signing in presents Cline's own CLI identity (its User-Agent and client headers) so the account's models are served. Using the account from outside its own app may breach Cline's terms, and access can be cut off without notice. An API key carries the same risk to the same account.",
   transport: {
     baseUrl: "https://api.cline.bot/api/v1/chat/completions",
     format: "openai",
     modelsUrl: "https://api.cline.bot/api/v1/models",
+    executor: "cline",
+  },
+  oauth: {
+    flow: "device",
+    clientId: "client_01K3A541FN8TA3EPPHTD2325AR",
+    deviceCodeUrl: "https://api.workos.com/user_management/authorize/device",
+    tokenUrl: "https://api.workos.com/user_management/authenticate",
+    scopes: [],
+    /**
+     * The device grant hands back a WorkOS token, which Cline's gateway does not
+     * accept; the trade at Cline's own API is what makes the connection usable.
+     */
+    postExchange: "cline",
+    // Cline's tokens are short-lived and it rotates the refresh token, so it is
+    // refreshed a little early rather than at the last moment.
+    refreshLeadMs: 5 * 60 * 1000,
   },
   /**
    * A handful of safe, recognizable leads spanning the vendors Cline fronts. The

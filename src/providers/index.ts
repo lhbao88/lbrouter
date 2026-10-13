@@ -4,11 +4,11 @@ import gemini from "./registry/gemini.js";
 import geminicli from "./registry/geminicli.js";
 import openrouter from "./registry/openrouter.js";
 import cline from "./registry/cline.js";
+import factory from "./registry/factory.js";
 import requesty from "./registry/requesty.js";
 import chutes from "./registry/chutes.js";
 import deepinfra from "./registry/deepinfra.js";
 import novita from "./registry/novita.js";
-import hyperbolic from "./registry/hyperbolic.js";
 import nebius from "./registry/nebius.js";
 import groq from "./registry/groq.js";
 import together from "./registry/together.js";
@@ -47,11 +47,11 @@ const REGISTRY: RegistryEntry[] = [
   geminicli,
   openrouter,
   cline,
+  factory,
   requesty,
   chutes,
   deepinfra,
   novita,
-  hyperbolic,
   nebius,
   groq,
   together,

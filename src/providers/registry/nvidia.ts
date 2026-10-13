@@ -22,9 +22,18 @@ export default {
     format: "openai",
     modelsUrl: "https://integrate.api.nvidia.com/v1/models",
   },
+  /**
+   * Led by ids verified to answer `401` (live and key-gated) at time of writing.
+   *
+   * NVIDIA retires models on a dated schedule and answers a retired one with
+   * `410 Gone` and a message naming its end-of-life date — not a 404, which is
+   * why `meta/llama-3.3-70b-instruct` and `qwen/qwen2.5-72b-instruct` (both gone)
+   * are no longer listed. A scan replaces this with the live catalogue anyway;
+   * these are only what an unscanned connection tests against.
+   */
   models: [
     { id: "deepseek-ai/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
-    { id: "meta/llama-3.3-70b-instruct", name: "Llama 3.3 70B" },
-    { id: "qwen/qwen2.5-72b-instruct", name: "Qwen2.5 72B" },
+    { id: "nvidia/llama-3.1-nemotron-70b-instruct", name: "Llama 3.1 Nemotron 70B" },
+    { id: "mistralai/mistral-large-2-instruct", name: "Mistral Large 2" },
   ],
 } satisfies RegistryEntry;

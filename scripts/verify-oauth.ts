@@ -653,6 +653,112 @@ try {
     check("and `status: denied` is a failure", denied.status === "error", denied.status);
   }
 
+  // ── the Cline and Factory account sign-ins ────────────────────────────────
+  {
+    const cline = getRegistryEntry("cline")!;
+    check("cline offers an account sign-in", cline.oauth?.flow === "device", cline.oauth?.flow);
+    check("and still accepts an API key", cline.apiKeyUrl != null, cline.apiKeyUrl ?? "(none)");
+    // The device grant is WorkOS's, so its token must be traded at Cline's own
+    // API — without the trade the connection holds a token its gateway refuses.
+    check("declaring the second exchange", cline.oauth?.postExchange === "cline", cline.oauth?.postExchange);
+    check("and pointing the device grant at WorkOS", cline.oauth?.deviceCodeUrl.includes("workos.com"), cline.oauth?.deviceCodeUrl);
+    check("routed through its own executor", cline.transport.executor === "cline", cline.transport.executor ?? "(default)");
+
+    const factory = getRegistryEntry("factory")!;
+    check("factory signs in by device grant", factory.oauth?.flow === "device", factory.oauth?.flow);
+    check("also through WorkOS", factory.oauth?.deviceCodeUrl.includes("workos.com"), factory.oauth?.deviceCodeUrl);
+    check("served on the Anthropic surface", factory.transport.format === "claude", factory.transport.format);
+    check("at the llm path", factory.transport.baseUrl.includes("/api/llm/a/v1/messages"), factory.transport.baseUrl);
+
+    // Cline's headers are its CLI's identity, which the gateway reads to decide
+    // what the account may see.
+    const { clineHeaders, CLINE_CLIENT } = await import("../src/oauth/cline.js");
+    const headers = clineHeaders();
+    check("cline sends its client type", headers["X-CLIENT-TYPE"] === CLINE_CLIENT.type, headers["X-CLIENT-TYPE"]);
+    check("and a versioned user agent", headers["User-Agent"] === `Cline/${CLINE_CLIENT.version}`, headers["User-Agent"]);
+
+    const { ClineExecutor } = await import("../src/executors/cline.js");
+    const built = new ClineExecutor("cline").buildHeaders({ accessToken: "t" }, true, {});
+    check("the executor adds them to the request too", built["X-CLIENT-TYPE"] === CLINE_CLIENT.type, built["X-CLIENT-TYPE"] ?? "(absent)");
+    check("without disturbing the auth header", built.Authorization === "Bearer t", built.Authorization ?? "(absent)");
+
+    const { FactoryExecutor } = await import("../src/executors/factory.js");
+    const fx = new FactoryExecutor("factory");
+    const fxHeaders = fx.buildHeaders({ accessToken: "t", providerSpecificData: { factoryOrgId: "org-1" } }, true, {});
+    check("factory names the organisation", fxHeaders["X-Factory-Org-Id"] === "org-1", fxHeaders["X-Factory-Org-Id"] ?? "(absent)");
+    check("and identifies itself as droid", /^factory-cli\//.test(fxHeaders["User-Agent"] ?? ""), fxHeaders["User-Agent"] ?? "(absent)");
+    // A personal account has no organisation and must send none.
+    const personal = fx.buildHeaders({ accessToken: "t" }, true, {});
+    check("a personal account sends no org header", !("X-Factory-Org-Id" in personal), "(present)");
+  }
+
+  // ── Cline's second exchange ───────────────────────────────────────────────
+  {
+    const { registerClineAccount, refreshClineAccount } = await import("../src/oauth/cline.js");
+    const { CLINE_API } = await import("../src/oauth/cline.js");
+
+    /**
+     * The register call is pointed at the mock by intercepting fetch: the module
+     * holds Cline's real host as a constant, and the shape of the exchange — not
+     * the host — is what this asserts.
+     */
+    const realFetch = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: any, init: any) => {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      calls.push(url);
+      if (url === `${CLINE_API}/auth/register`) {
+        const sent = JSON.parse(init.body);
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              accessToken: "acct-access",
+              refreshToken: "acct-refresh",
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+              userInfo: { clineUserId: "u-9", email: "a@b.c" },
+              // Echoed so the test can prove what was sent up.
+              _sentWorkos: sent.accessToken,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === `${CLINE_API}/auth/refresh`) {
+        return new Response(
+          JSON.stringify({ success: true, data: { accessToken: "acct-access-2", refreshToken: "acct-refresh-2" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return realFetch(input, init);
+    }) as any;
+
+    try {
+      const account = await registerClineAccount("workos-token", "workos-refresh");
+      check("the WorkOS token is traded for the account's", account.accessToken === "acct-access", account.accessToken);
+      check("and the account's refresh token is kept", account.refreshToken === "acct-refresh", account.refreshToken);
+      check("the identity comes back with it", account.userId === "u-9" && account.email === "a@b.c", `${account.userId}/${account.email}`);
+      check("it is the register endpoint that is called", calls[0] === `${CLINE_API}/auth/register`, calls[0]);
+
+      const rotated = await refreshClineAccount("acct-refresh");
+      check("a refresh rotates the pair", rotated.accessToken === "acct-access-2", rotated.accessToken);
+      check("keeping the new refresh token", rotated.refreshToken === "acct-refresh-2", rotated.refreshToken);
+
+      // A refused exchange is an error, not a silent empty connection.
+      let failed: any;
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ success: false, error: "bad token" }), { status: 200 })) as any;
+      try {
+        await registerClineAccount("x");
+      } catch (e) {
+        failed = e;
+      }
+      check("a refused exchange is an error", /bad token/.test(failed?.message ?? ""), failed?.message?.slice(0, 50));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
   // ── the MiniMax Code provider ─────────────────────────────────────────────
   {
     const entry = getRegistryEntry("minimaxcode")!;

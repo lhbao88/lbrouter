@@ -574,14 +574,74 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
     return session;
   }
 
-  session.connectionId = persistConnection(session, {
+  /**
+   * A provider whose grant returns the issuer's token rather than the product's:
+   * the trade is made here, so the connection stores what a request can actually
+   * spend. A failure is the login's, not a later request's — an unexchanged token
+   * would authenticate nowhere.
+   */
+  let tokens: StoredTokens = {
     accessToken: result.accessToken,
     refreshToken: result.refreshToken,
     expiresAt: result.expiresAt,
     idToken: result.idToken,
-  });
+  };
+  let identity: Record<string, unknown> | undefined;
+
+  if (oauth.postExchange) {
+    try {
+      const traded = await runPostExchange(oauth.postExchange, tokens);
+      tokens = traded.tokens;
+      identity = traded.identity;
+    } catch (error: any) {
+      session.status = "error";
+      session.error = error.message;
+      return session;
+    }
+  }
+
+  session.connectionId = persistConnection(session, tokens, identity);
   session.status = "success";
   return session;
+}
+
+/** What a finished grant hands over, before it is stored on a connection. */
+interface StoredTokens {
+  accessToken: string;
+  refreshToken?: string;
+  expiresAt?: string;
+  idToken?: string;
+}
+
+/**
+ * The provider's own second step, keyed by `oauth.postExchange`.
+ *
+ * Kept as a named dispatch rather than an inline branch so a second provider
+ * needing one adds its case here rather than another `if` in the poll.
+ */
+async function runPostExchange(
+  kind: NonNullable<ProviderOAuthConfig["postExchange"]>,
+  tokens: StoredTokens
+): Promise<{
+  tokens: StoredTokens;
+  identity?: Record<string, unknown>;
+}> {
+  if (kind === "cline") {
+    const { registerClineAccount } = await import("../oauth/cline.js");
+    const account = await registerClineAccount(tokens.accessToken, tokens.refreshToken);
+    return {
+      tokens: {
+        accessToken: `workos:${account.accessToken}`,
+        refreshToken: account.refreshToken,
+        expiresAt: account.expiresAt,
+      },
+      identity: {
+        clineUserId: account.userId,
+        accountEmail: account.email,
+      },
+    };
+  }
+  return { tokens };
 }
 
 /**
