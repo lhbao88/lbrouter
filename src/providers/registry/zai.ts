@@ -7,12 +7,13 @@ import type { RegistryEntry } from "../../types.js";
  * (open.bigmodel.cn): different host, different account, different bill. This is
  * the one a GLM Coding Plan subscription is used through.
  *
- * There is no account/OAuth sign-in for the API — Z.AI issues no device or
- * browser grant a router could drive. "Signing in with your account" means
- * creating an API key on the Z.AI platform and pasting it here; the subscription
- * quota is then served against that key. The Coding Plan speaks both the OpenAI
- * and the Anthropic protocol; this entry uses the OpenAI-compatible coding
- * endpoint, and brouter translates whatever the client sent into it.
+ * **API-key only**, and deliberately so: Z.AI's account sign-in exists but only
+ * through ZCode, its own CLI, which mints its key against `zcode.z.ai` — a
+ * separate product's flow, not this platform's API. See the `zcode` entry for
+ * that sign-in; this one is the plain key path a user creates on the platform.
+ * The Coding Plan speaks both the OpenAI and the Anthropic protocol; this entry
+ * uses the OpenAI-compatible coding endpoint, and brouter translates whatever the
+ * client sent into it.
  */
 export default {
   id: "zai",
@@ -26,10 +27,11 @@ export default {
   },
   apiKeyUrl: "https://z.ai/manage-apikey/apikey-list",
   /**
-   * The account line the user actually needs, since "log in with your account"
-   * is not an option Z.AI offers for the API: the key *is* the account here.
+   * The account line the user actually needs: Z.AI's own platform issues no
+   * browser grant for the API, so the key *is* the account here. (Signing in
+   * with a Z.AI account exists only through ZCode — see the `zcode` provider.)
    */
-  note: "Uses a Z.AI API key — there is no browser/account sign-in for the API. Create a key from your Z.AI account (the same account as a GLM Coding Plan subscription) and paste it above; the plan's quota is served against that key. This is the international z.ai platform, not Zhipu's China endpoint (that is the separate \"GLM\" provider). The default endpoint is the Coding Plan's OpenAI-compatible base; for the pay-as-you-go platform instead, set this connection's Base URL to https://api.z.ai/api/paas/v4/chat/completions.",
+  note: "Uses a Z.AI API key. Create one from your Z.AI account (the same account a GLM Coding Plan subscription is on) and paste it above; the plan's quota is served against that key. To sign in with a Z.AI account instead of pasting a key, use the separate \"ZCode\" provider. This is the international z.ai platform, not Zhipu's China endpoint (that is the separate \"GLM\" provider). The default endpoint is the Coding Plan's OpenAI-compatible base; for the pay-as-you-go platform instead, set this connection's Base URL to https://api.z.ai/api/paas/v4/chat/completions.",
   transport: {
     // The Coding Plan's OpenAI-compatible base. The plan also exposes an
     // Anthropic Messages base (https://api.z.ai/api/anthropic); a client that

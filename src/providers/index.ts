@@ -31,6 +31,10 @@ import claudecode from "./registry/claudecode.js";
 import codebuddy from "./registry/codebuddy.js";
 import workbuddy from "./registry/workbuddy.js";
 import workbuddyai from "./registry/workbuddyai.js";
+import minimaxcode from "./registry/minimaxcode.js";
+import minimaxcodecn from "./registry/minimaxcodecn.js";
+import zcode from "./registry/zcode.js";
+import zcodebigmodel from "./registry/zcodebigmodel.js";
 import custom from "./registry/custom.js";
 import customAnthropic from "./registry/customAnthropic.js";
 import type { ModelInfo, ProviderOAuthConfig, RegistryEntry } from "../types.js";
@@ -70,6 +74,10 @@ const REGISTRY: RegistryEntry[] = [
   codebuddy,
   workbuddy,
   workbuddyai,
+  minimaxcode,
+  minimaxcodecn,
+  zcode,
+  zcodebigmodel,
   // Last so it sits at the bottom of the provider picker — it is the fallback
   // for anything the registry does not cover.
   custom,

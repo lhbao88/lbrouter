@@ -16,7 +16,7 @@ import {
   ensureFreshConnection,
   OAuthRefreshError,
 } from "../src/oauth/refresh.js";
-import { exchangeCode } from "../src/oauth/pkce.js";
+import { exchangeCode, generatePKCE } from "../src/oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../src/oauth/deviceCode.js";
 import { requestAuthState, pollAuthToken, refreshExternalLink, fetchLoginIdentity } from "../src/oauth/externalLink.js";
 import { CodeBuddyExecutor } from "../src/executors/codebuddy.js";
@@ -237,6 +237,22 @@ const server: Server = createServer((req, res) => {
             ],
           },
         });
+      // ── device grant with PKCE (MiniMax's shape) ──
+      case "devicepkce-code":
+        return json(200, {
+          device_code: "dev-pkce-1",
+          user_code: "PKCE-1234",
+          verification_uri: "https://example.test/activate",
+          expires_in: 300,
+          interval: 3,
+        });
+      case "devicepkce-token":
+        return json(200, { access_token: "pkce-access", refresh_token: "pkce-refresh", expires_in: 3600 });
+      // MiniMax words the state as a `status` field rather than the RFC's `error`.
+      case "devicepending-token":
+        return json(200, { status: "pending" });
+      case "devicedenied-token":
+        return json(200, { status: "denied" });
       case "denied":
         return json(200, { error: "access_denied" });
       case "expired":
@@ -587,6 +603,98 @@ try {
     // The base executor's own work must survive: model, stream and the usage flag.
     check("the model is still set", noSystem.model === "m", noSystem.model);
     check("stream is still set", noSystem.stream === true, String(noSystem.stream));
+  }
+
+  // ── device grant with PKCE (MiniMax) ──────────────────────────────────────
+  {
+    // The device-code request carries the challenge and the poll the verifier;
+    // without both, MiniMax's token endpoint rejects the grant outright.
+    const pkce = generatePKCE("S256");
+    const device = await requestDeviceCode(
+      `http://127.0.0.1:${port}/t/devicepkce-code`,
+      "mcode-public",
+      ["agent.default"],
+      { audience: "agent-backend" },
+      { codeChallenge: pkce.codeChallenge, codeChallengeMethod: pkce.codeChallengeMethod }
+    );
+    check("a device grant with PKCE still parses", !!device.deviceCode && !!device.userCode, JSON.stringify(device));
+    check("the challenge is sent", lastForm.get("code_challenge") === pkce.codeChallenge, lastForm.get("code_challenge") ?? "(absent)");
+    check("so is its method", lastForm.get("code_challenge_method") === "S256", lastForm.get("code_challenge_method") ?? "(absent)");
+    check("and the extra params", lastForm.get("audience") === "agent-backend", lastForm.get("audience") ?? "(absent)");
+
+    const token = await pollDeviceToken(
+      `http://127.0.0.1:${port}/t/devicepkce-token`,
+      "mcode-public",
+      device.deviceCode,
+      pkce.codeVerifier
+    );
+    check("the poll sends the verifier", lastForm.get("code_verifier") === pkce.codeVerifier, lastForm.get("code_verifier") ?? "(absent)");
+    check("and the token comes back", token.status === "success", token.status);
+    // MiniMax words the state as `status`, not the RFC's `error`.
+    const pending = await pollDeviceToken(`http://127.0.0.1:${port}/t/devicepending-token`, "c", "d");
+    check("a `status: pending` body is pending, not an error", pending.status === "pending", pending.status);
+    const denied = await pollDeviceToken(`http://127.0.0.1:${port}/t/devicedenied-token`, "c", "d");
+    check("and `status: denied` is a failure", denied.status === "error", denied.status);
+  }
+
+  // ── the MiniMax Code provider ─────────────────────────────────────────────
+  {
+    const entry = getRegistryEntry("minimaxcode")!;
+    check("minimaxcode is registered as oauth", entry.category === "oauth", entry.category);
+    check("on the device flow", entry.oauth?.flow === "device", entry.oauth?.flow);
+    // The PKCE declaration is what makes the service generate a verifier.
+    check("declaring PKCE, which the grant requires", entry.oauth?.codeChallengeMethod === "S256", entry.oauth?.codeChallengeMethod);
+    check("asking for the audience the endpoint demands", entry.oauth?.extraAuthParams?.audience === "agent-backend", JSON.stringify(entry.oauth?.extraAuthParams));
+    check("speaking the Anthropic protocol", entry.transport.format === "claude", entry.transport.format);
+    check("at the agent host, not the platform one", entry.transport.baseUrl.includes("agent.minimax"), entry.transport.baseUrl);
+
+    const cn = getRegistryEntry("minimaxcodecn")!;
+    check("the China build is a separate entry", cn?.id === "minimaxcodecn" && cn.oauth?.deviceCodeUrl.includes("minimax.cn"), cn?.oauth?.deviceCodeUrl);
+  }
+
+  // ── the zcode provider (Z.AI account sign-in) ─────────────────────────────
+  {
+    const entry = getRegistryEntry("zcode")!;
+    check("zcode is registered as oauth", entry.category === "oauth", entry.category);
+    check("on the bespoke zcode flow", entry.oauth?.flow === "zcode", entry.oauth?.flow);
+    check("signed in to the z.ai platform", entry.oauth?.zcodeSite === "zai", entry.oauth?.zcodeSite);
+    const cn = getRegistryEntry("zcodebigmodel")!;
+    check("BigModel is its own entry", cn?.oauth?.zcodeSite === "bigmodel", cn?.oauth?.zcodeSite);
+    check("against its own host", cn.transport.baseUrl.includes("bigmodel.cn"), cn.transport.baseUrl);
+  }
+
+  {
+    // The body the Start Plan route demands: the client's prompt, a dated
+    // context turn, the device in metadata, cache marks only where it puts them.
+    const { dress } = await import("../src/zcode/client.js");
+    const body: any = dress(
+      {
+        model: "glm-4.6",
+        system: "be terse",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [{ name: "read", cache_control: { type: "ephemeral" } }],
+      },
+      "zai-api",
+      "dev-1"
+    );
+
+    check("the client's prompt leads the system blocks", body.system[0].text.startsWith("You are ZCode"), body.system[0].text.slice(0, 40));
+    check("as cached blocks", body.system[0].cache_control?.type === "ephemeral", JSON.stringify(body.system[0].cache_control));
+    check("the caller's system text is kept, after the client's", body.system[body.system.length - 1].text === "be terse", JSON.stringify(body.system[body.system.length - 1]));
+    // The context turn is inserted before the caller's first message.
+    check("a dated context turn is prepended", /<system-reminder>/.test(body.messages[0].content[0].text), JSON.stringify(body.messages[0]).slice(0, 80));
+    // The caller's turn follows the context turn, with its text intact; the last
+    // turn's content is wrapped as a cached block, which is what the client does.
+    check("the caller's turn follows it", body.messages[1].content[0].text === "hi", JSON.stringify(body.messages[1]));
+    check("today's date is in it", body.messages[0].content[0].text.includes(new Date().getFullYear().toString()), "no year");
+    // The device names the sign-in, which the gate reads.
+    check("metadata names the device", JSON.parse(body.metadata.user_id).device_id === "dev-1", body.metadata.user_id);
+    // A cache mark on a tool is removed — the client caches nothing there.
+    check("tool cache marks are stripped", body.tools[0].cache_control === undefined);
+
+    // A chat with no system prompt at all still gets the client's blocks.
+    const bare: any = dress({ model: "m", messages: [{ role: "user", content: "x" }] }, "zai-api", "d");
+    check("a chat with no system prompt still gets the client's", bare.system.length === 3, String(bare.system.length));
   }
 
   // ── the wording the endpoint refuses ──────────────────────────────────────

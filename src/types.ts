@@ -139,7 +139,7 @@ export type AuthScheme = "bearer" | "raw"; // raw = no scheme prefix
  * until the token appears — no code to exchange, no device code to type in.
  * CodeBuddy is the provider it was added for; see `src/oauth/externalLink.ts`.
  */
-export type OAuthFlow = "pkce" | "device" | "external-link";
+export type OAuthFlow = "pkce" | "device" | "external-link" | "zcode";
 
 /** What a per-model test found, kept so the picker can show which ids work. */
 export interface ModelTestResult {
@@ -266,6 +266,15 @@ export interface ProviderOAuthConfig {
   staticHeaders?: Record<string, string>;
   /** Value sent as `?platform=` on the external-link calls (default `"CLI"`). */
   platform?: string;
+  /**
+   * The `zcode` flow: which platform to sign in to ("zai" or "bigmodel"), which
+   * decides the flow's own host and the business API it resolves against. The
+   * flow is bespoke because the handshake returns a session token that still has
+   * to be exchanged for an account's key (or recognised as the Start Plan), and
+   * because the poll is keyed on a flow id the provider mints rather than a
+   * device code or a state.
+   */
+  zcodeSite?: "zai" | "bigmodel";
   /**
    * How the device flow talks to the provider. "standard" is RFC 8628 — a
    * form-encoded device_code grant, which is what GitHub and xAI use. "openai"
@@ -774,6 +783,13 @@ export interface OAuthSession {
    * this session's own id — here the value is the provider's, not ours.
    */
   authState?: string;
+  /**
+   * external-link/zcode: opaque per-login values the poll needs. `authState`
+   * holds the provider's state (external-link) or its flow id (zcode); these
+   * carry the rest — zcode's poll token and device id — so the session stays a
+   * plain data object rather than growing a slot per provider.
+   */
+  flowExtra?: Record<string, string>;
   // result
   status: "pending" | "success" | "error";
   error?: string;

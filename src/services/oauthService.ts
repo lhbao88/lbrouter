@@ -213,6 +213,25 @@ async function beginGrant(
     return;
   }
 
+  /**
+   * ZCode: the provider mints a flow id and a consent URL, the user approves in a
+   * browser, and the router polls the flow id — then exchanges the session token
+   * the poll returns for the account's own key, or recognises it as the free
+   * Start Plan. The exchange is provider-specific and lives in `src/zcode`, so
+   * the session only carries the flow's opaque handles here.
+   */
+  if (oauth.flow === "zcode") {
+    const { beginLogin } = await import("../zcode/account.js");
+    const site = oauth.zcodeSite ?? "zai";
+    const flow = await beginLogin(site, null);
+    session.authState = flow.flowId;
+    session.authUrl = flow.authUrl;
+    session.interval = Math.max(1, Math.round(flow.intervalMs / 1000));
+    session.expiresAt = flow.expiresAt;
+    session.flowExtra = { pollToken: flow.pollToken, device: flow.device, site };
+    return;
+  }
+
   if (oauth.flow === "device") {
     if (!oauth.deviceCodeUrl) throw new Error("Provider is missing deviceCodeUrl");
 
@@ -227,7 +246,30 @@ async function beginGrant(
       session.interval = device.interval;
       session.expiresAt = Date.now() + device.expiresIn * 1000;
     } else {
-      const device = await requestDeviceCode(oauth.deviceCodeUrl, oauth.clientId, oauth.scopes);
+      /**
+       * PKCE over the device grant, which some providers require even though RFC
+       * 8628 has no such thing: the challenge goes on the device-code request and
+       * the verifier on every poll, tying the two halves of the grant together.
+       * Declared by `codeChallengeMethod` on the entry, so a provider that wants
+       * it says so and the rest keep the plain grant.
+       */
+      let pkce;
+      if (oauth.codeChallengeMethod) {
+        const generated = generatePKCE(oauth.codeChallengeMethod);
+        session.codeVerifier = generated.codeVerifier;
+        pkce = {
+          codeChallenge: generated.codeChallenge,
+          codeChallengeMethod: generated.codeChallengeMethod,
+        };
+      }
+
+      const device = await requestDeviceCode(
+        oauth.deviceCodeUrl,
+        oauth.clientId,
+        oauth.scopes,
+        oauth.extraAuthParams,
+        pkce
+      );
       session.deviceCode = device.deviceCode;
       session.userCode = device.userCode;
       session.verificationUri = device.verificationUriComplete || device.verificationUri;
@@ -335,7 +377,9 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
    * is finished by its redirect arriving, so polling it is meaningless; both
    * device and external-link only move when the token endpoint is asked again.
    */
-  if (session.flow !== "device" && session.flow !== "external-link") return session;
+  if (session.flow !== "device" && session.flow !== "external-link" && session.flow !== "zcode") {
+    return session;
+  }
 
   if (session.expiresAt && Date.now() > session.expiresAt) {
     session.status = "error";
@@ -347,6 +391,71 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
   if (!oauth) {
     session.status = "error";
     session.error = "Provider no longer supports OAuth";
+    return session;
+  }
+
+  /**
+   * ZCode's poll, then the exchange that turns the session token into something
+   * a request can spend. Handled before the device poll it resembles: the handle
+   * is a flow id, the token comes back in a provider-shaped body, and the work
+   * does not stop at "token in hand" — a plan has to be resolved.
+   */
+  if (session.flow === "zcode") {
+    const { pollLogin: pollZcode, resolveAccount } = await import("../zcode/account.js");
+    const site = (session.flowExtra?.site as "zai" | "bigmodel") ?? "zai";
+
+    let result: Awaited<ReturnType<typeof pollZcode>>;
+    try {
+      result = await pollZcode(session.flowExtra?.pollToken ?? "", session.flowExtra?.device ?? "", session.authState!, null);
+    } catch (error: any) {
+      // A dropped poll is not a failed login; the flow's own expiry ends it.
+      console.warn(`[pollLogin] ZCode poll failed, will retry: ${error.message}`);
+      session.error = error.message;
+      return session;
+    }
+
+    if (result.status === "pending") {
+      session.error = undefined;
+      return session;
+    }
+    if (result.status === "failed") {
+      session.status = "error";
+      session.error = "The sign-in was declined";
+      return session;
+    }
+
+    /**
+     * The exchange is where an account with no plan is refused, so its failure is
+     * a session error with the message the user needs (which names the subscribe
+     * page) rather than a silent success with an unusable connection.
+     */
+    let account: Awaited<ReturnType<typeof resolveAccount>>;
+    try {
+      account = await resolveAccount(site, result.token, result.jwt, session.flowExtra?.device ?? "", null);
+    } catch (error: any) {
+      session.status = "error";
+      session.error = error.message;
+      return session;
+    }
+
+    session.connectionId = persistConnection(
+      session,
+      {
+        // The Start Plan has no key: its session token is what authenticates, so
+        // it is stored as the access token and the executor sends it as a bearer.
+        accessToken: account.start ? account.jwt : account.key,
+        ...(account.jwt ? { idToken: account.jwt } : {}),
+      },
+      {
+        zcodeSite: account.site,
+        zcodeStart: account.start,
+        zcodeBase: account.base,
+        zcodePlan: account.plan,
+        zcodeDevice: account.device,
+        ...(account.key ? { zcodeKey: account.key } : {}),
+      }
+    );
+    session.status = "success";
     return session;
   }
 
@@ -432,7 +541,13 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
         session.userCode!
       );
     } else {
-      result = await pollDeviceToken(oauth.tokenUrl, oauth.clientId, session.deviceCode!);
+      result = await pollDeviceToken(
+        oauth.tokenUrl,
+        oauth.clientId,
+        session.deviceCode!,
+        // Present only when the entry declared PKCE; a plain grant sends none.
+        oauth.codeChallengeMethod ? session.codeVerifier : undefined
+      );
     }
   } catch (error: any) {
     /**

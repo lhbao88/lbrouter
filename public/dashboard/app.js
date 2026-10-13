@@ -1653,7 +1653,7 @@ async function showOAuthLogin(presetProvider) {
           value: p.id,
           // A provider that signs in as another application is marked here, so
           // the choice is informed before it is made rather than after.
-          label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})${p.tosWarning ? " — impersonates its CLI" : ""}`,
+          label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})${p.tosWarning ? " — impersonates its client" : ""}`,
         })),
         // A provider whose tokens will not actually serve traffic has to say so
         // here, not after the user has signed in and hit a 401.
@@ -1756,7 +1756,7 @@ async function runOAuthSession(session) {
    * external-link has the server poll the provider — and neither difference
    * changes what the user does here, which is approve in the new tab.
    */
-  if (session.flow === "pkce" || session.flow === "external-link") {
+  if (session.flow === "pkce" || session.flow === "external-link" || session.flow === "zcode") {
     window.open(session.authUrl, "_blank", "noopener");
   }
 
