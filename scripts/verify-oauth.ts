@@ -653,6 +653,79 @@ try {
     check("and `status: denied` is a failure", denied.status === "error", denied.status);
   }
 
+  // ── Command Code's loopback key hand-off ──────────────────────────────────
+  {
+    const entry = getRegistryEntry("commandcode")!;
+    check("commandcode is registered", entry.category === "oauth", entry.category);
+    check("on its own flow", entry.oauth?.flow === "commandcode", entry.oauth?.flow);
+    check("and still takes a pasted key", entry.apiKeyUrl != null, entry.apiKeyUrl ?? "(none)");
+    check("served through its own executor", entry.transport.executor === "commandcode", entry.transport.executor ?? "(default)");
+
+    // The key goes in both headers the Provider API reads.
+    const { CommandCodeExecutor } = await import("../src/executors/commandcode.js");
+    const built = new CommandCodeExecutor("commandcode").buildHeaders({ accessToken: "k-1" }, true, {});
+    check("the key rides in Authorization", built.Authorization === "Bearer k-1", built.Authorization);
+    check("and again in x-api-key", built["x-api-key"] === "k-1", built["x-api-key"]);
+
+    /**
+     * The handshake itself: open the listener, POST a key to it the way Studio
+     * does, and check it arrives. This is the whole flow — there is no token
+     * exchange and no poll of the provider.
+     */
+    const { beginCommandCodeLogin } = await import("../src/oauth/commandcode.js");
+    const login = await beginCommandCodeLogin();
+    const url = new URL(login.authUrl);
+    check("the sign-in URL points at Studio", url.href.startsWith("https://commandcode.ai/studio/auth/cli?"), url.href.slice(0, 60));
+    const callback = url.searchParams.get("callback") ?? "";
+    const state = url.searchParams.get("state") ?? "";
+    check("and names this machine's listener", /^http:\/\/127\.0\.0\.1:\d+\/callback$/.test(callback), callback);
+    check("with a state of its own", state.length >= 16, String(state.length));
+
+    try {
+      // A key posted with the wrong state must not finish the login.
+      const wrong = await fetch(callback, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ state: "not-the-state", apiKey: "bad" }),
+      });
+      check("a foreign state is refused", wrong.status === 403, String(wrong.status));
+
+      // The real Studio POST: the key, and the state it was given.
+      const ok = await fetch(callback, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ state, apiKey: "key-42", userId: "u-1", userName: "Tester" }),
+      });
+      check("the key is accepted", ok.status === 200, String(ok.status));
+
+      const got = await login.result;
+      check("and reaches the pending login", got.apiKey === "key-42", got.apiKey);
+      check("with the account it names", got.userName === "Tester", got.userName);
+    } finally {
+      login.close();
+    }
+
+    // A denied sign-in ends it with a reason rather than hanging.
+    const denied = await beginCommandCodeLogin();
+    const dUrl = new URL(denied.authUrl);
+    try {
+      await fetch(dUrl.searchParams.get("callback")!, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ state: dUrl.searchParams.get("state"), error: "access_denied" }),
+      });
+      let err: any;
+      try {
+        await denied.result;
+      } catch (e) {
+        err = e;
+      }
+      check("a denied sign-in rejects", /denied/.test(err?.message ?? ""), err?.message?.slice(0, 40));
+    } finally {
+      denied.close();
+    }
+  }
+
   // ── the Cline and Factory account sign-ins ────────────────────────────────
   {
     const cline = getRegistryEntry("cline")!;

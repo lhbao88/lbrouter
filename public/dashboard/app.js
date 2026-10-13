@@ -1756,7 +1756,15 @@ async function runOAuthSession(session) {
    * external-link has the server poll the provider — and neither difference
    * changes what the user does here, which is approve in the new tab.
    */
-  if (session.flow === "pkce" || session.flow === "external-link" || session.flow === "zcode") {
+  /**
+   * Every browser-based grant opens its consent page for the user. They differ
+   * only in how the login finishes — PKCE waits for a redirect back to brouter,
+   * external-link and zcode have the server poll the provider, commandcode waits
+   * for the provider to post a key to the router's own listener — and none of
+   * that changes what the user does here, which is approve in the new tab.
+   */
+  const OPENS_IN_BROWSER = ["pkce", "external-link", "zcode", "commandcode"];
+  if (OPENS_IN_BROWSER.includes(session.flow)) {
     window.open(session.authUrl, "_blank", "noopener");
   }
 

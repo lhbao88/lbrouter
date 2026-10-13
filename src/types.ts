@@ -139,7 +139,7 @@ export type AuthScheme = "bearer" | "raw"; // raw = no scheme prefix
  * until the token appears — no code to exchange, no device code to type in.
  * CodeBuddy is the provider it was added for; see `src/oauth/externalLink.ts`.
  */
-export type OAuthFlow = "pkce" | "device" | "external-link" | "zcode";
+export type OAuthFlow = "pkce" | "device" | "external-link" | "zcode" | "commandcode";
 
 /** What a per-model test found, kept so the picker can show which ids work. */
 export interface ModelTestResult {

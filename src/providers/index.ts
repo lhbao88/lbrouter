@@ -5,6 +5,7 @@ import geminicli from "./registry/geminicli.js";
 import openrouter from "./registry/openrouter.js";
 import cline from "./registry/cline.js";
 import factory from "./registry/factory.js";
+import commandcode from "./registry/commandcode.js";
 import requesty from "./registry/requesty.js";
 import chutes from "./registry/chutes.js";
 import deepinfra from "./registry/deepinfra.js";
@@ -48,6 +49,7 @@ const REGISTRY: RegistryEntry[] = [
   openrouter,
   cline,
   factory,
+  commandcode,
   requesty,
   chutes,
   deepinfra,

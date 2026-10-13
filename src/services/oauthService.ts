@@ -19,12 +19,25 @@ const SESSION_TTL_MS = 15 * 60 * 1000;
  */
 const loopbacks = new Map<string, LoopbackCapture>();
 
+/**
+ * Command Code logins hold a live listener rather than a captured redirect, so
+ * they are tracked beside the loopbacks: the listener belongs to the session and
+ * has to be closed when the login ends, however it ends.
+ */
+const commandCodeLogins = new Map<
+  string,
+  {
+    login: { result: Promise<{ apiKey: string; userId?: string; userName?: string }>; close: () => void };
+    readAccount: (apiKey: string, proxyConfig: null) => Promise<{ email?: string; plan?: string }>;
+  }
+>();
+
 function pruneSessions(): void {
   const now = Date.now();
   for (const [id, session] of sessions) {
     if (now - session.createdAt > SESSION_TTL_MS) {
       sessions.delete(id);
-      closeLoopback(id);
+      releaseLogin(id);
     }
   }
 }
@@ -34,6 +47,16 @@ function closeLoopback(id: string): void {
   if (!capture) return;
   loopbacks.delete(id);
   capture.close();
+}
+
+/** Release whatever a login is holding, whichever kind it was. */
+function releaseLogin(id: string): void {
+  closeLoopback(id);
+  const cc = commandCodeLogins.get(id);
+  if (cc) {
+    commandCodeLogins.delete(id);
+    cc.login.close();
+  }
 }
 
 /** True when this process is explicitly advertised through a non-loopback URL. */
@@ -57,7 +80,10 @@ export function getSession(id: string): OAuthSession | null {
 
 /** Give up an in-flight login and release anything it is holding. */
 export function cancelLogin(id: string): void {
-  closeLoopback(id);
+  // The listener is the resource here: a Command Code login holds a port for the
+  // whole sign-in, and abandoning the dialog must give it back rather than wait
+  // out the session's expiry.
+  releaseLogin(id);
   sessions.delete(id);
 }
 
@@ -210,6 +236,23 @@ async function beginGrant(
     session.state = state;
     session.authUrl = authUrl;
     session.interval = 3;
+    return;
+  }
+
+  /**
+   * Command Code: no grant at all — the provider's own studio POSTs a key to a
+   * loopback listener this router opens for the length of the login. The
+   * listener's own module holds the flow; the session just carries the URL and
+   * waits, so the dashboard's poll machinery works unchanged.
+   */
+  if (oauth.flow === "commandcode") {
+    const { beginCommandCodeLogin, readCommandCodeAccount } = await import("../oauth/commandcode.js");
+    const login = await beginCommandCodeLogin();
+    session.authUrl = login.authUrl;
+    session.interval = 2;
+    session.expiresAt = Date.now() + 10 * 60 * 1000;
+    session.flowExtra = { kind: "commandcode" };
+    commandCodeLogins.set(session.id, { login, readAccount: readCommandCodeAccount });
     return;
   }
 
@@ -377,7 +420,12 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
    * is finished by its redirect arriving, so polling it is meaningless; both
    * device and external-link only move when the token endpoint is asked again.
    */
-  if (session.flow !== "device" && session.flow !== "external-link" && session.flow !== "zcode") {
+  if (
+    session.flow !== "device" &&
+    session.flow !== "external-link" &&
+    session.flow !== "zcode" &&
+    session.flow !== "commandcode"
+  ) {
     return session;
   }
 
@@ -391,6 +439,65 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
   if (!oauth) {
     session.status = "error";
     session.error = "Provider no longer supports OAuth";
+    return session;
+  }
+
+  /**
+   * Command Code: the "poll" is the loopback listener's own promise, which
+   * settles when Studio posts the key. Nothing is asked of the provider here —
+   * the browser's POST is what finishes the login — so a poll before that
+   * arrives simply finds the session still pending.
+   */
+  if (session.flow === "commandcode") {
+    const tracked = commandCodeLogins.get(session.id);
+    if (!tracked) {
+      session.status = "error";
+      session.error = "Login session expired — start again";
+      return session;
+    }
+
+    /**
+     * The listener's promise is the login's outcome, and it settles exactly once.
+     * It is raced against an already-resolved timer so a poll that arrives before
+     * the browser does finds the session pending rather than blocking the
+     * dashboard's request until the user gets round to approving.
+     */
+    let settled: { apiKey: string; userId?: string; userName?: string } | null = null;
+    let failure: Error | null = null;
+    await Promise.race([
+      tracked.login.result.then(
+        (value) => {
+          settled = value;
+        },
+        (error: Error) => {
+          failure = error;
+        }
+      ),
+      new Promise<void>((resolve) => setImmediate(resolve)),
+    ]);
+
+    if (failure) {
+      session.status = "error";
+      session.error = (failure as Error).message;
+      releaseLogin(session.id);
+      return session;
+    }
+    if (!settled) return session; // still waiting for the browser
+
+    const { apiKey, userName } = settled;
+    const account = await tracked.readAccount(apiKey, null).catch(() => ({}));
+
+    session.connectionId = persistConnection(
+      session,
+      { accessToken: apiKey },
+      {
+        commandCodePlan: (account as any).plan,
+        commandCodeUser: userName,
+        accountEmail: (account as any).email ?? userName,
+      }
+    );
+    session.status = "success";
+    releaseLogin(session.id);
     return session;
   }
 

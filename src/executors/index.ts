@@ -9,6 +9,7 @@ import { MiniMaxCodeExecutor } from "./minimaxcode.js";
 import { ZcodeExecutor } from "./zcode.js";
 import { ClineExecutor } from "./cline.js";
 import { FactoryExecutor } from "./factory.js";
+import { CommandCodeExecutor } from "./commandcode.js";
 import { PROVIDERS } from "../providers/index.js";
 
 /**
@@ -25,6 +26,7 @@ const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
   zcode: ZcodeExecutor,
   cline: ClineExecutor,
   factory: FactoryExecutor,
+  commandcode: CommandCodeExecutor,
 };
 
 const cache = new Map<string, BaseExecutor>();
@@ -55,4 +57,5 @@ export { MiniMaxCodeExecutor } from "./minimaxcode.js";
 export { ZcodeExecutor } from "./zcode.js";
 export { ClineExecutor } from "./cline.js";
 export { FactoryExecutor } from "./factory.js";
+export { CommandCodeExecutor } from "./commandcode.js";
 
