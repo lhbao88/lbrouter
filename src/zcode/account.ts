@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { proxyFetch } from "../net/proxyFetch.js";
 import type { ProxyConfig } from "../types.js";
-import { ZCODE_APP_VERSION } from "./client.js";
+import { ZCODE_APP_VERSION, platformId } from "./client.js";
 
 /**
  * Turning a ZCode sign-in into something a request can use.
@@ -22,7 +22,21 @@ import { ZCODE_APP_VERSION } from "./client.js";
  */
 
 /** ZCode's own host: the OAuth flow, the Start Plan, the client config. */
-const ZCODE = "https://zcode.z.ai";
+export const ZCODE = "https://zcode.z.ai";
+
+/**
+ * Where ZCode's provider config — the model catalogue, keyed by plan — is named.
+ *
+ * The endpoint answers the URL of the config document rather than the config
+ * itself, so a scan makes two calls: this one, then the document. Both are
+ * unauthenticated, which is what lets a connection list its models before it is
+ * used. See `fetchModels` in `src/executors/zcode.ts`.
+ */
+export function clientConfigsUrl(): string {
+  return `${ZCODE}/api/v1/client/configs?app_version=${ZCODE_APP_VERSION}&platform=${encodeURIComponent(
+    platformId()
+  )}`;
+}
 
 /** The two platforms this signs in to. */
 export type ZcodeSite = "zai" | "bigmodel";

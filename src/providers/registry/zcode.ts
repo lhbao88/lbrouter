@@ -37,6 +37,13 @@ export default {
      */
     baseUrl: "https://api.z.ai/api/anthropic/messages",
     format: "claude",
+    /**
+     * Not a `GET /models` list: the scan makes its own call to ZCode's provider
+     * config, which is where the catalogue lives — see `fetchModels` in
+     * `src/executors/zcode.ts`. The URL here is the one entry that is a real
+     * request, so its presence is what tells the dashboard a scan exists.
+     */
+    modelsUrl: "https://zcode.z.ai/api/v1/client/configs",
     executor: "zcode",
   },
   oauth: {
@@ -49,16 +56,17 @@ export default {
     scopes: [],
   },
   /**
-   * The coding plan's catalogue as the platform lists it. `glm-4.6` leads: it is
-   * the workhorse and the safest id to test a connection against. A scan does not
-   * replace this — the coding base publishes no list — so these are what a picker
-   * shows until the account's own set is known.
+   * What a scan falls back on before it has run.
+   *
+   * These are the ids ZCode's current config serves a paying plan (`GLM-5.3`
+   * first — the workhorse, and the one id a paying account is certainly served),
+   * read from that document rather than guessed. The Start Plan is served fewer,
+   * which is exactly what the scan resolves and this cannot.
    */
   models: [
-    { id: "glm-4.6", name: "GLM-4.6" },
-    { id: "glm-4.7", name: "GLM-4.7" },
-    { id: "glm-4.7-flash", name: "GLM-4.7 Flash" },
-    { id: "glm-4.5", name: "GLM-4.5" },
-    { id: "glm-4.5-air", name: "GLM-4.5 Air" },
+    { id: "GLM-5.3", name: "GLM-5.3" },
+    { id: "GLM-5.3-Flash", name: "GLM-5.3-Flash" },
+    { id: "GLM-5.2", name: "GLM-5.2" },
+    { id: "GLM-5-Turbo", name: "GLM-5-Turbo" },
   ],
 } satisfies RegistryEntry;

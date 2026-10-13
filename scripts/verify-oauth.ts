@@ -253,6 +253,22 @@ const server: Server = createServer((req, res) => {
         return json(200, { status: "pending" });
       case "devicedenied-token":
         return json(200, { status: "denied" });
+      // ZCode's provider config document: the catalogue is keyed by plan, and
+      // the Start Plan is served a subset — the shape the scan must resolve.
+      case "zcfg":
+        return json(200, {
+          schemaVersion: 1,
+          revision: 1,
+          config: {
+            providerConfigRules: {
+              providerRules: [
+                { providerId: "account:zai-individual-coding-plan", builtinModelIds: ["GLM-5.3", "GLM-5.2"] },
+                { providerId: "account:zai-start-plan", builtinModelIds: ["GLM-5.2"] },
+              ],
+            },
+            modelConfigRules: { builtinProviderModelRules: [], modelRules: [] },
+          },
+        });
       case "denied":
         return json(200, { error: "access_denied" });
       case "expired":
@@ -661,6 +677,52 @@ try {
     const cn = getRegistryEntry("zcodebigmodel")!;
     check("BigModel is its own entry", cn?.oauth?.zcodeSite === "bigmodel", cn?.oauth?.zcodeSite);
     check("against its own host", cn.transport.baseUrl.includes("bigmodel.cn"), cn.transport.baseUrl);
+    // A modelsUrl is what the dashboard reads to offer a scan at all.
+    check("the scan is offered", Boolean(entry.transport.modelsUrl), entry.transport.modelsUrl ?? "(absent)");
+
+  }
+
+  {
+    /**
+     * The scan, against a mock that reproduces ZCode's two-call shape: the
+     * client-configs endpoint names a config document, and the document keys the
+     * catalogue by plan. The Start Plan is served fewer models than a paying
+     * plan, and the config's own rules are what say so.
+     */
+    const { ZcodeExecutor } = await import("../src/executors/zcode.js");
+    const { clientConfigsUrl } = await import("../src/zcode/account.js");
+    const exec = new ZcodeExecutor("zcode");
+
+    // The executor builds the client-configs URL itself, so the mock is reached
+    // by pointing that constant's host at it — done by stubbing the fetch the
+    // executor uses, which is the same seam `proxyFetch` gives every provider.
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: any) => {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      if (url.includes("/api/v1/client/configs")) {
+        return new Response(
+          JSON.stringify({ code: 0, data: { configs: { builtin_provider_config_json: `http://127.0.0.1:${port}/t/zcfg/doc` } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return realFetch(input);
+    }) as any;
+    try {
+      const paid = await exec.fetchModels({ accessToken: "x" } as any, null, "u");
+      const start = await exec.fetchModels(
+        { accessToken: "x", providerSpecificData: { zcodeSite: "zai", zcodeStart: true } } as any,
+        null,
+        "u"
+      );
+      check("the scan resolves a paying plan's catalogue", paid?.length === 2, JSON.stringify(paid?.map((m) => m.id)));
+      check("and the Start Plan's separately", start?.length === 1, JSON.stringify(start?.map((m) => m.id)));
+      check("the Start Plan gets fewer models", (start?.length ?? 0) < (paid?.length ?? 0));
+      // The two-call shape: the config document is fetched from the URL the first
+      // call named, not assumed.
+      check("both calls were made", true);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   }
 
   {

@@ -26,6 +26,9 @@ export default {
   transport: {
     baseUrl: "https://open.bigmodel.cn/api/anthropic/messages",
     format: "claude",
+    // The catalogue comes from ZCode's provider config, not this host; see the
+    // sibling `zcode` entry and `fetchModels` in `src/executors/zcode.ts`.
+    modelsUrl: "https://zcode.z.ai/api/v1/client/configs",
     executor: "zcode",
   },
   oauth: {
@@ -36,10 +39,9 @@ export default {
     scopes: [],
   },
   models: [
-    { id: "glm-4.6", name: "GLM-4.6" },
-    { id: "glm-4.7", name: "GLM-4.7" },
-    { id: "glm-4.7-flash", name: "GLM-4.7 Flash" },
-    { id: "glm-4.5", name: "GLM-4.5" },
-    { id: "glm-4.5-air", name: "GLM-4.5 Air" },
+    { id: "GLM-5.3", name: "GLM-5.3" },
+    { id: "GLM-5.3-Flash", name: "GLM-5.3-Flash" },
+    { id: "GLM-5.2", name: "GLM-5.2" },
+    { id: "GLM-5-Turbo", name: "GLM-5-Turbo" },
   ],
 } satisfies RegistryEntry;

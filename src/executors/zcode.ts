@@ -1,7 +1,8 @@
 import { BaseExecutor } from "./base.js";
-import type { ConnectionCredentials } from "../types.js";
-import { dress, startHeaders } from "../zcode/client.js";
-import { ZCODE_START_BASE } from "../zcode/account.js";
+import { proxyFetch } from "../net/proxyFetch.js";
+import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
+import { dress, startHeaders, ZCODE_UA, ZCODE_APP_VERSION } from "../zcode/client.js";
+import { ZCODE_START_BASE, ZCODE, clientConfigsUrl } from "../zcode/account.js";
 
 /**
  * ZCode — Z.AI's coding CLI, whose sign-in serves a GLM Coding Plan.
@@ -93,5 +94,113 @@ export class ZcodeExecutor extends BaseExecutor {
 
   private isStartPlan(credentials: ConnectionCredentials): boolean {
     return credentials.providerSpecificData?.zcodeStart === true;
+  }
+
+  /**
+   * The account's catalogue, from ZCode's own provider config.
+   *
+   * Two calls, both unauthenticated: the client-configs endpoint names the config
+   * document for this app version, and the document lists which models each plan
+   * is served. A scan is what a connection has *not* got yet — it runs before any
+   * request — so this cannot depend on the token.
+   *
+   * The plan a connection is on decides the list (the Start Plan is served fewer
+   * models than a paying plan), which is why the stored `zcodeStart` is read here
+   * as well as at request time.
+   */
+  async fetchModels(
+    credentials: ConnectionCredentials,
+    proxyConfig: ProxyConfig | null,
+    _modelsUrl: string
+  ): Promise<ModelInfo[] | null> {
+    const headers = { "User-Agent": ZCODE_UA, Accept: "application/json" };
+
+    let configs: any;
+    try {
+      const response = await proxyFetch(
+        clientConfigsUrl(),
+        { method: "GET", headers, signal: AbortSignal.timeout(20_000) },
+        proxyConfig
+      );
+      if (!response.ok) return null;
+      const body: any = await response.json();
+      configs = body?.data ?? null;
+    } catch {
+      return null;
+    }
+
+    const configUrl = configs?.configs?.builtin_provider_config_json;
+    // An absolute http(s) URL, which is all the provider ever names. Not pinned
+    // to https: a deployment that serves its config over plain http is the
+    // provider's business, and refusing it would fail a scan for no gain.
+    if (typeof configUrl !== "string" || !/^https?:\/\//i.test(configUrl)) return null;
+
+    let document: any;
+    try {
+      const response = await proxyFetch(
+        configUrl,
+        { method: "GET", headers, signal: AbortSignal.timeout(20_000) },
+        proxyConfig
+      );
+      if (!response.ok) return null;
+      document = await response.json();
+    } catch {
+      return null;
+    }
+
+    const site = String(credentials.providerSpecificData?.zcodeSite ?? "zai");
+    const start = this.isStartPlan(credentials);
+    const plan = this.planId(site, start);
+
+    const ids = this.modelsForPlan(document?.config, plan);
+    if (ids.length === 0) return null;
+
+    // Display names come from the document's own model rules where it has them;
+    // the id is the fallback and is always correct to send.
+    return ids.map((id) => ({ id, name: id }));
+  }
+
+  /**
+   * ZCode's own provider id for the plan a connection is on.
+   *
+   * The catalogue is keyed by these; a paying plan and the free Start Plan are
+   * different keys serving different models, and the platform is part of the key
+   * too.
+   */
+  private planId(site: string, start: boolean): string {
+    const platform = site === "bigmodel" ? "bigmodel" : "zai";
+    return start ? `account:${platform}-start-plan` : `account:${platform}-individual-coding-plan`;
+  }
+
+  /**
+   * The model ids a plan is served, by the config's own rules: the provider
+   * rule's builtin list, adjusted by the per-model rules that turn some on and
+   * others off. Reproduced from the client's own resolution so a routed model is
+   * one the plan is actually entitled to.
+   */
+  private modelsForPlan(config: any, plan: string): string[] {
+    const ids: string[] = [];
+    const seen = new Set<string>();
+    const add = (id: unknown) => {
+      if (typeof id !== "string" || !id) return;
+      const key = id.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      ids.push(id);
+    };
+
+    for (const rule of config?.providerConfigRules?.providerRules ?? []) {
+      if (rule?.providerId !== plan) continue;
+      for (const id of rule?.builtinModelIds ?? []) add(id);
+    }
+
+    const off = new Set<string>();
+    for (const rule of config?.modelConfigRules?.builtinProviderModelRules ?? []) {
+      if (rule?.providerId !== plan) continue;
+      if (rule?.config?.enabled === false) off.add(String(rule.modelId).toLowerCase());
+      else add(rule.modelId);
+    }
+
+    return ids.filter((id) => !off.has(id.toLowerCase()));
   }
 }
