@@ -1,4 +1,5 @@
 import { BaseExecutor } from "./base.js";
+import { adaptFactoryBody } from "./factoryPrompt.js";
 import type { ConnectionCredentials } from "../types.js";
 
 /**
@@ -98,6 +99,21 @@ export class FactoryExecutor extends BaseExecutor {
         factoryRegion: known.region,
       },
     };
+  }
+
+  /**
+   * Give the request droid's opening, which is what Factory serves a
+   * subscription's models to — another agent's system prompt is refused on the
+   * same model and endpoint. See `factoryPrompt.ts` for what it looks for and
+   * why the caller's own instructions are left alone.
+   */
+  transformRequest(
+    model: string,
+    body: any,
+    stream: boolean,
+    credentials: ConnectionCredentials
+  ): any {
+    return adaptFactoryBody(super.transformRequest(model, body, stream, credentials));
   }
 
   buildHeaders(

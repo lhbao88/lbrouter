@@ -833,6 +833,91 @@ try {
     }
   }
 
+  // ── Factory's organisation reconcile ──────────────────────────────────────
+  {
+    const { resolveFactoryAccount } = await import("../src/oauth/factory.js");
+    const realFetch = globalThis.fetch;
+
+    /**
+     * An organisation Factory refuses must not be stored: naming one the account
+     * cannot reach answers `403 "…active organization is not accessible…"` on
+     * every request, which reads as a broken account. Dropping the header and
+     * asking again is the recovery, and this is that path.
+     */
+    const calls: string[] = [];
+    let headerlessAsks = 0;
+    globalThis.fetch = (async (input: any, init: any) => {
+      const url = typeof input === "string" ? input : input?.url ?? "";
+      const org = init?.headers?.["X-Factory-Org-Id"];
+      calls.push(`${url.replace("https://api.factory.ai", "")} org=${org ?? "-"}`);
+      if (url.includes("/api/cli/whoami")) {
+        /**
+         * The sequence being reproduced: a token naming no org is asked first
+         * and answers nothing, so the flow joins the org WorkOS lists; claiming
+         * *that* is refused (the case this recovery exists for), and the ask
+         * after dropping the header names the org the token is really in.
+         */
+        if (org === "org-wrong") {
+          return new Response(
+            JSON.stringify({ detail: "Requested active organization is not accessible by this user." }),
+            { status: 403 }
+          );
+        }
+        if (!org) {
+          headerlessAsks++;
+          if (headerlessAsks === 1) return new Response(JSON.stringify({}), { status: 200 });
+        }
+        return new Response(JSON.stringify({ orgId: "org-real", region: "us" }), { status: 200 });
+      }
+      if (url.includes("/api/cli/org")) {
+        return new Response(JSON.stringify({ workosOrgIds: ["org-wrong"] }), { status: 200 });
+      }
+      if (url.includes("workos.com")) {
+        return new Response(JSON.stringify({ access_token: "tok2", refresh_token: "ref2" }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }) as any;
+
+    try {
+      const account = await resolveFactoryAccount("tok", "ref");
+      check("an organisation Factory refuses is not stored", account.organizationId === "org-real", account.organizationId);
+      // The recovery is a second whoami with the header dropped.
+      check("and it asks again without it", calls.filter((c) => c.includes("whoami") && c.endsWith("org=-")).length >= 2, calls.join(" | "));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  }
+
+  // ── Factory's Droid identity ──────────────────────────────────────────────
+  {
+    const { adaptFactoryBody, DROID_LINE } = await import("../src/executors/factoryPrompt.js");
+
+    // Factory serves a subscription's models only to droid, so another agent's
+    // request has to open with droid's line.
+    const claudeCode = adaptFactoryBody({
+      messages: [{ role: "user", content: "hi" }],
+      system: "You are Claude Code, Anthropic's CLI for Claude.\nDo the thing.",
+    });
+    check("the identity becomes droid's", String(claudeCode.system[0].text).startsWith(DROID_LINE), String(claudeCode.system[0].text).slice(0, 60));
+    check("and the caller's instructions survive", String(claudeCode.system[0].text).includes("Do the thing."), String(claudeCode.system[0].text).slice(0, 90));
+    check("the caller's message is untouched", claudeCode.messages[0].content === "hi");
+
+    // A request with no system prompt gets droid's line rather than nothing.
+    const bare = adaptFactoryBody({ messages: [{ role: "user", content: "x" }] });
+    check("a request with no system prompt is given one", bare.system[0].text === DROID_LINE, JSON.stringify(bare.system));
+
+    // A request that already opens with droid's line is left alone.
+    const already = { messages: [{ role: "user", content: "x" }], system: [{ type: "text", text: DROID_LINE }] };
+    check("a droid request is left byte for byte", adaptFactoryBody(already) === already);
+
+    // A block of pure whitespace carries nothing and is dropped.
+    const padded = adaptFactoryBody({
+      messages: [{ role: "user", content: "x" }],
+      system: [{ type: "text", text: "   " }, { type: "text", text: DROID_LINE }],
+    });
+    check("an empty block is dropped", padded.system.length === 1, String(padded.system.length));
+  }
+
   // ── Cline's second exchange ───────────────────────────────────────────────
   {
     const { registerClineAccount, refreshClineAccount } = await import("../src/oauth/cline.js");

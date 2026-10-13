@@ -53,7 +53,17 @@ async function factoryGet(url: string, headers: Record<string, string>, proxyCon
     proxyConfig
   );
   if (!response.ok) {
-    throw new Error(`Factory request failed (HTTP ${response.status})`);
+    // The body is read, not discarded: a 403's reason is the difference between
+    // "this organisation is not accessible" (recoverable, by asking again
+    // without it) and any other refusal, and the caller has to tell them apart.
+    const text = await response.text().catch(() => "");
+    let detail = "";
+    try {
+      detail = String(JSON.parse(text)?.detail ?? "");
+    } catch {
+      detail = text.slice(0, 200);
+    }
+    throw new Error(`Factory request failed (HTTP ${response.status}${detail ? `: ${detail}` : ""})`);
   }
   return response.json().catch(() => null);
 }
@@ -110,10 +120,17 @@ export interface FactoryAccount {
 /**
  * Resolve a fresh sign-in's token to the account it may actually use.
  *
- * Returns the organisation (joining the first one when the token named none) and
- * the region. Best-effort on the identity fields only: an account whose *org*
- * cannot be read is a connection that will fail every request, so that failure
- * is raised, but a missing email is not.
+ * The order matters and mirrors droid's own `reconcile`: `whoami` with no
+ * organisation header is what Factory answers with the organisation the token
+ * is *actually* in, and that id — not the first one WorkOS happens to list — is
+ * the one requests must name.
+ *
+ * Why not just take `workosOrgIds[0]`: an account can belong to several WorkOS
+ * organisations and Factory accepts only some of them. Naming one it will not
+ * serve is answered `403 "Requested active organization is not accessible by
+ * this user"` on every request, which reads as a broken account rather than the
+ * wrong choice. So when the listed org is refused, the header is dropped and
+ * `whoami` is asked again — the same recovery droid makes.
  */
 export async function resolveFactoryAccount(
   accessToken: string,
@@ -121,26 +138,30 @@ export async function resolveFactoryAccount(
   proxyConfig: ProxyConfig | null = null
 ): Promise<FactoryAccount> {
   let token = accessToken;
-  let region = "";
-
   const account: FactoryAccount = { organizationId: "", region: "" };
 
-  // Which org the token is in is read first; a token in none is joined to the
-  // first the account belongs to.
+  const keep = (who: any) => {
+    if (typeof who?.region === "string") account.region = who.region;
+    if (typeof who?.email === "string") account.email = who.email;
+    if (typeof who?.userId === "string") account.userId = who.userId;
+  };
+
+  // 1. What Factory itself says the token's organisation is. Asked with no
+  //    header, so it answers with the token's own and not a claim we made.
   try {
-    const who = await whoami(token, region, undefined, proxyConfig);
+    const who = await whoami(token, "", undefined, proxyConfig);
     if (who?.orgId) {
       account.organizationId = String(who.orgId);
-      region = typeof who.region === "string" ? who.region : "";
-      account.region = region;
-      if (typeof who.email === "string") account.email = who.email;
-      if (typeof who.userId === "string") account.userId = who.userId;
+      keep(who);
       return account;
     }
   } catch {
-    // Fall through to the org-listing route below.
+    // Fall through to the WorkOS listing below.
   }
 
+  // 2. The token named no organisation. Join the first WorkOS lists — WorkOS
+  //    bakes an org into the access token, so a refresh is the only way to
+  //    acquire a token that is in one.
   const org = await firstOrg(token, proxyConfig);
   if (!org) {
     throw new Error(
@@ -148,47 +169,78 @@ export async function resolveFactoryAccount(
     );
   }
 
-  /**
-   * Joining an organisation is a *refresh* with `organization_id` — WorkOS puts
-   * the org into the access token itself, so there is no other way to acquire a
-   * token that is in one. The rotated refresh token is what the caller stores.
-   */
-  if (refreshToken) {
-    const form = new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      client_id: "client_01HNM792M5G5G1A2THWPXKFMXB",
-      organization_id: org,
-    });
-    const response = await proxyFetch(
-      WORKOS_TOKEN,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-        body: form.toString(),
-        signal: AbortSignal.timeout(20_000),
-      },
-      proxyConfig
-    );
-    const body: any = await response.json().catch(() => null);
-    if (response.ok && typeof body?.access_token === "string") {
-      token = body.access_token;
-      account.accessToken = body.access_token;
-      if (typeof body.refresh_token === "string") account.refreshToken = body.refresh_token;
-    }
+  if (!refreshToken) {
+    // Without a refresh token the org cannot be joined; naming it is still
+    // better than nothing, and Factory's own answer will say if it is refused.
+    account.organizationId = org;
+    return account;
   }
 
-  account.organizationId = org;
+  const form = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    client_id: "client_01HNM792M5G5G1A2THWPXKFMXB",
+    organization_id: org,
+  });
+  const response = await proxyFetch(
+    WORKOS_TOKEN,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(20_000),
+    },
+    proxyConfig
+  );
+  const body: any = await response.json().catch(() => null);
+  if (!response.ok || typeof body?.access_token !== "string") {
+    throw new Error(
+      `Factory could not be signed in to that organisation (HTTP ${response.status}${body?.error ? `: ${body.error}` : ""})`
+    );
+  }
+  token = body.access_token;
+  account.accessToken = token;
+  if (typeof body.refresh_token === "string") account.refreshToken = body.refresh_token;
+
+  /**
+   * 3. Confirm the joined organisation is one Factory will serve. It answers
+   *    `403 "…active organization is not accessible…"` for one it will not, and
+   *    that refusal must not be stored — a connection carrying it fails every
+   *    request. Dropping the header and asking again gives the org the token is
+   *    really in, which is what droid does.
+   */
   try {
-    const who = await whoami(token, region, org, proxyConfig);
-    if (typeof who?.region === "string") {
-      account.region = who.region;
+    const who = await whoami(token, "", org, proxyConfig);
+    if (who?.orgId) {
+      account.organizationId = String(who.orgId);
+    } else {
+      account.organizationId = org;
     }
-    if (typeof who?.email === "string") account.email = who.email;
-    if (typeof who?.userId === "string") account.userId = who.userId;
-  } catch {
-    // The org is known; the extras are not required.
+    keep(who);
+  } catch (error: any) {
+    if (isOrgRefused(error)) {
+      try {
+        const who = await whoami(token, "", undefined, proxyConfig);
+        if (who?.orgId) {
+          account.organizationId = String(who.orgId);
+          keep(who);
+          return account;
+        }
+      } catch {
+        // Fall through to the message below.
+      }
+      throw new Error(
+        "this Factory account is not in an organisation Factory will serve — sign in to droid once to choose one, then sign in here again"
+      );
+    }
+    // Not the org's fault: keep the joined org and let the request say more.
+    account.organizationId = org;
   }
 
   return account;
+}
+
+/** Factory's refusal of an organisation the account cannot reach. */
+function isOrgRefused(error: any): boolean {
+  return /active organization is not accessible/i.test(String(error?.message ?? ""));
 }
