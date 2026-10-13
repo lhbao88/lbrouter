@@ -353,6 +353,32 @@ check(
     rawGrok?.transport?.headers?.["x-grok-client-identifier"] === "grok-shell",
     rawGrok?.transport?.headers?.["x-grok-client-identifier"]
   );
+  /**
+   * The floor below which the proxy answers `HTTP 426 ... is outdated`.
+   *
+   * Asserted as a floor and not an equality: the value is meant to move forward
+   * as the CLI ships, so pinning the exact string would fail the next legitimate
+   * bump. What must never come back is a version under 1.0.13 — the value that
+   * was working, went stale, and made every Grok model fail with an error that
+   * reads like an account problem.
+   */
+  const grokVersion = (rawGrok?.transport?.headers?.["x-grok-client-version"] ?? "").split(".").map(Number);
+  check(
+    "with a version above the floor the proxy enforces",
+    grokVersion.length === 3 && grokVersion.every((n) => Number.isFinite(n)) &&
+      (grokVersion[0] > 1 || (grokVersion[0] === 1 && grokVersion[1] >= 0 && grokVersion[2] >= 13)),
+    rawGrok?.transport?.headers?.["x-grok-client-version"]
+  );
+  // The same version has to be in both places the proxy reads it: it compares the
+  // client-version header against the User-Agent, and a mismatch is its own
+  // rejection — which is why the registry holds one constant rather than two
+  // literals that drift.
+  check(
+    "and both headers carrying that one version",
+    rawGrok?.transport?.headers?.["User-Agent"] ===
+      `xai-grok-workspace/${rawGrok?.transport?.headers?.["x-grok-client-version"]}`,
+    rawGrok?.transport?.headers?.["User-Agent"]
+  );
 
   /**
    * Codex's redirect allow-list holds exactly one URI — localhost:1455/auth/callback,

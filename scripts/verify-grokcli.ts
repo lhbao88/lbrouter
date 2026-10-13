@@ -458,6 +458,33 @@ try {
   check("the rejected continuation fields are gone", ["metadata", "previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"].every((f) => sent?.[f] === undefined));
 
   /**
+   * The version gate, asserted on the headers of a real request rather than on
+   * the registry literal the admin suite reads.
+   *
+   * cli-chat-proxy refuses a client below its floor with `HTTP 426` and a message
+   * naming the version we sent — which is what a stale pin looks like from the
+   * outside: every Grok model failing, with an error that reads like an account
+   * problem rather than a header one. Checked in both places the proxy reads the
+   * version from, because a `x-grok-client-version` that disagrees with the
+   * `xai-grok-workspace/<v>` User-Agent is its own rejection.
+   */
+  const sentHeaders = seen.filter((s) => s.method === "POST").at(-1)?.headers;
+  const sentVersion = header(sentHeaders, "x-grok-client-version");
+  const parts = (sentVersion ?? "").split(".").map(Number);
+
+  check(
+    "a real request clears the proxy's version floor",
+    parts.length === 3 && parts.every(Number.isFinite) &&
+      (parts[0] > 1 || (parts[0] === 1 && parts[1] >= 0 && parts[2] >= 13)),
+    sentVersion
+  );
+  check(
+    "and the User-Agent claims that same version",
+    header(sentHeaders, "user-agent") === `xai-grok-workspace/${sentVersion}`,
+    header(sentHeaders, "user-agent")
+  );
+
+  /**
    * A 402 recovers the same way, and this is the case the old advice made
    * unsolvable: it told the user to pick the id that produced it.
    */

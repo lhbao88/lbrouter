@@ -1,6 +1,20 @@
 import type { RegistryEntry } from "../../types.js";
 
 /**
+ * The `grok` CLI version brouter claims to be.
+ *
+ * One constant because it appears twice — `x-grok-client-version` and the
+ * `xai-grok-workspace/<version>` User-Agent — and the proxy compares them
+ * against the same floor. Two literals that had to be bumped in step is exactly
+ * the drift that produced the `HTTP 426` this fixes.
+ *
+ * Overridable so a floor that rises again can be dealt with by an operator on a
+ * running deployment, without waiting for a release: the proxy names the floor
+ * in its own error, so the correct value is always readable from the failure.
+ */
+const GROK_CLI_VERSION = process.env.BROUTER_GROK_CLI_VERSION?.trim() || "1.0.13";
+
+/**
  * Grok Build — xAI's coding CLI, signed in with a Grok account.
  *
  * The sibling `xai` entry is the pay-per-token API. This one uses the quota that
@@ -52,16 +66,23 @@ export default {
      * cli-chat-proxy gates on a client-version header and answers a bare request
      * with "Your Grok CLI version (none) is outdated" — the account token is
      * fine, the proxy just will not talk to a client it cannot identify. These
-     * are the headers the real `grok` CLI (grok-shell) sends; the version only
-     * has to clear the proxy's floor (0.1.202 at time of writing), so a current
-     * value is used and will need bumping if the floor ever rises past it.
+     * are the headers the real `grok` CLI (grok-shell) sends.
+     *
+     * The floor moves, and it moves without warning. It last read 0.1.202, and
+     * 0.2.120 answered that for a while, but the proxy now refuses anything below
+     * 1.0.13 and answers every request with `HTTP 426` and "Your Grok CLI version
+     * (0.2.120) is outdated" — naming the version we sent, so the account and the
+     * token are plainly not the problem. The number has to clear the floor and has
+     * to *look* like a version the proxy knows, so it is bumped forward as the CLI
+     * ships rather than pinned to whatever the last working value was. The two
+     * header places and the two version strings move together.
      */
     headers: {
       "X-XAI-Token-Auth": "xai-grok-cli",
-      "x-grok-client-version": "0.2.120",
+      "x-grok-client-version": GROK_CLI_VERSION,
       "x-grok-client-identifier": "grok-shell",
       "x-authenticateresponse": "authenticate-response",
-      "User-Agent": "xai-grok-workspace/0.2.120",
+      "User-Agent": `xai-grok-workspace/${GROK_CLI_VERSION}`,
       Connection: "Keep-Alive",
     },
     // Like the ChatGPT backend, this endpoint answers in SSE whatever `stream`
