@@ -30,16 +30,19 @@ export default {
     website: "https://commandcode.ai",
   },
   apiKeyUrl: "https://commandcode.ai/settings/keys",
-  note: "Sign in through Command Code Studio, or paste a key from commandcode.ai/settings/keys — both are the same account credential, which does not expire. The Provider API serves every plan except Go; a Go-plan key is only accepted by the CLI's own endpoint and cannot be used through this router.",
+  note: "Sign in through Command Code Studio, or paste a key from commandcode.ai/settings/keys — both are the same account credential, which does not expire. Studio's sign-in delivers the key to a loopback address on the machine running the browser, so on a hosted router only the API key works. The Provider API serves every plan except Go; a Go-plan key is only accepted at the CLI's own endpoint and cannot be used through this router.",
   tosWarning:
     "brouter signs in the way Command Code's own CLI does — Studio approves a key for this machine — and requests are sent as that client. Using a plan from outside its own app may breach Command Code's terms, and access can be cut off without notice.",
   transport: {
     baseUrl: "https://api.commandcode.ai/provider/v1/chat/completions",
     format: "openai",
     /**
-     * The Provider API publishes no `/models`; the catalogue below is the CLI's
-     * own table, which is what an account is served.
+     * The Provider API does list its models, in the OpenAI shape, keyed by the
+     * same bearer the chats use. A scan replaces the curated list below with
+     * whatever the account is actually served — which matters here because the
+     * plans differ in what they include.
      */
+    modelsUrl: "https://api.commandcode.ai/provider/v1/models",
     executor: "commandcode",
   },
   oauth: {

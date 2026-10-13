@@ -246,6 +246,19 @@ async function beginGrant(
    * waits, so the dashboard's poll machinery works unchanged.
    */
   if (oauth.flow === "commandcode") {
+    /**
+     * Studio approves the key and POSTs it to a **loopback** address, which
+     * resolves on the machine running the browser. On a public deployment that is
+     * the user's own computer, not this server — nothing here would ever receive
+     * the key, and the login could only hang until it timed out. The honest answer
+     * is to say so and point at the key, which is the same credential.
+     */
+    if (isPublicDeployment()) {
+      throw new Error(
+        "Command Code's sign-in delivers its key to a loopback address on the machine running the browser, so it cannot complete on a server. Create a key at commandcode.ai/settings/keys and add it as an API key instead."
+      );
+    }
+
     const { beginCommandCodeLogin, readCommandCodeAccount } = await import("../oauth/commandcode.js");
     const login = await beginCommandCodeLogin();
     session.authUrl = login.authUrl;
@@ -748,6 +761,30 @@ async function runPostExchange(
       },
     };
   }
+
+  if (kind === "factory") {
+    /**
+     * Factory's WorkOS token may name no organisation, and every request it
+     * serves has to name one — without it a model call is answered "User not
+     * affiliated with an organization". Joining the first organisation is a
+     * refresh, so the token may come back rotated and is stored as it is.
+     */
+    const { resolveFactoryAccount } = await import("../oauth/factory.js");
+    const account = await resolveFactoryAccount(tokens.accessToken, tokens.refreshToken);
+    return {
+      tokens: {
+        ...tokens,
+        ...(account.accessToken ? { accessToken: account.accessToken } : {}),
+        ...(account.refreshToken ? { refreshToken: account.refreshToken } : {}),
+      },
+      identity: {
+        factoryOrgId: account.organizationId,
+        factoryRegion: account.region,
+        ...(account.email ? { accountEmail: account.email } : {}),
+      },
+    };
+  }
+
   return { tokens };
 }
 

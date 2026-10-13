@@ -657,6 +657,9 @@ try {
   {
     const entry = getRegistryEntry("commandcode")!;
     check("commandcode is registered", entry.category === "oauth", entry.category);
+    // The Provider API does list models, in the OpenAI shape a scan can read.
+    check("its catalogue can be scanned", Boolean(entry.transport.modelsUrl), entry.transport.modelsUrl ?? "(absent)");
+    check("at the provider models path", entry.transport.modelsUrl?.endsWith("/provider/v1/models"), entry.transport.modelsUrl);
     check("on its own flow", entry.oauth?.flow === "commandcode", entry.oauth?.flow);
     check("and still takes a pasted key", entry.apiKeyUrl != null, entry.apiKeyUrl ?? "(none)");
     check("served through its own executor", entry.transport.executor === "commandcode", entry.transport.executor ?? "(default)");
@@ -742,6 +745,14 @@ try {
     check("also through WorkOS", factory.oauth?.deviceCodeUrl.includes("workos.com"), factory.oauth?.deviceCodeUrl);
     check("served on the Anthropic surface", factory.transport.format === "claude", factory.transport.format);
     check("at the llm path", factory.transport.baseUrl.includes("/api/llm/a/v1/messages"), factory.transport.baseUrl);
+    /**
+     * The organisation is the whole reason a Factory request is refused "User not
+     * affiliated with an organization": the sign-in has to resolve it, and the
+     * exchange is what does.
+     */
+    check("resolving the organisation at sign-in", factory.oauth?.postExchange === "factory", factory.oauth?.postExchange);
+    // Factory publishes no model listing, so offering a scan would be a lie.
+    check("no scan is offered, because there is nothing to list", !factory.transport.modelsUrl, factory.transport.modelsUrl ?? "(none)");
 
     // Cline's headers are its CLI's identity, which the gateway reads to decide
     // what the account may see.
@@ -763,6 +774,27 @@ try {
     // A personal account has no organisation and must send none.
     const personal = fx.buildHeaders({ accessToken: "t" }, true, {});
     check("a personal account sends no org header", !("X-Factory-Org-Id" in personal), "(present)");
+
+    // An EU organisation is served from the EU host, which is a routing change
+    // rather than a header — so it is asserted on the URL the request is made to.
+    {
+      const seen: string[] = [];
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: any) => {
+        seen.push(typeof input === "string" ? input : input?.url ?? "");
+        return new Response(JSON.stringify({ error: "stop" }), { status: 401 });
+      }) as any;
+      try {
+        await fx.execute("m", { stream: false }, { accessToken: "t", providerSpecificData: { factoryRegion: "eu" } } as any, null);
+        await fx.execute("m", { stream: false }, { accessToken: "t" } as any, null);
+      } catch {
+        // The fetch is a stub; only the URL it was called with matters.
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+      check("an EU account is routed to the EU host", seen[0]?.startsWith("https://api.eu.factory.ai/"), seen[0] ?? "(none)");
+      check("everyone else to the global one", seen[1]?.startsWith("https://api.factory.ai/"), seen[1] ?? "(none)");
+    }
   }
 
   // ── Cline's second exchange ───────────────────────────────────────────────

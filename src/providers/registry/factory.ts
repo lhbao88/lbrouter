@@ -44,10 +44,21 @@ export default {
     deviceCodeUrl: "https://api.workos.com/user_management/authorize/device",
     tokenUrl: "https://api.workos.com/user_management/authenticate",
     scopes: [],
+    /**
+     * A WorkOS token may name no organisation, and Factory serves nothing to an
+     * account in none — the model call is refused "User not affiliated with an
+     * organization". The exchange resolves (and if need be joins) the
+     * organisation, and the executor sends it on every request.
+     */
+    postExchange: "factory",
   },
   /**
-   * droid's Claude-family catalogue, as its client offers it. A scan is not
-   * available on this surface, so these are what a picker shows.
+   * droid's Claude-family catalogue, as its client offers it.
+   *
+   * Factory publishes no model listing — `GET /api/cli/models` is not a route,
+   * and droid's own picker is a table compiled into the client — so there is
+   * nothing to scan and no `modelsUrl` here. A model the account is not
+   * entitled to is refused per request rather than filtered out here.
    */
   models: [
     { id: "claude-opus-4-6", name: "Claude Opus 4.6" },

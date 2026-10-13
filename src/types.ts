@@ -273,7 +273,7 @@ export interface ProviderOAuthConfig {
    * what its gateway takes — and the trade is named here so the service knows to
    * make it. Absent means the grant's token is the credential.
    */
-  postExchange?: "cline";
+  postExchange?: "cline" | "factory";
   /**
    * The `zcode` flow: which platform to sign in to ("zai" or "bigmodel"), which
    * decides the flow's own host and the business API it resolves against. The
