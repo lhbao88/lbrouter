@@ -14,16 +14,30 @@ const DROID_VERSION = "0.233.0";
 const API_EU = "https://api.eu.factory.ai";
 
 /**
+ * The organisation resolved for a token, kept for the process's life.
+ *
+ * A token's organisation does not change while the token lives, and the sign-in
+ * already stored it — this cache exists only for a connection whose sign-in
+ * predates that, so it is asked once rather than on every request. Keyed by the
+ * access token, which is what the org is a property of.
+ */
+const orgCache = new Map<string, { organizationId: string; region: string }>();
+
+/**
  * Factory serves an Anthropic-shaped surface, so nothing about the body is
  * translated — but two things about the request are load-bearing:
  *
  *  - **The organisation must be named.** Factory refuses a request whose token is
  *    in no organisation ("User not affiliated with an organization"), so the id
  *    the sign-in resolved is sent as `X-Factory-Org-Id` on every call.
- *  - **An EU organisation is served from the EU host.** The sign-in records the
- *    region, and routing is by host rather than by header — so an EU account's
- *    URL is rewritten here, unless the connection set a Base URL of its own
- *    (someone pointing the entry at a proxy means it).
+ *  - **An EU organisation is served from the EU host.** Routing is by host rather
+ *    than by header, so an EU account's URL is rewritten, unless the connection
+ *    set a Base URL of its own.
+ *
+ * A connection whose sign-in predates the organisation exchange has none stored.
+ * Rather than let it fail every request with Factory's opaque 401, the executor
+ * resolves it on first use — so such a connection heals itself instead of asking
+ * the user to sign in again and hope.
  */
 export class FactoryExecutor extends BaseExecutor {
   /**
@@ -40,12 +54,50 @@ export class FactoryExecutor extends BaseExecutor {
     proxyConfig: any,
     baseUrlOverride?: string
   ): Promise<Response> {
-    if (!baseUrlOverride?.trim() && credentials.providerSpecificData?.factoryRegion === "eu") {
+    const ready = await this.withOrganisation(credentials);
+    if (!baseUrlOverride?.trim() && ready.providerSpecificData?.factoryRegion === "eu") {
       const configured = this.config.baseUrl;
       const eu = configured.replace("https://api.factory.ai", API_EU);
-      if (eu !== configured) return super.execute(model, body, credentials, proxyConfig, eu);
+      if (eu !== configured) return super.execute(model, body, ready, proxyConfig, eu);
     }
-    return super.execute(model, body, credentials, proxyConfig, baseUrlOverride);
+    return super.execute(model, body, ready, proxyConfig, baseUrlOverride);
+  }
+
+  /**
+   * The credentials with an organisation filled in, when one is missing.
+   *
+   * Best-effort by design: a resolution that fails returns the credentials
+   * untouched, so the request goes as it did and Factory's own error is what the
+   * caller sees rather than a failure invented here.
+   */
+  private async withOrganisation(credentials: ConnectionCredentials): Promise<ConnectionCredentials> {
+    const stored = credentials.providerSpecificData?.factoryOrgId;
+    if (typeof stored === "string" && stored) return credentials;
+
+    const token = credentials.accessToken ?? "";
+    if (!token) return credentials;
+
+    let known = orgCache.get(token);
+    if (!known) {
+      try {
+        const { resolveFactoryAccount } = await import("../oauth/factory.js");
+        const account = await resolveFactoryAccount(token, credentials.refreshToken);
+        if (!account.organizationId) return credentials;
+        known = { organizationId: account.organizationId, region: account.region };
+        orgCache.set(token, known);
+      } catch {
+        return credentials;
+      }
+    }
+
+    return {
+      ...credentials,
+      providerSpecificData: {
+        ...(credentials.providerSpecificData ?? {}),
+        factoryOrgId: known.organizationId,
+        factoryRegion: known.region,
+      },
+    };
   }
 
   buildHeaders(
@@ -60,12 +112,6 @@ export class FactoryExecutor extends BaseExecutor {
     headers["X-Client-Version"] ??= DROID_VERSION;
     headers["anthropic-version"] ??= "2023-06-01";
 
-    /**
-     * The organisation the sign-in resolved. A stored connection that has none is
-     * sent without one — that is the honest state of a sign-in taken before this
-     * existed, and Factory's own refusal is the message the user then sees rather
-     * than a header brouter invented.
-     */
     const org = credentials.providerSpecificData?.factoryOrgId;
     if (typeof org === "string" && org) headers["X-Factory-Org-Id"] = org;
 

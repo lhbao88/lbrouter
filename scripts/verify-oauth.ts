@@ -785,8 +785,8 @@ try {
         return new Response(JSON.stringify({ error: "stop" }), { status: 401 });
       }) as any;
       try {
-        await fx.execute("m", { stream: false }, { accessToken: "t", providerSpecificData: { factoryRegion: "eu" } } as any, null);
-        await fx.execute("m", { stream: false }, { accessToken: "t" } as any, null);
+        await fx.execute("m", { stream: false }, { accessToken: "eutok", providerSpecificData: { factoryRegion: "eu", factoryOrgId: "org-1" } } as any, null);
+        await fx.execute("m", { stream: false }, { accessToken: "ustok", providerSpecificData: { factoryOrgId: "org-1" } } as any, null);
       } catch {
         // The fetch is a stub; only the URL it was called with matters.
       } finally {
@@ -794,6 +794,42 @@ try {
       }
       check("an EU account is routed to the EU host", seen[0]?.startsWith("https://api.eu.factory.ai/"), seen[0] ?? "(none)");
       check("everyone else to the global one", seen[1]?.startsWith("https://api.factory.ai/"), seen[1] ?? "(none)");
+
+      /**
+       * A sign-in taken before the organisation exchange has none stored. The
+       * executor resolves it on first use, so such a connection heals itself
+       * rather than failing every request with Factory's opaque 401.
+       */
+      const healed: string[] = [];
+      const stub = globalThis.fetch;
+      let sentOrg = "";
+      globalThis.fetch = (async (input: any, init: any) => {
+        const url = typeof input === "string" ? input : input?.url ?? "";
+        healed.push(url);
+        if (url.includes("/api/cli/whoami")) {
+          return new Response(JSON.stringify({ orgId: "org-healed", region: "us" }), { status: 200 });
+        }
+        if (url.includes("/api/llm/a/v1/messages")) {
+          sentOrg = init?.headers?.["X-Factory-Org-Id"] ?? "";
+          return new Response(JSON.stringify({ error: "stop" }), { status: 401 });
+        }
+        return new Response("{}", { status: 404 });
+      }) as any;
+      try {
+        await new FactoryExecutor("factory").execute(
+          "m",
+          { stream: false },
+          { accessToken: "legacy-token" } as any,
+          null
+        );
+      } catch {
+        // The stub answers; only the headers matter.
+      } finally {
+        globalThis.fetch = stub;
+      }
+      check("a connection with no stored organisation resolves one", healed.some((u) => u.includes("/api/cli/whoami")), healed.slice(0, 2).join(" | "));
+      // ...and the resolved id is what the chat request actually carries.
+      check("the resolved organisation reaches the request", sentOrg === "org-healed", sentOrg || "(header absent)");
     }
   }
 
