@@ -35,7 +35,13 @@ export default {
      * The Start Plan's base is chosen at request time instead, because it depends
      * on what the sign-in resolved to — see `src/executors/zcode.ts`.
      */
-    baseUrl: "https://api.z.ai/api/anthropic/messages",
+    /**
+     * The Anthropic Messages path, `/v1/messages` under the platform's
+     * `/api/anthropic` base. The `/v1` is not optional: without it the host
+     * answers the site's own HTML page rather than the API, which surfaces as a
+     * 404 once the request is authenticated.
+     */
+    baseUrl: "https://api.z.ai/api/anthropic/v1/messages",
     format: "claude",
     /**
      * Not a `GET /models` list: the scan makes its own call to ZCode's provider

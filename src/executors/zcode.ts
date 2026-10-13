@@ -42,7 +42,7 @@ export class ZcodeExecutor extends BaseExecutor {
   ): Promise<Response> {
     const override =
       this.isStartPlan(credentials) && !baseUrlOverride?.trim()
-        ? `${ZCODE_START_BASE}/messages`
+        ? `${ZCODE_START_BASE}/v1/messages`
         : baseUrlOverride;
     return super.execute(model, body, credentials, proxyConfig, override);
   }

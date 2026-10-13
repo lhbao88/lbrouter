@@ -679,6 +679,13 @@ try {
     check("against its own host", cn.transport.baseUrl.includes("bigmodel.cn"), cn.transport.baseUrl);
     // A modelsUrl is what the dashboard reads to offer a scan at all.
     check("the scan is offered", Boolean(entry.transport.modelsUrl), entry.transport.modelsUrl ?? "(absent)");
+    /**
+     * The Messages path ends `/v1/messages`, not `/messages`: the platform's
+     * `/api/anthropic` base without the `/v1` answers the site's own HTML, which
+     * reads as a 404 on every request. Pin it so a later edit cannot drop it.
+     */
+    check("the chat path carries its /v1", entry.transport.baseUrl.endsWith("/api/anthropic/v1/messages"), entry.transport.baseUrl);
+    check("and so does BigModel's", cn.transport.baseUrl.endsWith("/api/anthropic/v1/messages"), cn.transport.baseUrl);
 
   }
 
@@ -717,6 +724,11 @@ try {
       check("the scan resolves a paying plan's catalogue", paid?.length === 2, JSON.stringify(paid?.map((m) => m.id)));
       check("and the Start Plan's separately", start?.length === 1, JSON.stringify(start?.map((m) => m.id)));
       check("the Start Plan gets fewer models", (start?.length ?? 0) < (paid?.length ?? 0));
+
+      // The Start Plan is routed to ZCode's own base, and that path needs its
+      // `/v1` too — without it the route 404s.
+      const { ZCODE_START_BASE } = await import("../src/zcode/account.js");
+      check("the Start Plan base is the zcode host", ZCODE_START_BASE === "https://zcode.z.ai/api/v1/zcode-plan/anthropic", ZCODE_START_BASE);
       // The two-call shape: the config document is fetched from the URL the first
       // call named, not assumed.
       check("both calls were made", true);

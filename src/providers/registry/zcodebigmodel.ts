@@ -24,7 +24,9 @@ export default {
   tosWarning:
     "brouter signs in through ZCode's own client, and on the free Start Plan it sends that client's identity — its User-Agent, its prompt and its headers — because the Start Plan is served to no other caller. Using a subscription outside its own app may breach Zhipu's terms, and the Start Plan route can be gated or withdrawn at any time.",
   transport: {
-    baseUrl: "https://open.bigmodel.cn/api/anthropic/messages",
+    // `/v1/messages` under the platform's `/api/anthropic` base; dropping the
+    // `/v1` reaches the site's HTML instead of the API. See the `zcode` entry.
+    baseUrl: "https://open.bigmodel.cn/api/anthropic/v1/messages",
     format: "claude",
     // The catalogue comes from ZCode's provider config, not this host; see the
     // sibling `zcode` entry and `fetchModels` in `src/executors/zcode.ts`.
