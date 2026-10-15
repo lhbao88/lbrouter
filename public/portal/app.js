@@ -432,15 +432,64 @@ window.logout = logout;
 // ── App shell / navigation ──────────────────────────────────────────────
 
 document.querySelectorAll(".nav-item").forEach((btn) => {
-  btn.addEventListener("click", () => switchView(btn.dataset.view));
+  btn.addEventListener("click", () => {
+    if (btn.dataset.view === currentView) return;
+    // The hash is the record of where the user is; the hashchange listener below
+    // does the switch, so a click and a Back button take the same path.
+    location.hash = btn.dataset.view;
+  });
 });
 
-function switchView(view) {
-  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
-  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
-  location.hash = view;
-  renderView(view);
+/**
+ * The view on screen. Kept in a module variable rather than read back off the
+ * DOM, because a reload has to know the current view before anything is
+ * rendered.
+ */
+let currentView = "overview";
+
+/** Every view the rail offers, so a stale or hand-typed hash cannot reach one. */
+const VIEWS = ["overview", "keys", "catalog", "playground", "usage", "wallet", "referral", "settings"];
+
+/** The view a hash names, or "overview" when it names nothing usable. */
+function viewFromHash() {
+  const name = location.hash.replace(/^#/, "");
+  return VIEWS.includes(name) ? name : "overview";
 }
+
+/**
+ * Show a view, and paint it.
+ *
+ * Called for the first view after sign-in and for every hash change, so a reload
+ * — or Back and Forward — lands on the tab the user was last on instead of
+ * snapping to Overview.
+ */
+async function switchView(view, { animate = true } = {}) {
+  currentView = view;
+  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+  /**
+   * `.view.active` carries a short rise animation, which belongs to a tab the
+   * user just moved to. On the first paint after a reload the page is not
+   * arriving anywhere, and animating reads as a flicker on every refresh — so
+   * the class goes on with the animation suppressed.
+   */
+  if (!animate) document.body.classList.add("no-view-anim");
+  document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
+  await renderView(view);
+  if (!animate) document.body.classList.remove("no-view-anim");
+}
+
+/**
+ * One listener for every navigation: a rail click, Back/Forward, and a reload
+ * that restores a hash all arrive here.
+ *
+ * The view is re-read from the current hash rather than from the event's own
+ * `newURL`, so a click that only changes the hash and a Back that changes it
+ * back are handled by exactly the same code.
+ */
+window.addEventListener("hashchange", () => {
+  const next = viewFromHash();
+  if (next !== currentView) switchView(next);
+});
 
 async function bootApp() {
   await loadMeta();
@@ -453,8 +502,8 @@ async function bootApp() {
   renderRailUser();
   // Show the Referral tab only when the program is on for this user.
   await refreshReferralNav();
-  const initial = (location.hash || "#overview").replace("#", "");
-  switchView(["overview", "keys", "catalog", "usage", "wallet", "referral", "settings"].includes(initial) ? initial : "overview");
+  // The view the hash names, restored without the tab-change animation.
+  await switchView(viewFromHash(), { animate: false });
 }
 
 /** Reveal the Referral nav item when the program is enabled; hide otherwise. */

@@ -78,6 +78,9 @@ document.getElementById("loginForm").addEventListener("submit", async (event) =>
     document.getElementById("login").classList.add("hidden");
     document.getElementById("app").classList.remove("hidden");
     await refreshAll();
+    // Same restore as boot: signing in where a hash was already present (a
+    // bookmarked tab, or a reload that landed on the login screen) keeps it.
+    activateTab(tabFromHash());
   } catch (error) {
     if (error.message !== "Unauthorized") {
       document.getElementById("loginError").textContent = error.message;
@@ -150,22 +153,54 @@ applyTheme(themePreference());
 
 // ── Tabs ──────────────────────────────────────────────────────────────────
 
+/**
+ * Every panel the tab bar offers, so a stale or hand-typed hash cannot reach one
+ * that is not there.
+ */
+const TAB_NAMES = [...document.querySelectorAll(".tab")].map((t) => t.dataset.tab);
+
+/** The tab a hash names, or "connections" when it names nothing usable. */
+function tabFromHash() {
+  const name = location.hash.replace(/^#/, "");
+  return TAB_NAMES.includes(name) ? name : "connections";
+}
+
+/**
+ * Show a tab, loading whatever that tab needs.
+ *
+ * Called on every navigation — a click, Back/Forward, and the first render after
+ * a reload — so all three land on the same panel and trigger the same loads. The
+ * per-tab loaders used to hang off the click handler alone, which is why a tab
+ * other than Connections could not simply be *shown* on boot.
+ */
+function activateTab(name) {
+  const tab = document.querySelector(`.tab[data-tab="${name}"]`);
+  if (!tab) return;
+  document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+  tab.classList.add("active");
+  document.getElementById(`tab-${name}`).classList.add("active");
+
+  if (name === "usage") loadUsage();
+  if (name === "catalog") loadCatalog();
+  if (name === "users") loadUsers();
+  if (name === "requests") loadTopupRequests();
+
+  // The usage poll runs only while its tab is on screen, so every tab change
+  // re-checks it — including the one that left Usage behind; see the function.
+  syncUsageTicker();
+}
+
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-    document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
-    tab.classList.add("active");
-    document.getElementById(`tab-${tab.dataset.tab}`).classList.add("active");
-    if (tab.dataset.tab === "usage") {
-      loadUsage();
-      // The ticker only runs while the tab is on screen; see `syncUsageTicker`.
-      syncUsageTicker();
-    }
-    if (tab.dataset.tab === "catalog") loadCatalog();
-    if (tab.dataset.tab === "users") loadUsers();
-    if (tab.dataset.tab === "requests") loadTopupRequests();
+    if (tab.dataset.tab === tabFromHash()) return;
+    // The hash is the record of where the operator is; the hashchange listener
+    // below does the switch, so a click and a Back button take the same path.
+    location.hash = tab.dataset.tab;
   });
 });
+
+window.addEventListener("hashchange", () => activateTab(tabFromHash()));
 
 // ── Load ───────────────────────────────────────────────────────────────────
 
@@ -3611,6 +3646,14 @@ async function resolveTopup(id, approve) {
     document.getElementById("login").classList.add("hidden");
     document.getElementById("app").classList.remove("hidden");
     await refreshAll();
+    /**
+     * Restore the tab the operator was on.
+     *
+     * The markup ships Connections as the active tab, and refreshAll only paints
+     * Connections' own lists — so without this a reload always snapped back to
+     * Connections, however far into Combos or a provider config someone was.
+     */
+    activateTab(tabFromHash());
   } catch {
     showLogin();
   }
