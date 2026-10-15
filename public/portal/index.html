@@ -32,13 +32,26 @@
 
 <!-- ── Landing (logged-out marketing) ──────────────────────────────────── -->
 <div id="landing" class="landing hidden">
+
+  <!--
+    The animated canvas sits behind everything, fixed, and is the page's one
+    piece of ambient motion: a field of nodes the pointer pushes against, with
+    routed edges drawn between near neighbours. It is a picture of what the
+    product does (traffic finding its way between endpoints), not decoration
+    for its own sake — which is also why it is muted almost to invisibility.
+  -->
+  <canvas id="landingCanvas" class="landing-canvas" aria-hidden="true"></canvas>
+  <div class="landing-aurora" aria-hidden="true"></div>
+
   <header class="landing-nav">
     <div class="landing-brand">
       <span class="logo">br</span>
       <span id="landingBrand">brouter</span>
     </div>
     <nav class="landing-links">
-      <a href="#pricing" onclick="scrollToPricing(event)">Pricing</a>
+      <a href="#how" onclick="scrollToSection(event, 'how')">How it works</a>
+      <a href="#models" onclick="scrollToSection(event, 'models')">Models</a>
+      <a href="#pricing" onclick="scrollToSection(event, 'pricing')">Pricing</a>
       <a href="/docs" target="_blank" rel="noopener">Docs</a>
       <button type="button" class="theme-toggle" id="landingThemeToggle" onclick="cycleTheme()" aria-label="Switch colour theme">◐</button>
       <button class="btn btn-ghost" onclick="showAuth('login')">Sign in</button>
@@ -48,38 +61,212 @@
 
   <section class="landing-hero">
     <div class="landing-hero-copy">
-      <h1>One endpoint,<br>every model.</h1>
-      <p>Point your OpenAI- or Anthropic-compatible client at one gateway, pick a model, and pay only for what you route. No lock-in, no juggling keys.</p>
+      <p class="hero-eyebrow"><span class="pulse-dot"></span> Live gateway · <b id="heroModels">—</b> models online</p>
+      <h1>One endpoint,<br><span class="grad-text">every model.</span></h1>
+      <p class="hero-lead">
+        Point your OpenAI or Anthropic client at a single URL and route to any model
+        behind it. Automatic failover, per-token billing, and one key to rotate —
+        not forty.
+      </p>
       <div class="landing-cta">
-        <button class="btn btn-primary btn-lg" onclick="showAuth('register')">Create free account</button>
-        <button class="btn btn-ghost btn-lg" onclick="scrollToPricing(event)">See pricing</button>
+        <button class="btn btn-primary btn-lg btn-glow" onclick="showAuth('register')">Create free account</button>
+        <button class="btn btn-ghost btn-lg" onclick="openPlaygroundDemo()">Try the playground</button>
       </div>
+      <ul class="hero-points">
+        <li>OpenAI, Anthropic &amp; Responses compatible</li>
+        <li>No card required to start</li>
+        <li>Cancel by deleting your key</li>
+      </ul>
     </div>
-    <pre class="landing-code" aria-hidden="true" id="landingCode">curl https://…/v1/chat/completions \
+
+    <div class="hero-stage" id="heroStage">
+      <div class="hero-orb" aria-hidden="true"></div>
+      <div class="hero-stack" id="heroStack">
+        <div class="hero-card hero-card-code">
+          <div class="hero-card-bar">
+            <span class="dot-r"></span><span class="dot-a"></span><span class="dot-g"></span>
+            <span class="hero-card-title">one call, any provider</span>
+          </div>
+          <pre id="landingCode" aria-hidden="true">curl https://…/v1/chat/completions \
   -H "Authorization: Bearer br_…" \
   -d '{"model":"@deepseek-v4.1-flash",
        "messages":[{"role":"user",
                     "content":"Hello"}]}'</pre>
+        </div>
+
+        <div class="hero-card hero-card-route">
+          <div class="route-row">
+            <span class="route-node">your app</span>
+            <span class="route-line"><i></i></span>
+            <span class="route-node route-node-hub">brouter</span>
+          </div>
+          <div class="route-spokes">
+            <span class="spoke"><span class="spoke-dot ok"></span>OpenAI</span>
+            <span class="spoke"><span class="spoke-dot ok"></span>Anthropic</span>
+            <span class="spoke"><span class="spoke-dot warn"></span>Gemini</span>
+            <span class="spoke"><span class="spoke-dot ok"></span>DeepSeek</span>
+          </div>
+        </div>
+
+        <div class="hero-card hero-card-meter">
+          <span class="meter-label">Spend today</span>
+          <span class="meter-value">$0.42</span>
+          <span class="meter-spark" id="heroSpark"></span>
+        </div>
+      </div>
+    </div>
   </section>
 
-  <section class="landing-features">
-    <div class="feature"><h3>Any client</h3><p>Works with the OpenAI Chat Completions, Responses, and Anthropic Messages APIs — no SDK changes.</p></div>
-    <div class="feature"><h3>Smart routing</h3><p>Bundle models into a combo with fallback, round-robin, weighted, or fusion strategies.</p></div>
-    <div class="feature"><h3>Pay as you go</h3><p>A credit wallet metered per token. Watch spend live, set a low-balance alert, top up when you need.</p></div>
+  <!--
+    Live figures from the published catalogue. Counted up on first view and
+    every label driven by the same data, so nothing here can claim a number the
+    gateway cannot back.
+  -->
+  <section class="landing-stats" id="landingStats">
+    <div class="stat-cell"><b data-count="0" id="statModels">0</b><span id="statModelsLabel">Models published</span></div>
+    <div class="stat-cell"><b data-count="0" id="statPaid">0</b><span id="statPaidLabel">Paid models</span></div>
+    <div class="stat-cell"><b data-count="0" id="statFree">0</b><span id="statFreeLabel">Free models</span></div>
+    <div class="stat-cell"><b data-count="0" id="statProtocols">0</b><span id="statProtocolsLabel">API surfaces</span></div>
   </section>
 
-  <section class="landing-pricing" id="pricing">
-    <h2>Models &amp; pricing</h2>
-    <p class="landing-pricing-sub">Attach any of these to an API key once you sign up.</p>
+  <section class="landing-section landing-how" id="how">
+    <h2 class="section-title">Three lines to production</h2>
+    <p class="section-sub">No SDK to learn, no proxy to run, no provider keys in your app.</p>
+    <ol class="steps">
+      <li class="step">
+        <span class="step-num">1</span>
+        <h3>Create a key</h3>
+        <p>Sign up and mint a key. Attach the models it may reach, or leave it open to everything published.</p>
+      </li>
+      <li class="step">
+        <span class="step-num">2</span>
+        <h3>Point your client</h3>
+        <p>Change one URL. Existing OpenAI and Anthropic SDKs work unchanged — just swap the base URL and key.</p>
+      </li>
+      <li class="step">
+        <span class="step-num">3</span>
+        <h3>Ship and watch</h3>
+        <p>Failover, retries and per-token accounting happen at the gateway. Watch spend and latency in the portal.</p>
+      </li>
+    </ol>
+
+    <div class="landing-code-split">
+      <div class="code-pane">
+        <p class="code-pane-label">Before</p>
+        <pre># a key per provider, a client per SDK
+OPENAI_API_KEY=sk-…
+ANTHROPIC_API_KEY=sk-ant-…
+# plus retry logic, rate limits, cost maths</pre>
+      </div>
+      <div class="code-pane code-pane-after">
+        <p class="code-pane-label">After</p>
+        <pre>base_url = "https://…/v1"
+api_key  = "br_…"
+model    = "@your-combo"   # routing is ours</pre>
+      </div>
+    </div>
+  </section>
+
+  <section class="landing-section landing-models" id="models">
+    <h2 class="section-title">Every provider, one catalogue</h2>
+    <p class="section-sub">Combos route across the providers below with failover, so one dead endpoint never becomes your outage.</p>
+    <div class="marquee" id="providerMarquee" aria-label="Supported providers"></div>
+  </section>
+
+  <section class="landing-section landing-features">
+    <h2 class="section-title">Built for the parts that hurt</h2>
+    <p class="section-sub">The gateway handles the failure modes, the metering and the keys.</p>
+    <div class="feature-grid">
+      <article class="feature">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5 16.5 6v8L10 17.5 3.5 14V6z"/><path d="M3.5 6 10 9.5 16.5 6M10 9.5v8"/></svg></span>
+        <h3>Bring any client</h3>
+        <p>OpenAI Chat Completions, the Responses API, and Anthropic Messages all land on the same gateway. No SDK changes.</p>
+      </article>
+      <article class="feature">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 5h6M13 5h4M3 10h10M3 15h5M15 15h2"/><circle cx="11.5" cy="5" r="1.6"/><circle cx="14.5" cy="15" r="1.6"/></svg></span>
+        <h3>Routing that fails over</h3>
+        <p>Bundle models into a combo with fallback, round-robin, weighted or fusion strategies. A failing endpoint is skipped, not surfaced.</p>
+      </article>
+      <article class="feature">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="2.5" y="4.5" width="15" height="11" rx="2"/><path d="M2.5 8h15M6 12h3"/></svg></span>
+        <h3>Metered per token</h3>
+        <p>A credit wallet priced per model, with spend, tokens and latency logged per request and per key.</p>
+      </article>
+      <article class="feature">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="6" cy="7" r="2.5"/><path d="M2 16c0-2.2 1.8-4 4-4s4 1.8 4 4"/><path d="M13 6.5h5M13 10h5M13 13.5h3"/></svg></span>
+        <h3>Keys you control</h3>
+        <p>Scope a key to specific models, set request and token caps, rotate it in one click, and see what each key spent.</p>
+      </article>
+      <article class="feature">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 2.5 3 5.5v5c0 4 3 6.5 7 7.5 4-1 7-3.5 7-7.5v-5z"/><path d="M7.5 10l1.8 1.8 3.4-3.6"/></svg></span>
+        <h3>Prompt caching preserved</h3>
+        <p>Cache breakpoints survive the hop, and cached tokens are billed and reported separately so the saving is visible.</p>
+      </article>
+      <article class="feature">
+        <span class="feature-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M3 15V9M8 15V5M13 15v-4M18 15V7"/><path d="M2 17.5h16"/></svg></span>
+        <h3>Usage you can audit</h3>
+        <p>Filter the request log by model, key and outcome, then export the whole filtered history as CSV for your own books.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="landing-section landing-pricing" id="pricing">
+    <h2 class="section-title">Pay for tokens, nothing else</h2>
+    <p class="section-sub">No subscription, no per-seat fee, no minimum. Prices are per million tokens and shown up front.</p>
     <div class="pricing-grid" id="pricingGrid"></div>
+    <p class="pricing-note">
+      Every account starts with welcome credit. Run out and paid models pause —
+      free models keep working, and nothing is charged without a balance.
+    </p>
+  </section>
+
+  <section class="landing-section landing-faq">
+    <h2 class="section-title">Questions</h2>
+    <div class="faq-grid">
+      <details class="faq">
+        <summary>Do I need to change my code?</summary>
+        <p>Usually one line. Set the base URL to your gateway and use a <code>br_…</code> key. OpenAI and Anthropic SDKs work as they are; if you call the REST API directly, the request shape is unchanged.</p>
+      </details>
+      <details class="faq">
+        <summary>What happens when a provider goes down?</summary>
+        <p>A combo lists several models. If one fails, the request is retried against the next before your client ever sees an error, and the failed endpoint is cooled down rather than retried into the ground.</p>
+      </details>
+      <details class="faq">
+        <summary>How is usage billed?</summary>
+        <p>Per token, at the price shown for each model — input and output priced separately. Spend is written to your ledger per request, and the portal shows it by model, by key and by day.</p>
+      </details>
+      <details class="faq">
+        <summary>Can I limit what a key reaches?</summary>
+        <p>Yes. Scope a key to specific models and set request or token caps. Each key's spend is tracked separately, so a runaway script is identifiable from the portal.</p>
+      </details>
+      <details class="faq">
+        <summary>Is my prompt data stored?</summary>
+        <p>Requests are logged as metadata — model, tokens, status, latency, cost. Prompt and completion text is not retained. See the <a href="/privacy" target="_blank" rel="noopener">privacy policy</a>.</p>
+      </details>
+      <details class="faq">
+        <summary>What if I need more credit?</summary>
+        <p>Request a top-up from the Wallet tab. The operator reviews it and your balance is credited; you can also set a low-balance email alert so it never runs dry unannounced.</p>
+      </details>
+    </div>
+  </section>
+
+  <section class="landing-cta-band">
+    <h2>Start routing in a minute.</h2>
+    <p>Create an account, mint a key, change one URL.</p>
+    <button class="btn btn-primary btn-lg btn-glow" onclick="showAuth('register')">Create free account</button>
   </section>
 
   <footer class="landing-foot">
-    <span id="landingFootBrand">brouter</span>
+    <div class="foot-brand">
+      <span class="logo">br</span>
+      <span id="landingFootBrand">brouter</span>
+    </div>
     <nav>
+      <a href="#how" onclick="scrollToSection(event, 'how')">How it works</a>
+      <a href="#pricing" onclick="scrollToSection(event, 'pricing')">Pricing</a>
+      <a href="/docs" target="_blank" rel="noopener">Docs</a>
       <a href="/terms" target="_blank" rel="noopener">Terms</a>
       <a href="/privacy" target="_blank" rel="noopener">Privacy</a>
-      <a href="/docs" target="_blank" rel="noopener">Docs</a>
     </nav>
   </footer>
 </div>

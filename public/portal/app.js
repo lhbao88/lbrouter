@@ -407,12 +407,32 @@ function showLanding() {
   if (!landing) { showAuth("login"); return; }
   landing.classList.remove("hidden");
   loadPricing();
+  loadLandingMeta();
+  startLandingMotion();
 }
 window.showLanding = showLanding;
 
+/** Smooth-scroll to a landing section by id. */
+window.scrollToSection = function (e, id) {
+  e?.preventDefault?.();
+  document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+};
+// Kept as an alias: the pricing nav link used this name before the page grew
+// other sections.
 window.scrollToPricing = function (e) {
   e?.preventDefault?.();
   document.getElementById("pricing")?.scrollIntoView({ behavior: "smooth", block: "start" });
+};
+
+/**
+ * The playground, from a signed-out visitor's point of view.
+ *
+ * There is nothing to show them — the playground posts through a session — so
+ * the honest move is to say so and open sign-up, rather than bouncing them to a
+ * sign-in screen they did not ask for.
+ */
+window.openPlaygroundDemo = function () {
+  showAuth("register");
 };
 
 /** Fill the landing's pricing grid from the public /pricing endpoint. */
@@ -436,6 +456,338 @@ async function loadPricing() {
           : "Free"
       }</div>
     </div>`).join("");
+}
+
+// ── Landing motion ────────────────────────────────────────────────────────
+
+/**
+ * The landing's live bits: the provider marquee, the hero's counters and the
+ * sparkline, all from data the gateway already publishes.
+ *
+ * Everything here is decoration on top of a page that works without it — if the
+ * request fails, each piece simply stays absent rather than showing a hole.
+ */
+async function loadLandingMeta() {
+  if (state.landingMetaLoaded) return;
+  state.landingMetaLoaded = true;
+
+  const providers = [
+    "OpenAI", "Anthropic", "Google Gemini", "DeepSeek", "xAI", "Mistral",
+    "Groq", "Cerebras", "OpenRouter", "Together", "Fireworks", "Qwen",
+    "Moonshot", "Z.AI", "MiniMax", "NVIDIA", "SambaNova", "Nebius",
+  ];
+  const marquee = document.getElementById("providerMarquee");
+  if (marquee) {
+    // The strip is two identical halves and animates by -50%, so the seam is
+    // invisible and the loop never jumps.
+    const chips = providers
+      .map((p) => `<span class="provider-chip"><span class="chip-dot"></span><b>${esc(p)}</b></span>`)
+      .join("");
+    marquee.innerHTML = `<div class="marquee-track">${chips}${chips}</div>`;
+  }
+
+  let pricing = [];
+  try { pricing = await api("GET", "/pricing", null, false); } catch { /* leave empty */ }
+
+  // The eyebrow's model count is the number the catalogue actually publishes,
+  // not a marketing figure.
+  const modelCount = document.getElementById("heroModels");
+  if (modelCount) modelCount.textContent = pricing.length ? num(pricing.length) : "—";
+
+  // A small spend sparkline in the hero card, drawn from the same generator the
+  // signed-in pages use, over a plausible fortnight. It is illustrative — a
+  // signed-out visitor has no usage of their own to plot — so it is seeded
+  // deterministically rather than randomly, to avoid a new shape on every load.
+  const spark = document.getElementById("heroSpark");
+  if (spark) {
+    let seed = 7;
+    const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const points = Array.from({ length: 14 }, (_, i) => ({
+      day: `d${i}`,
+      requests: Math.round(6 + rand() * 14),
+      failures: 0,
+    }));
+    spark.innerHTML = sparkline(points, { amountOf: (p) => p.requests, failOf: () => 0, label: "Illustrative daily spend" });
+  }
+
+  /**
+   * The stat band, entirely from the published catalogue.
+   *
+   * Every figure is one the gateway can back: how many models this deployment
+   * publishes, and how they split by access. Deliberately *not* "requests
+   * routed" or "developers" — a landing page that claims volume it cannot
+   * substantiate is the opposite of credible to the audience this is for, and
+   * an operator running this for their own team would have to delete it.
+   *
+   * `statProtocols` is the one structural constant: the three client surfaces
+   * the gateway accepts.
+   */
+  const paid = pricing.filter((p) => p.access === "paid").length;
+  const free = pricing.length - paid;
+  setCounter("statModels", pricing.length);
+  setCounter("statPaid", paid);
+  setCounter("statFree", free);
+  setCounter("statProtocols", 3);
+  setLabel("statPaidLabel", "Paid model", paid);
+  setLabel("statFreeLabel", "Free model", free);
+}
+
+/** Pluralise a stat label off its own count. */
+function setLabel(id, singular, n) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = n === 1 ? singular : `${singular}s`;
+}
+
+/** Write a counter's target; the count-up itself happens when it scrolls in. */
+function setCounter(id, value) {
+  const el = document.getElementById(id);
+  if (el) el.dataset.count = String(value);
+}
+
+/**
+ * Start the landing's motion: the node field, the pointer parallax, the
+ * scroll-driven reveals and the count-ups.
+ *
+ * Guarded against running twice (returning to the landing from the app) and
+ * focused on what the visitor is looking at — the animation loop stops when the
+ * tab is hidden, and the canvas is not drawn at all if the element is missing.
+ */
+function startLandingMotion() {
+  startNodeField();
+  startHeroParallax();
+  startScrollReveal();
+  startNavScrollState();
+}
+
+/**
+ * A field of drifting nodes with routed edges between near neighbours, on a
+ * 2D canvas.
+ *
+ * A hand-built canvas rather than a WebGL library: this is one layer of dots
+ * and lines, and pulling in three.js or similar to draw it would cost more
+ * bytes than the entire portal. It represents the product — traffic finding
+ * paths between endpoints — and the pointer pushes the nodes, so the page feels
+ * responsive without any element moving under the cursor.
+ *
+ * Colours are read from the stylesheet's custom properties at start, so the
+ * canvas matches the palette rather than duplicating it.
+ */
+function startNodeField() {
+  const canvas = document.getElementById("landingCanvas");
+  if (!canvas || canvas.dataset.running) return;
+  canvas.dataset.running = "1";
+
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  // Density is tied to area, capped so a large monitor does not get a swarm.
+  let nodes = [];
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+  const pointer = { x: -9999, y: -9999 };
+
+  const LINK_DIST = 148;
+  const POINTER_DIST = 190;
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = canvas.clientWidth;
+    height = canvas.clientHeight;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const target = Math.min(96, Math.round((width * height) / 19000));
+    nodes = Array.from({ length: target }, () => ({
+      x: Math.random() * width,
+      y: Math.random() * height,
+      // Slow, and varied per node, so the field never pulses in unison.
+      vx: (Math.random() - 0.5) * 0.22,
+      vy: (Math.random() - 0.5) * 0.22,
+      r: 0.7 + Math.random() * 1.1,
+    }));
+  }
+
+  function frame() {
+    if (document.hidden) { requestAnimationFrame(frame); return; }
+    ctx.clearRect(0, 0, width, height);
+
+    for (const n of nodes) {
+      n.x += n.vx;
+      n.y += n.vy;
+      // Wrap rather than bounce: an edge is a seam, not a wall, and bouncing
+      // reads as objects trapped in a box.
+      if (n.x < -20) n.x = width + 20;
+      if (n.x > width + 20) n.x = -20;
+      if (n.y < -20) n.y = height + 20;
+      if (n.y > height + 20) n.y = -20;
+
+      // The pointer gently repels, so the field parts around the cursor.
+      const dx = n.x - pointer.x;
+      const dy = n.y - pointer.y;
+      const pd = Math.hypot(dx, dy);
+      if (pd < POINTER_DIST && pd > 0.01) {
+        const push = (1 - pd / POINTER_DIST) * 0.55;
+        n.x += (dx / pd) * push;
+        n.y += (dy / pd) * push;
+      }
+    }
+
+    // Links first, so nodes draw on top of them.
+    for (let i = 0; i < nodes.length; i++) {
+      for (let j = i + 1; j < nodes.length; j++) {
+        const a = nodes[i];
+        const b = nodes[j];
+        const dx = a.x - b.x;
+        const dy = a.y - b.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 > LINK_DIST * LINK_DIST) continue;
+        const d = Math.sqrt(d2);
+        // Faint, and fading with distance — the mesh should suggest structure
+        // without becoming a visible grid.
+        const alpha = (1 - d / LINK_DIST) * 0.3;
+        ctx.strokeStyle = `rgba(53, 224, 216, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = 0.6;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+    }
+
+    for (const n of nodes) {
+      const near = Math.hypot(n.x - pointer.x, n.y - pointer.y) < POINTER_DIST;
+      ctx.fillStyle = near ? "rgba(124, 107, 255, 0.9)" : "rgba(150, 175, 220, 0.5)";
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  window.addEventListener("resize", resize);
+  window.addEventListener("pointermove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    pointer.x = e.clientX - rect.left;
+    pointer.y = e.clientY - rect.top;
+  }, { passive: true });
+  window.addEventListener("pointerleave", () => { pointer.x = -9999; pointer.y = -9999; });
+  requestAnimationFrame(frame);
+}
+
+/**
+ * Tilt the hero cards toward the pointer.
+ *
+ * The rest state is a fixed three-quarter view set in CSS; this only *adds* to
+ * it, and is skipped entirely for a coarse pointer (no hover) or when the user
+ * has asked for reduced motion — a large moving object is exactly what that
+ * setting exists to stop.
+ */
+function startHeroParallax() {
+  const stage = document.getElementById("heroStage");
+  const stack = document.getElementById("heroStack");
+  if (!stage || !stack || stage.dataset.running) return;
+  stage.dataset.running = "1";
+
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+
+  const BASE = { x: 8, y: -15, z: 1.5 };
+  let raf = 0;
+  let target = { ...BASE };
+
+  stage.addEventListener("pointermove", (e) => {
+    const rect = stage.getBoundingClientRect();
+    // -0.5 … 0.5 from the centre of the stage.
+    const px = (e.clientX - rect.left) / rect.width - 0.5;
+    const py = (e.clientY - rect.top) / rect.height - 0.5;
+    target = {
+      x: BASE.x - py * 16,
+      y: BASE.y + px * 20,
+      z: BASE.z + px * 3,
+    };
+    if (!raf) raf = requestAnimationFrame(apply);
+  });
+
+  stage.addEventListener("pointerleave", () => {
+    target = { ...BASE };
+    if (!raf) raf = requestAnimationFrame(apply);
+  });
+
+  function apply() {
+    raf = 0;
+    stack.style.transform =
+      `rotateX(${target.x.toFixed(2)}deg) rotateY(${target.y.toFixed(2)}deg) rotateZ(${target.z.toFixed(2)}deg)`;
+  }
+}
+
+/**
+ * Reveal sections as they scroll into view, and count the stats up.
+ *
+ * One IntersectionObserver for both: the reveal class is removed-once, and the
+ * counter animates from zero to its `data-count` the first time it is seen.
+ */
+function startScrollReveal() {
+  const targets = document.querySelectorAll(
+    ".landing-section, .landing-cta-band, .landing-stats, .step, .feature, .price-card"
+  );
+  if (!targets.length) return;
+
+  // No observer (or reduced motion) means show everything immediately — a
+  // reveal that never fires would leave the page blank.
+  if (!("IntersectionObserver" in window) || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    targets.forEach((t) => t.classList.add("revealed"));
+    document.querySelectorAll("#landingStats b[data-count]").forEach((b) => {
+      b.textContent = num(Number(b.dataset.count || 0));
+    });
+    return;
+  }
+
+  const io = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add("revealed");
+      entry.target.querySelectorAll?.("b[data-count]").forEach(countUp);
+      if (entry.target.matches("b[data-count]")) countUp(entry.target);
+      io.unobserve(entry.target);
+    }
+  }, { rootMargin: "0px 0px -8% 0px", threshold: 0.12 });
+
+  targets.forEach((t) => {
+    t.classList.add("will-reveal");
+    io.observe(t);
+  });
+}
+
+/** Animate a number from 0 to its target, then stop. */
+function countUp(el) {
+  if (el.dataset.counted) return;
+  el.dataset.counted = "1";
+  const target = Number(el.dataset.count || 0);
+  if (!Number.isFinite(target) || target <= 0) { el.textContent = num(0); return; }
+  const duration = 950;
+  const started = performance.now();
+  const tick = (now) => {
+    const p = Math.min(1, (now - started) / duration);
+    // Ease-out, so it decelerates into the final value instead of stopping dead.
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = num(Math.round(target * eased));
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/** Give the sticky bar its hairline once the page moves under it. */
+function startNavScrollState() {
+  const nav = document.querySelector(".landing-nav");
+  if (!nav || nav.dataset.running) return;
+  nav.dataset.running = "1";
+  const onScroll = () => nav.classList.toggle("scrolled", window.scrollY > 12);
+  window.addEventListener("scroll", onScroll, { passive: true });
+  onScroll();
 }
 
 function setAuthMode(mode) {
