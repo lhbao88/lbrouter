@@ -569,8 +569,10 @@ function startLandingMotion() {
  * paths between endpoints — and the pointer pushes the nodes, so the page feels
  * responsive without any element moving under the cursor.
  *
- * Colours are read from the stylesheet's custom properties at start, so the
- * canvas matches the palette rather than duplicating it.
+ * Colours are read from the stylesheet's custom properties — not hardcoded —
+ * because the landing is themed: on a light stage the signal cyan is invisible,
+ * and the whole field has to come back darker. Reading the tokens means the
+ * canvas follows the theme switch with no second palette to keep in sync.
  */
 function startNodeField() {
   const canvas = document.getElementById("landingCanvas");
@@ -579,6 +581,37 @@ function startNodeField() {
 
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
+
+  /**
+   * Resolve a CSS colour token to `r, g, b` so the alpha can be varied per
+   * line. Reading through a probe element is what gets the *computed* value:
+   * `getComputedStyle` on a custom property returns the token's text, which for
+   * `color-mix(...)` is not a colour a canvas can use.
+   */
+  const probe = document.createElement("span");
+  probe.style.display = "none";
+  document.body.appendChild(probe);
+  function tokenRgb(name, fallback) {
+    probe.style.color = `var(${name})`;
+    const resolved = getComputedStyle(probe).color;
+    const m = resolved.match(/(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/);
+    return m ? `${m[1]}, ${m[2]}, ${m[3]}` : fallback;
+  }
+
+  let signal = "53, 224, 216";
+  let violet = "124, 107, 255";
+  let node = "150, 175, 220";
+  function readPalette() {
+    signal = tokenRgb("--stage-signal", signal);
+    violet = tokenRgb("--stage-violet", violet);
+    node = tokenRgb("--stage-node", node);
+  }
+  readPalette();
+  // Re-read when the theme changes, so a switch mid-session repaints rather
+  // than leaving a cyan mesh on a light page.
+  new MutationObserver(readPalette).observe(document.documentElement, {
+    attributes: true, attributeFilter: ["data-theme"],
+  });
 
   // Density is tied to area, capped so a large monitor does not get a swarm.
   let nodes = [];
@@ -647,7 +680,7 @@ function startNodeField() {
         // Faint, and fading with distance — the mesh should suggest structure
         // without becoming a visible grid.
         const alpha = (1 - d / LINK_DIST) * 0.3;
-        ctx.strokeStyle = `rgba(53, 224, 216, ${alpha.toFixed(3)})`;
+        ctx.strokeStyle = `rgba(${signal}, ${alpha.toFixed(3)})`;
         ctx.lineWidth = 0.6;
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
@@ -658,7 +691,7 @@ function startNodeField() {
 
     for (const n of nodes) {
       const near = Math.hypot(n.x - pointer.x, n.y - pointer.y) < POINTER_DIST;
-      ctx.fillStyle = near ? "rgba(124, 107, 255, 0.9)" : "rgba(150, 175, 220, 0.5)";
+      ctx.fillStyle = near ? `rgba(${violet}, 0.9)` : `rgba(${node}, 0.5)`;
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
       ctx.fill();

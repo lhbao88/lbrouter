@@ -138,21 +138,82 @@ a, .linklike {
 
 /* ── Landing ─────────────────────────────────────────────────────────── */
 
-/* The landing is a dark stage in both themes — it is the shopfront, and a
- * near-black canvas is what makes the signal colour and the glass panels read
- * as depth. Its own palette is scoped here so the light theme still applies to
- * every signed-in page. */
+/*
+ * The landing is themed like every other page — the switch in the header
+ * changes the whole thing, not just the bar it sits in.
+ *
+ * It runs on its own set of variables rather than the app's `--ink-*` scale
+ * because a landing has different needs: a translucent glass panel, a hairline
+ * that reads over a moving canvas, and a body colour that has to stay legible
+ * over both. Defining them here, and redefining them under
+ * `[data-theme="light"] .landing` below, means every rule in this section is
+ * written once against a name instead of being duplicated per theme.
+ *
+ * The values are still *chosen* per theme rather than mechanically inverted: a
+ * near-black stage is what makes the signal colour and the glass read as depth,
+ * and the light version keeps a deeper canvas tint than the signed-in pages so
+ * the same composition survives on paper.
+ */
 .landing {
   --stage-bg: #06080f;
+  --stage-bg-2: #0b1020;
   --stage-panel: rgba(18, 24, 42, 0.55);
+  --stage-panel-solid: #0e1424;
   --stage-line: rgba(120, 140, 190, 0.16);
   --stage-line-strong: rgba(140, 165, 220, 0.28);
+  --stage-text: #eaeefb;
+  --stage-dim: #9aa6c8;
+  --stage-faint: #67739a;
+  --stage-nav: rgba(6, 8, 15, 0.6);
+  --stage-nav-solid: rgba(6, 8, 15, 0.86);
+  --stage-signal: #35e0d8;
+  --stage-violet: #7c6bff;
+  --stage-ink: #04201f;
+  --stage-wash: rgba(255, 255, 255, 0.03);
+  --stage-wash-strong: rgba(255, 255, 255, 0.055);
+  --stage-shadow: 0 30px 70px -30px rgba(0, 0, 0, 0.9);
+  --stage-node: rgba(150, 175, 220, 0.5);
+  --stage-amber: #f5b544;
+  --stage-rose: #ff6b81;
   color-scheme: dark;
   min-height: 100vh;
   position: relative;
   overflow-x: hidden;
   background: var(--stage-bg);
-  color: #eaeefb;
+  color: var(--stage-text);
+}
+
+/*
+ * The light stage.
+ *
+ * Not a plain inversion: on white, a translucent white panel disappears, so the
+ * glass becomes a *solid* pale panel with a visible border, and the shadows
+ * that gave depth on black are replaced by a much softer lift. The accent
+ * colours deepen the same way they do elsewhere in the light theme, since
+ * #35e0d8 as text on white is barely legible.
+ */
+[data-theme="light"] .landing {
+  --stage-bg: #f6f8fd;
+  --stage-bg-2: #eef2fa;
+  --stage-panel: rgba(255, 255, 255, 0.78);
+  --stage-panel-solid: #ffffff;
+  --stage-line: rgba(19, 26, 46, 0.1);
+  --stage-line-strong: rgba(19, 26, 46, 0.16);
+  --stage-text: #131a2e;
+  --stage-dim: #59637a;
+  --stage-faint: #8b93a7;
+  --stage-nav: rgba(246, 248, 253, 0.72);
+  --stage-nav-solid: rgba(246, 248, 253, 0.92);
+  --stage-signal: #0f9d96;
+  --stage-violet: #5b48e0;
+  --stage-ink: #ffffff;
+  --stage-wash: rgba(19, 26, 46, 0.025);
+  --stage-wash-strong: rgba(19, 26, 46, 0.05);
+  --stage-shadow: 0 30px 60px -34px rgba(19, 26, 46, 0.35);
+  --stage-node: rgba(19, 26, 46, 0.34);
+  --stage-amber: #b45309;
+  --stage-rose: #d93b52;
+  color-scheme: light;
 }
 
 /* The animated node field, fixed behind the whole page. */
@@ -177,9 +238,9 @@ a, .linklike {
   z-index: 0;
   pointer-events: none;
   background:
-    radial-gradient(58vw 44vw at 78% 6%, rgba(53, 224, 216, 0.15), transparent 62%),
-    radial-gradient(52vw 42vw at 12% 78%, rgba(124, 107, 255, 0.14), transparent 60%),
-    radial-gradient(40vw 30vw at 50% 120%, rgba(53, 224, 216, 0.07), transparent 60%);
+    radial-gradient(58vw 44vw at 78% 6%, color-mix(in srgb, var(--stage-signal) 15%, transparent), transparent 62%),
+    radial-gradient(52vw 42vw at 12% 78%, color-mix(in srgb, var(--stage-violet) 14%, transparent), transparent 60%),
+    radial-gradient(40vw 30vw at 50% 120%, color-mix(in srgb, var(--stage-signal) 7%, transparent), transparent 60%);
   filter: blur(10px);
   animation: aurora 26s ease-in-out infinite alternate;
 }
@@ -198,16 +259,16 @@ a, .linklike {
   padding: 0.9rem clamp(1rem, 5vw, 4rem);
   border-bottom: 1px solid transparent;
   position: sticky; top: 0; z-index: 40;
-  background: rgba(6, 8, 15, 0.6);
+  background: var(--stage-nav);
   backdrop-filter: blur(14px) saturate(140%);
   transition: border-color 0.3s, background 0.3s;
 }
 /* The hairline only appears once the page has scrolled under the bar. */
-.landing-nav.scrolled { border-bottom-color: var(--stage-line); background: rgba(6, 8, 15, 0.86); }
+.landing-nav.scrolled { border-bottom-color: var(--stage-line); background: var(--stage-nav-solid); }
 .landing-brand { display: flex; align-items: center; gap: 0.6rem; font-family: var(--font-display); font-weight: 700; font-size: 1.15rem; letter-spacing: -0.02em; }
 .landing-links { display: flex; align-items: center; gap: 1.4rem; }
-.landing-links a { color: #9aa6c8; font-size: 14px; transition: color 0.15s; }
-.landing-links a:hover { color: #eaeefb; }
+.landing-links a { color: var(--stage-dim); font-size: 14px; transition: color 0.15s; }
+.landing-links a:hover { color: var(--stage-text); }
 @media (max-width: 900px) {
   .landing-links { gap: 0.6rem; }
   .landing-links a { display: none; }
@@ -230,25 +291,25 @@ a, .linklike {
 
 .hero-eyebrow {
   display: inline-flex; align-items: center; gap: 0.5rem;
-  font-size: 12.5px; color: #9aa6c8;
+  font-size: 12.5px; color: var(--stage-dim);
   border: 1px solid var(--stage-line);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--stage-wash);
   border-radius: 999px;
   padding: 0.32rem 0.8rem 0.32rem 0.6rem;
   margin: 0 0 1.4rem;
   backdrop-filter: blur(6px);
 }
-.hero-eyebrow b { color: #35e0d8; font-variant-numeric: tabular-nums; }
+.hero-eyebrow b { color: var(--stage-signal); font-variant-numeric: tabular-nums; }
 .pulse-dot {
   width: 7px; height: 7px; border-radius: 50%;
-  background: #35e0d8;
-  box-shadow: 0 0 0 0 rgba(53, 224, 216, 0.6);
+  background: var(--stage-signal);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--stage-signal) 0.6%, transparent);
   animation: pulse 2.4s ease-out infinite;
 }
 @keyframes pulse {
-  0% { box-shadow: 0 0 0 0 rgba(53, 224, 216, 0.5); }
-  70% { box-shadow: 0 0 0 9px rgba(53, 224, 216, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(53, 224, 216, 0); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--stage-signal) 0.5%, transparent); }
+  70% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--stage-signal) 0%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--stage-signal) 0%, transparent); }
 }
 
 .landing-hero-copy h1 {
@@ -260,18 +321,18 @@ a, .linklike {
 /* A static gradient is enough for the accent line; the animated sheen is
  * reserved for the button, where it signals the primary action. */
 .grad-text {
-  background: linear-gradient(100deg, #35e0d8 0%, #7c6bff 55%, #35e0d8 100%);
+  background: linear-gradient(100deg, var(--stage-signal) 0%, var(--stage-violet) 55%, var(--stage-signal) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
-.hero-lead { color: #9aa6c8; font-size: clamp(1rem, 1.4vw, 1.15rem); max-width: 34rem; margin: 0 0 1.9rem; line-height: 1.65; }
+.hero-lead { color: var(--stage-dim); font-size: clamp(1rem, 1.4vw, 1.15rem); max-width: 34rem; margin: 0 0 1.9rem; line-height: 1.65; }
 .landing-cta { display: flex; gap: 0.8rem; flex-wrap: wrap; align-items: center; }
 
 /* The one element allowed to glow. */
 .btn-glow {
   position: relative;
-  box-shadow: 0 0 0 1px rgba(53, 224, 216, 0.4), 0 12px 40px -12px rgba(53, 224, 216, 0.55);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage-signal) 0.4%, transparent), 0 12px 40px -12px color-mix(in srgb, var(--stage-signal) 0.55%, transparent);
   overflow: hidden;
 }
 .btn-glow::after {
@@ -282,14 +343,14 @@ a, .linklike {
   animation: sheen 4.5s ease-in-out infinite;
 }
 @keyframes sheen { 0%, 55% { transform: translateX(-120%); } 85%, 100% { transform: translateX(120%); } }
-.btn-glow:hover { box-shadow: 0 0 0 1px rgba(53, 224, 216, 0.7), 0 16px 50px -12px rgba(53, 224, 216, 0.7); }
+.btn-glow:hover { box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage-signal) 0.7%, transparent), 0 16px 50px -12px color-mix(in srgb, var(--stage-signal) 0.7%, transparent); }
 
 .hero-points { list-style: none; display: flex; flex-wrap: wrap; gap: 0.5rem 1.4rem; padding: 0; margin: 1.5rem 0 0; }
-.hero-points li { position: relative; padding-left: 1.2rem; color: #67739a; font-size: 13px; }
+.hero-points li { position: relative; padding-left: 1.2rem; color: var(--stage-faint); font-size: 13px; }
 .hero-points li::before {
   content: ""; position: absolute; left: 0; top: 0.45em;
   width: 5px; height: 9px;
-  border-right: 1.6px solid #35e0d8; border-bottom: 1.6px solid #35e0d8;
+  border-right: 1.6px solid var(--stage-signal); border-bottom: 1.6px solid var(--stage-signal);
   transform: rotate(42deg);
 }
 
@@ -314,7 +375,7 @@ a, .linklike {
   position: absolute;
   inset: 8% 4% 8% 12%;
   border-radius: 50%;
-  background: radial-gradient(circle at 40% 35%, rgba(53, 224, 216, 0.22), transparent 58%);
+  background: radial-gradient(circle at 40% 35%, color-mix(in srgb, var(--stage-signal) 0.22%, transparent), transparent 58%);
   filter: blur(28px);
   z-index: 0;
 }
@@ -331,7 +392,7 @@ a, .linklike {
   background: var(--stage-panel);
   backdrop-filter: blur(16px) saturate(150%);
   border-radius: 16px;
-  box-shadow: 0 30px 70px -30px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--stage-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 /* Each card floats on its own plane. The translateZ values are what make the
  * depth real once the stack is rotated. */
@@ -368,49 +429,49 @@ a, .linklike {
 
 .hero-card-bar { display: flex; align-items: center; gap: 0.35rem; margin-bottom: 0.75rem; }
 .hero-card-bar span[class^="dot-"] { width: 9px; height: 9px; border-radius: 50%; }
-.dot-r { background: #ff6b81; } .dot-a { background: #f5b544; } .dot-g { background: #35e0d8; }
-.hero-card-title { margin-left: 0.5rem; font-size: 11.5px; color: #67739a; letter-spacing: 0.04em; text-transform: uppercase; }
+.dot-r { background: var(--stage-rose); } .dot-a { background: var(--stage-amber); } .dot-g { background: var(--stage-signal); }
+.hero-card-title { margin-left: 0.5rem; font-size: 11.5px; color: var(--stage-faint); letter-spacing: 0.04em; text-transform: uppercase; }
 
 .hero-card-code pre {
   font-family: var(--font-mono); font-size: 12.4px; line-height: 1.75;
-  color: #35e0d8; margin: 0; overflow-x: auto; white-space: pre;
+  color: var(--stage-signal); margin: 0; overflow-x: auto; white-space: pre;
 }
 
 .route-row { display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.8rem; }
 .route-node {
-  font-size: 11.5px; color: #eaeefb;
+  font-size: 11.5px; color: var(--stage-text);
   border: 1px solid var(--stage-line-strong);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--stage-wash-strong);
   border-radius: 7px; padding: 0.25rem 0.55rem;
   white-space: nowrap;
 }
-.route-node-hub { color: #04201f; background: #35e0d8; border-color: #35e0d8; font-weight: 600; }
+.route-node-hub { color: var(--stage-ink); background: var(--stage-signal); border-color: var(--stage-signal); font-weight: 600; }
 .route-line { flex: 1; height: 1px; background: var(--stage-line-strong); position: relative; overflow: hidden; }
 /* The travelling pulse is the "request in flight" cue. */
 .route-line i {
   position: absolute; top: -1px; left: 0;
   width: 34%; height: 3px; border-radius: 2px;
-  background: linear-gradient(90deg, transparent, #35e0d8, transparent);
+  background: linear-gradient(90deg, transparent, var(--stage-signal), transparent);
   animation: travel 2.2s linear infinite;
 }
 @keyframes travel { from { transform: translateX(-120%); } to { transform: translateX(420%); } }
 
 .route-spokes { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; }
-.spoke { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 11.5px; color: #9aa6c8; }
+.spoke { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 11.5px; color: var(--stage-dim); }
 .spoke-dot { width: 6px; height: 6px; border-radius: 50%; }
-.spoke-dot.ok { background: #35e0d8; }
-.spoke-dot.warn { background: #f5b544; }
+.spoke-dot.ok { background: var(--stage-signal); }
+.spoke-dot.warn { background: var(--stage-amber); }
 
-.meter-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; color: #67739a; }
-.meter-value { font-family: var(--font-display); font-weight: 700; font-size: 1.25rem; color: #35e0d8; font-variant-numeric: tabular-nums; }
+.meter-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--stage-faint); }
+.meter-value { font-family: var(--font-display); font-weight: 700; font-size: 1.25rem; color: var(--stage-signal); font-variant-numeric: tabular-nums; }
 .meter-spark .sparkline { height: 22px; gap: 2px; }
 /* The stage is dark in both themes, so the sparkline's own tokens have to be
  * restated here — the shared component reads the page palette, which is light
  * when the visitor has chosen light. */
-.landing .sparkline .bar { background: rgba(150, 175, 220, 0.22); }
-.landing .sparkline .bar.has-value { background: #35e0d8; }
-.landing .sparkline:hover .bar { background: rgba(150, 175, 220, 0.34); }
-.landing .sparkline .bar:hover { background: #7c6bff; }
+.landing .sparkline .bar { background: color-mix(in srgb, var(--stage-node) 40%, transparent); }
+.landing .sparkline .bar.has-value { background: var(--stage-signal); }
+.landing .sparkline:hover .bar { background: color-mix(in srgb, var(--stage-node) 60%, transparent); }
+.landing .sparkline .bar:hover { background: var(--stage-violet); }
 
 /* ── Stats band ──────────────────────────────────────────────────────── */
 
@@ -427,7 +488,7 @@ a, .linklike {
   display: grid; gap: 0.25rem;
   padding: 1.2rem 1.4rem;
   border: 1px solid var(--stage-line);
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--stage-wash);
   backdrop-filter: blur(8px);
 }
 .stat-cell:first-child { border-radius: 14px 0 0 14px; }
@@ -441,10 +502,10 @@ a, .linklike {
 .stat-cell b {
   font-family: var(--font-display); font-weight: 800;
   font-size: clamp(1.5rem, 2.6vw, 2.1rem);
-  letter-spacing: -0.03em; color: #eaeefb;
+  letter-spacing: -0.03em; color: var(--stage-text);
   font-variant-numeric: tabular-nums; line-height: 1;
 }
-.stat-cell span { font-size: 12.5px; color: #67739a; }
+.stat-cell span { font-size: 12.5px; color: var(--stage-faint); }
 
 /* ── Scroll reveal ───────────────────────────────────────────────────── */
 
@@ -473,7 +534,7 @@ a, .linklike {
   letter-spacing: -0.03em; line-height: 1.1;
   margin: 0 0 0.6rem;
 }
-.section-sub { color: #9aa6c8; font-size: clamp(0.95rem, 1.3vw, 1.05rem); margin: 0 0 2.2rem; max-width: 44rem; }
+.section-sub { color: var(--stage-dim); font-size: clamp(0.95rem, 1.3vw, 1.05rem); margin: 0 0 2.2rem; max-width: 44rem; }
 
 /* ── How it works ────────────────────────────────────────────────────── */
 
@@ -483,41 +544,41 @@ a, .linklike {
   position: relative;
   border: 1px solid var(--stage-line);
   border-radius: 16px;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012));
+  background: linear-gradient(160deg, var(--stage-wash-strong), var(--stage-wash));
   padding: 1.5rem 1.4rem;
   backdrop-filter: blur(10px);
   transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.35s;
 }
 /* A gentle lift on hover — the same 3D idea as the hero, at card scale. */
-.step:hover { transform: translateY(-5px); border-color: rgba(53, 224, 216, 0.4); }
+.step:hover { transform: translateY(-5px); border-color: color-mix(in srgb, var(--stage-signal) 0.4%, transparent); }
 .step-num {
   display: grid; place-items: center;
   width: 2.1rem; height: 2.1rem; margin-bottom: 0.9rem;
   border-radius: 10px;
   font-family: var(--font-display); font-weight: 800; font-size: 0.95rem;
-  color: #04201f; background: #35e0d8;
-  box-shadow: 0 8px 24px -10px rgba(53, 224, 216, 0.8);
+  color: var(--stage-ink); background: var(--stage-signal);
+  box-shadow: 0 8px 24px -10px color-mix(in srgb, var(--stage-signal) 0.8%, transparent);
 }
 .step h3 { font-size: 1.05rem; margin: 0 0 0.45rem; }
-.step p { color: #9aa6c8; font-size: 14px; margin: 0; line-height: 1.6; }
+.step p { color: var(--stage-dim); font-size: 14px; margin: 0; line-height: 1.6; }
 
 .landing-code-split { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 @media (max-width: 820px) { .landing-code-split { grid-template-columns: 1fr; } }
 .code-pane {
   border: 1px solid var(--stage-line);
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--stage-wash);
   padding: 1.1rem 1.2rem;
   backdrop-filter: blur(8px);
 }
-.code-pane-after { border-color: rgba(53, 224, 216, 0.32); background: rgba(53, 224, 216, 0.05); }
-.code-pane-label { margin: 0 0 0.7rem; font-size: 11px; letter-spacing: 0.09em; text-transform: uppercase; color: #67739a; }
-.code-pane-after .code-pane-label { color: #35e0d8; }
+.code-pane-after { border-color: color-mix(in srgb, var(--stage-signal) 0.32%, transparent); background: color-mix(in srgb, var(--stage-signal) 0.05%, transparent); }
+.code-pane-label { margin: 0 0 0.7rem; font-size: 11px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--stage-faint); }
+.code-pane-after .code-pane-label { color: var(--stage-signal); }
 .code-pane pre {
   margin: 0; font-family: var(--font-mono); font-size: 12.4px; line-height: 1.75;
-  color: #9aa6c8; white-space: pre-wrap; word-break: break-word;
+  color: var(--stage-dim); white-space: pre-wrap; word-break: break-word;
 }
-.code-pane-after pre { color: #35e0d8; }
+.code-pane-after pre { color: var(--stage-signal); }
 
 /* ── Provider marquee ────────────────────────────────────────────────── */
 
@@ -534,14 +595,14 @@ a, .linklike {
 .provider-chip {
   display: inline-flex; align-items: center; gap: 0.5rem;
   border: 1px solid var(--stage-line);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--stage-wash);
   border-radius: 999px;
   padding: 0.5rem 1rem;
-  font-size: 13px; color: #9aa6c8;
+  font-size: 13px; color: var(--stage-dim);
   white-space: nowrap;
 }
-.provider-chip b { color: #eaeefb; font-weight: 600; }
-.provider-chip .chip-dot { width: 7px; height: 7px; border-radius: 50%; background: #35e0d8; box-shadow: 0 0 8px rgba(53, 224, 216, 0.7); }
+.provider-chip b { color: var(--stage-text); font-weight: 600; }
+.provider-chip .chip-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--stage-signal); box-shadow: 0 0 8px color-mix(in srgb, var(--stage-signal) 0.7%, transparent); }
 
 /* ── Features ────────────────────────────────────────────────────────── */
 
@@ -551,22 +612,22 @@ a, .linklike {
 .feature {
   border: 1px solid var(--stage-line);
   border-radius: 16px;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.012));
+  background: linear-gradient(160deg, var(--stage-wash-strong), var(--stage-wash));
   padding: 1.4rem;
   backdrop-filter: blur(10px);
   transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.35s;
 }
-.feature:hover { transform: translateY(-5px); border-color: rgba(53, 224, 216, 0.4); }
+.feature:hover { transform: translateY(-5px); border-color: color-mix(in srgb, var(--stage-signal) 0.4%, transparent); }
 .feature-icon {
   display: grid; place-items: center;
   width: 2.3rem; height: 2.3rem; margin-bottom: 0.9rem;
   border-radius: 11px;
-  border: 1px solid rgba(53, 224, 216, 0.3);
-  background: rgba(53, 224, 216, 0.1);
+  border: 1px solid color-mix(in srgb, var(--stage-signal) 0.3%, transparent);
+  background: color-mix(in srgb, var(--stage-signal) 0.1%, transparent);
 }
-.feature-icon svg { width: 19px; height: 19px; fill: none; stroke: #35e0d8; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.feature-icon svg { width: 19px; height: 19px; fill: none; stroke: var(--stage-signal); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 .feature h3 { font-size: 1.05rem; margin: 0 0 0.45rem; }
-.feature p { color: #9aa6c8; font-size: 14px; margin: 0; line-height: 1.6; }
+.feature p { color: var(--stage-dim); font-size: 14px; margin: 0; line-height: 1.6; }
 
 /* ── Pricing ─────────────────────────────────────────────────────────── */
 
@@ -574,16 +635,16 @@ a, .linklike {
 .price-card {
   border: 1px solid var(--stage-line);
   border-radius: 16px;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.015));
+  background: linear-gradient(160deg, var(--stage-wash-strong), var(--stage-wash));
   padding: 1.3rem;
   backdrop-filter: blur(10px);
   transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.35s;
 }
-.price-card:hover { transform: translateY(-5px); border-color: rgba(53, 224, 216, 0.4); }
+.price-card:hover { transform: translateY(-5px); border-color: color-mix(in srgb, var(--stage-signal) 0.4%, transparent); }
 .price-card h3 { font-size: 1.05rem; margin: 0 0 0.3rem; }
 .price-card .price-amount { font-family: var(--font-display); font-weight: 700; font-size: 1.25rem; margin-top: 0.9rem; }
-.price-card .muted { color: #9aa6c8; font-size: 13px; }
-.pricing-note { color: #67739a; font-size: 13px; margin: 1.4rem 0 0; max-width: 46rem; }
+.price-card .muted { color: var(--stage-dim); font-size: 13px; }
+.pricing-note { color: var(--stage-faint); font-size: 13px; margin: 1.4rem 0 0; max-width: 46rem; }
 
 /* ── FAQ ─────────────────────────────────────────────────────────────── */
 
@@ -592,14 +653,14 @@ a, .linklike {
 .faq {
   border: 1px solid var(--stage-line);
   border-radius: 13px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--stage-wash);
   padding: 0.2rem 1.1rem;
   backdrop-filter: blur(8px);
 }
 .faq summary {
   cursor: pointer;
   padding: 0.95rem 0;
-  font-weight: 500; font-size: 14.5px; color: #eaeefb;
+  font-weight: 500; font-size: 14.5px; color: var(--stage-text);
   list-style: none;
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
 }
@@ -607,13 +668,13 @@ a, .linklike {
 .faq summary::after {
   content: "+";
   flex: none;
-  font-size: 1.15rem; color: #35e0d8;
+  font-size: 1.15rem; color: var(--stage-signal);
   transition: transform 0.25s;
 }
 .faq[open] summary::after { transform: rotate(45deg); }
-.faq p { color: #9aa6c8; font-size: 13.5px; line-height: 1.65; margin: 0 0 1rem; }
-.faq code { font-family: var(--font-mono); font-size: 0.9em; color: #35e0d8; }
-.faq a { color: #35e0d8; }
+.faq p { color: var(--stage-dim); font-size: 13.5px; line-height: 1.65; margin: 0 0 1rem; }
+.faq code { font-family: var(--font-mono); font-size: 0.9em; color: var(--stage-signal); }
+.faq a { color: var(--stage-signal); }
 
 /* ── Closing band ────────────────────────────────────────────────────── */
 
@@ -629,20 +690,20 @@ a, .linklike {
   font-size: clamp(1.8rem, 4vw, 2.8rem); letter-spacing: -0.03em;
   margin: 0 0 0.6rem;
 }
-.landing-cta-band p { color: #9aa6c8; margin: 0 0 1.8rem; }
+.landing-cta-band p { color: var(--stage-dim); margin: 0 0 1.8rem; }
 
 /* ── Footer ──────────────────────────────────────────────────────────── */
 
 .landing-foot {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem;
   padding: 1.6rem clamp(1rem, 5vw, 4rem); border-top: 1px solid var(--stage-line);
-  color: #67739a; font-size: 13px;
+  color: var(--stage-faint); font-size: 13px;
   max-width: 1240px; margin: 0 auto;
 }
-.foot-brand { display: flex; align-items: center; gap: 0.55rem; font-family: var(--font-display); font-weight: 700; color: #eaeefb; }
+.foot-brand { display: flex; align-items: center; gap: 0.55rem; font-family: var(--font-display); font-weight: 700; color: var(--stage-text); }
 .landing-foot nav { display: flex; gap: 1.2rem; flex-wrap: wrap; }
-.landing-foot a { color: #67739a; }
-.landing-foot a:hover { color: #eaeefb; }
+.landing-foot a { color: var(--stage-faint); }
+.landing-foot a:hover { color: var(--stage-text); }
 
 /*
  * Motion and depth are dropped on small screens and for anyone who has asked
@@ -1645,7 +1706,6 @@ body { background:
 }
 
 /* Sticky chrome is translucent over the canvas, so it needs the light wash. */
-[data-theme="light"] .landing-nav { background: rgba(255, 255, 255, 0.82); }
 
 /* On white, a shadow is a smudge — hold the modal down with the overlay
  * instead, and let toasts keep a much softer lift. */
