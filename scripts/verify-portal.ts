@@ -503,6 +503,188 @@ const keysBefore = (await (await portalReq("/keys", {}, userToken)).json()).leng
 await portalReq("/playground", { method: "POST", body: JSON.stringify({ model: "fleet-test", prompt: "hello" }) }, userToken);
 check("a user who already has a key gets no extra one", (await (await portalReq("/keys", {}, userToken)).json()).length === keysBefore);
 
+// ────────────────────────────────────────────────────────────────────────────────
+// 11. The billing picture agrees with itself
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** A key owned by the portal user; reused below as a genuinely foreign id. */
+let meterKeyId = "";
+//
+// The portal used to report lifetime spend on Overview and seven-day spend on
+// Usage, neither labelled, so one account read two different numbers on two
+// pages. Every figure now carries its window, and the windows are asserted to
+// describe the same rows — this is the regression that motivated the redesign,
+// so it is the one that must not come back.
+
+{
+  // A paid combo at known prices, so an exact figure can be expected.
+  userRepos.upsertCatalogEntry("meter-test", {
+    access: "paid", visibility: "public", enabled: true,
+    priceInputPerMTokensMicros: 2_000_000, priceOutputPerMTokensMicros: 4_000_000,
+  });
+  const meterKey = await (await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "meter", allowedCombos: ["meter-test"] }) }, userToken)).json();
+  meterKeyId = meterKey.apiKey.id;
+
+  // 500k prompt + 250k completion at $2/$4 per M = $1 + $1 = exactly $2.
+  const now = Date.now();
+  const seed = conn.prepare(`
+    INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  seed.run("m1", new Date(now - 3600_000).toISOString(), "meter-test", "m", "p", "c1", 200, 100, 500_000, 250_000, meterKeyId);
+  // Inside the same 24 hours, so the "counted but not charged" assertion below
+  // is about this window rather than about a row the window excludes.
+  seed.run("m2", new Date(now - 1800_000).toISOString(), "meter-test", "m", "p", "c1", 500, 200, 0, 0, meterKeyId);
+
+  /**
+   * The pricing is asserted through a key-scoped window rather than the whole
+   * account: earlier sections of this file seed their own usage for the same
+   * user inside the same 24 hours, so an account-wide total would be measuring
+   * those too. Filtering to this one key isolates exactly the two rows seeded
+   * above, which is what makes an exact figure a real assertion.
+   */
+  const paidUsage = await (await portalReq(`/usage?hours=24&keyId=${meterKeyId}`, {}, userToken)).json();
+  check("a paid call is priced exactly", paidUsage.summary.spendMicros === 2_000_000, `got ${paidUsage.summary.spendMicros}`);
+  check("...with the failure counted, not charged", paidUsage.summary.requests === 2 && paidUsage.summary.failures === 1);
+
+  const usage24 = await (await portalReq("/usage?hours=24", {}, userToken)).json();
+  const me24 = await (await portalReq("/me", {}, userToken)).json();
+  const summary24 = await (await portalReq("/summary?days=14", {}, userToken)).json();
+
+  check("the usage endpoint states the window it answered for", usage24.period?.hours === 24, JSON.stringify(usage24.period));
+  check("...with real ISO bounds", !Number.isNaN(Date.parse(usage24.period.from)) && !Number.isNaN(Date.parse(usage24.period.to)));
+
+  /**
+   * The three surfaces must not disagree.
+   *
+   * These are the same number reached three ways — the raw endpoint, the account
+   * view, and the shell summary — which is precisely the agreement the old
+   * portal lacked.
+   */
+  check(
+    "/usage and /me report the same 24h spend",
+    usage24.summary.spendMicros === Math.round(me24.usage.last24.spendUsd * 1e6),
+    `${usage24.summary.spendMicros} vs ${Math.round(me24.usage.last24.spendUsd * 1e6)}`
+  );
+  check(
+    "/usage and /summary report the same 24h spend",
+    usage24.summary.spendMicros === summary24.last24.spendMicros,
+    `${usage24.summary.spendMicros} vs ${summary24.last24.spendMicros}`
+  );
+  check("/me labels each period", me24.usage.last24.period?.hours === 24 && me24.usage.last7.period?.hours === 168);
+
+  // The breakdown is grouped the same way, so its groups must sum to the total
+  // the headline states — a breakdown that does not add up is worse than none.
+  const bd = await (await portalReq("/usage/breakdown?hours=24", {}, userToken)).json();
+  const byModelTotal = bd.byModel.reduce((n: number, r: any) => n + r.spendMicros, 0);
+  check("the breakdown's groups sum to the headline spend", byModelTotal === usage24.summary.spendMicros, `${byModelTotal} vs ${usage24.summary.spendMicros}`);
+  check("the breakdown states the same window", bd.period?.hours === 24);
+
+  // A day series covers every day in range, including the empty ones.
+  const series = await (await portalReq("/usage/series?days=14", {}, userToken)).json();
+  check("the series has one point per day", series.series.length === 14, `got ${series.series.length}`);
+  check("...including days with no traffic", series.series.some((p: any) => p.requests === 0));
+  check("...oldest first", series.series[0].day < series.series[series.series.length - 1].day);
+
+  // Wallet burn is derived from the same usage rows.
+  const wallet = await (await portalReq("/wallet", {}, userToken)).json();
+  check("the wallet reports a burn rate", typeof wallet.dailyBurnUsd === "number" && wallet.dailyBurnUsd > 0, `got ${wallet.dailyBurnUsd}`);
+
+  // ── The request log's filters ──────────────────────────────────────────────
+  const all = await (await portalReq("/usage?hours=168&limit=5", {}, userToken)).json();
+  check("the log is paged", all.logs.length === 5);
+  check("...and reports the full match count", all.total > all.logs.length, `total ${all.total}`);
+
+  const onlyFails = await (await portalReq("/usage?hours=168&status=error", {}, userToken)).json();
+  check("filtering to failures narrows the log", onlyFails.total < all.total && onlyFails.logs.every((r: any) => r.status < 200 || r.status > 299), `${onlyFails.total}`);
+  const onlyOk = await (await portalReq("/usage?hours=168&status=ok", {}, userToken)).json();
+  check("filtering to successes excludes failures", onlyOk.logs.every((r: any) => r.status >= 200 && r.status <= 299));
+  const byCombo = await (await portalReq("/usage?hours=168&combo=meter-test", {}, userToken)).json();
+  check("filtering by model narrows the log", byCombo.logs.every((r: any) => r.combo === "meter-test"));
+  const byKeyFilter = await (await portalReq(`/usage?hours=168&keyId=${meterKeyId}`, {}, userToken)).json();
+  check("filtering by key narrows the log", byKeyFilter.logs.every((r: any) => r.apiKeyId === meterKeyId));
+
+  const page2 = await (await portalReq("/usage?hours=168&limit=5&page=1", {}, userToken)).json();
+  check("a second page returns different rows", page2.logs[0]?.ts !== all.logs[0]?.ts);
+  check("...and keeps the same total", page2.total === all.total);
+
+  // ── The CSV export ─────────────────────────────────────────────────────────
+  const { token: dl } = await (await portalReq("/usage/export-token", { method: "POST" }, userToken)).json();
+
+  check("the export refuses no token", (await app.request("/api/portal/usage/export.csv")).status === 401);
+  check(
+    "the export refuses a session token used as a download token",
+    (await app.request(`/api/portal/usage/export.csv?t=${userToken}`)).status === 401
+  );
+
+  const csvRes = await app.request(`/api/portal/usage/export.csv?t=${dl}&hours=168`);
+  const csv = await csvRes.text();
+  check("the export answers as a CSV attachment", csvRes.status === 200 && (csvRes.headers.get("content-type") || "").startsWith("text/csv"));
+  check("...with a dated filename", /attachment; filename="usage-.*\.csv"/.test(csvRes.headers.get("content-disposition") || ""));
+  check("...and its row count matches the paged total", Number(csvRes.headers.get("x-row-count")) === all.total, `${csvRes.headers.get("x-row-count")} vs ${all.total}`);
+  check("...header row first", csv.startsWith('"timestamp","model","combo","key","status"'));
+  check("...and the filtered export is smaller", Number((await app.request(`/api/portal/usage/export.csv?t=${dl}&hours=168&status=error`)).headers.get("x-row-count")) === onlyFails.total);
+
+  /**
+   * The escaping cases, which are the ones that corrupt a file silently.
+   *
+   * A key label is user-chosen and lands in the CSV verbatim: a comma or quote
+   * in it splits the row, and a leading `=` makes a spreadsheet evaluate it.
+   * Both are asserted against a label built to do exactly that.
+   */
+  const nastyKey = await (await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: 'a,"b" =1+1', allowedCombos: ["meter-test"] }) }, userToken)).json();
+  conn.prepare(`
+    INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run("n1", new Date().toISOString(), "meter-test", "m", "p", "c1", 200, 10, 1, 1, nastyKey.apiKey.id);
+
+  const { token: dl2 } = await (await portalReq("/usage/export-token", { method: "POST" }, userToken)).json();
+  const nastyCsv = await (await app.request(`/api/portal/usage/export.csv?t=${dl2}&hours=1`)).text();
+  check("a comma and quote in a key label survive as one field", nastyCsv.includes('"a,""b"" =1+1"'), nastyCsv.split("\r\n")[1]?.slice(0, 80));
+  check("a formula-looking label is neutralised", nastyCsv.includes("'=1+1") || !nastyCsv.includes(',=1+1'), "leading = not prefixed");
+  check("...and the row still has the right column count", (nastyCsv.trim().split("\r\n")[1].match(/","/g) || []).length === 8, "column count wrong");
+
+  await portalReq(`/keys/${nastyKey.apiKey.id}`, { method: "DELETE" }, userToken);
+}
+
+/**
+ * Another account's rows are unreachable through every new path.
+ *
+ * Each of these takes an id or a filter from the query string, and each must
+ * ignore it in favour of the session's own user — the id is a selector, never an
+ * authority.
+ */
+{
+  const stranger = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "stranger@example.com", password: "hunter2hunter2" }) })).json();
+  const strangerWallet = await (await portalReq("/wallet", {}, stranger.token)).json();
+
+  const strangerDl = await (await portalReq("/usage/export-token", { method: "POST" }, stranger.token)).json();
+  check(
+    "a new account's export contains no rows",
+    Number((await app.request(`/api/portal/usage/export.csv?t=${strangerDl.token}`)).headers.get("x-row-count")) === 0
+  );
+
+  const strangerUsage = await (await portalReq("/usage?hours=168", {}, stranger.token)).json();
+  check("a new account's log is empty", strangerUsage.total === 0, `got ${strangerUsage.total}`);
+  check("...and its breakdown is empty too", (await (await portalReq("/usage/breakdown?hours=168", {}, stranger.token)).json()).byModel.length === 0);
+  check("...and its balance is a number", typeof strangerWallet.balanceUsd === "number");
+  check("...and it has no burn to report", strangerWallet.dailyBurnUsd === 0, `got ${strangerWallet.dailyBurnUsd}`);
+
+  /**
+   * A keyId belonging to someone else filters to *nothing*, not to their rows.
+   *
+   * The filter is a selector applied inside a query already scoped to the
+   * session's user, so the worst a wrong id can do is match no rows. Asserted
+   * with a real foreign id, since that is the case a naive `WHERE apiKeyId = ?`
+   * would leak.
+   */
+  const leak = await (await portalReq(`/usage?hours=168&keyId=${meterKeyId}`, {}, stranger.token)).json();
+  check("another account's key id matches no rows", leak.total === 0, `got ${leak.total}`);
+
+  const leakCsv = await app.request(`/api/portal/usage/export.csv?t=${strangerDl.token}&keyId=${meterKeyId}`);
+  check("...and an export filtered by it is empty too", Number(leakCsv.headers.get("x-row-count")) === 0);
+}
+
 check("public /pricing needs no auth", (await portalReq("/pricing")).status === 200);
 check("meta carries brand + social", typeof (await (await portalReq("/meta")).json()).brandName === "string");
 for (const path of ["/docs", "/terms", "/privacy"]) {

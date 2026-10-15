@@ -122,6 +122,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 16");
   }
 
+  if (version < 17) {
+    console.log("Running migration 017...");
+    migration017(db);
+    db.pragma("user_version = 17");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -137,6 +143,20 @@ function runMigrations(db: Database.Database) {
 function migration016(db: Database.Database) {
   addColumn(db, "users", "lowBalanceThresholdMicros", "INTEGER");
   addColumn(db, "users", "lowBalanceNotifiedAt", "TEXT");
+}
+
+/**
+ * A composite index for the portal's per-user range queries.
+ *
+ * A user's usage rows are reached by joining `api_keys` on `userId` and then
+ * filtering `ts` — the shape behind the Usage tab's breakdown, its paged log,
+ * and its CSV export. The two existing single-column indexes (`idx_usage_ts`,
+ * `idx_usage_apikey`) let SQLite use one or the other but not both, so a range
+ * scan for one busy key ended up reading every row that key had ever written.
+ * The pair covers the join key and the range together.
+ */
+function migration017(db: Database.Database) {
+  db.exec("CREATE INDEX IF NOT EXISTS idx_usage_apikey_ts ON usage(apiKeyId, ts)");
 }
 
 /**

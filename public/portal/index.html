@@ -146,16 +146,69 @@
       <span class="logo">br</span>
       <span>brouter</span>
     </div>
+
+    <!--
+      Grouped, because eight equal text buttons carried no signal about which
+      parts of the product belong together. The groups follow what someone is
+      doing — checking on it, building against it, paying for it — rather than
+      the order the endpoints happened to be written in.
+    -->
     <nav class="rail-nav">
-      <button class="nav-item active" data-view="overview">Overview</button>
-      <button class="nav-item" data-view="keys">API keys</button>
-      <button class="nav-item" data-view="catalog">Models</button>
-      <button class="nav-item" data-view="playground">Playground</button>
-      <button class="nav-item" data-view="usage">Usage</button>
-      <button class="nav-item" data-view="wallet">Wallet</button>
-      <button class="nav-item" data-view="referral" id="navReferral" hidden>Referral</button>
-      <button class="nav-item" data-view="settings">Settings</button>
+      <div class="nav-group">
+        <button class="nav-item active" data-view="overview">
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 9.5 6 5.5l3.5 3L14 4"/><path d="M2 13h12"/></svg>
+          <span>Overview</span>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <p class="nav-heading">Build</p>
+        <button class="nav-item" data-view="keys">
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="8" r="3"/><path d="M8.5 8H14M12 8v2.5M10 8v2"/></svg>
+          <span>API keys</span>
+        </button>
+        <button class="nav-item" data-view="catalog">
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 14 5v6l-6 3.2L2 11V5z"/><path d="M2 5l6 3 6-3M8 8v6"/></svg>
+          <span>Models</span>
+        </button>
+        <button class="nav-item" data-view="playground">
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5 12.5 8 4 13.5z"/></svg>
+          <span>Playground</span>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <p class="nav-heading">Billing</p>
+        <button class="nav-item" data-view="usage">
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 12V4M2 12h12"/><path d="M4.5 9.5 7 6.5l2.5 2L13 4.5"/></svg>
+          <span>Usage</span>
+        </button>
+        <button class="nav-item" data-view="wallet">
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.8" y="3.5" width="12.4" height="9" rx="1.8"/><path d="M1.8 6.5h12.4M10.5 9.75h1.5"/></svg>
+          <span>Wallet</span>
+        </button>
+        <button class="nav-item" data-view="referral" id="navReferral" hidden>
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="5.5" r="2.2"/><circle cx="11" cy="10.5" r="2.2"/><path d="M2.5 13.5c0-1.7 1.3-3 3-3s3 1.3 3 3M8 3.2c1 0 1.8.8 1.8 1.8"/></svg>
+          <span>Referral</span>
+        </button>
+      </div>
+
+      <div class="nav-group">
+        <p class="nav-heading">Account</p>
+        <button class="nav-item" data-view="settings">
+          <svg class="nav-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v1.8M8 12.6v1.8M14.4 8h-1.8M3.4 8H1.6M12.5 3.5l-1.3 1.3M4.8 11.2l-1.3 1.3M12.5 12.5l-1.3-1.3M4.8 4.8 3.5 3.5"/></svg>
+          <span>Settings</span>
+        </button>
+      </div>
     </nav>
+
+    <!-- Balance and burn, always visible: the two things a metered user checks. -->
+    <a class="rail-balance" id="railBalance" href="#wallet" hidden>
+      <span class="rail-balance-label">Credit</span>
+      <span class="rail-balance-value" id="railBalanceValue">—</span>
+      <span class="rail-spark" id="railSpark"></span>
+    </a>
+
     <div class="rail-foot">
       <div class="rail-user" id="railUser"></div>
       <div class="rail-actions">

@@ -73,6 +73,55 @@ export interface VerifiedSession {
   role: UserRole;
 }
 
+/** How long a download link stays good. Long enough to click, short enough to forget. */
+const DOWNLOAD_TTL_SECONDS = 120;
+
+/**
+ * A one-shot token for a file download.
+ *
+ * A CSV export is triggered by a plain browser navigation, so the client cannot
+ * set an `Authorization` header — and putting the *session* token in a query
+ * string would leak a seven-day credential into browser history, the address
+ * bar, and any proxy log along the way. This mints a separate credential that
+ * is valid for two minutes and only opens the download route, so an intercepted
+ * URL is worth far less.
+ *
+ * The `typ` claim keeps the two token kinds from being interchangeable: a
+ * download token presented as a session (or the reverse) fails verification,
+ * with no shared-secret juggling.
+ */
+export function issueDownloadToken(user: Pick<User, "id">): string {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = { sub: user.id, typ: "download", iat: now, exp: now + DOWNLOAD_TTL_SECONDS };
+  const body = `${HEADER}.${b64urlEncode(JSON.stringify(payload))}`;
+  return `${body}.${sign(body)}`;
+}
+
+/** Verify a download token. Null for anything wrong, including a session token. */
+export function verifyDownloadToken(token: string): { userId: string } | null {
+  if (typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+
+  const [header, payload, signature] = parts;
+  const expected = sign(`${header}.${payload}`);
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return null;
+
+  let parsed: { sub?: unknown; typ?: unknown; exp?: unknown };
+  try {
+    parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+
+  if (parsed.typ !== "download") return null;
+  if (typeof parsed.sub !== "string" || !parsed.sub) return null;
+  if (typeof parsed.exp !== "number" || parsed.exp <= Math.floor(Date.now() / 1000)) return null;
+  return { userId: parsed.sub };
+}
+
 /**
  * Verify a token's signature and expiry.
  *

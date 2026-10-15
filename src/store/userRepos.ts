@@ -675,10 +675,21 @@ export interface UserUsage {
  * rows rather than summing ledger debits, so it stays correct even for a window
  * that predates a price change.
  */
-export function getUserUsage(userId: string, sinceHours = 24): UserUsage {
+export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFilter = {}): UserUsage {
   const db = getDb();
   const hours = Number.isFinite(sinceHours) && sinceHours > 0 ? sinceHours : 24;
   const since = new Date(Date.now() - hours * 3600_000).toISOString();
+
+  /**
+   * The same predicate the request log uses, so a filtered page's headline
+   * figures describe the rows the table below them is showing.
+   *
+   * They were computed from the window alone, which meant selecting "Key:
+   * Staging" narrowed the table while the totals above it silently kept counting
+   * every key — a subtler version of the same defect this redesign set out to
+   * fix, and one that is worse because the numbers look authoritative.
+   */
+  const { sql, params } = usageLogWhere(userId, { ...filter, from: filter.from ?? since });
 
   const row = db
     .prepare(`
@@ -696,9 +707,9 @@ export function getUserUsage(userId: string, sinceHours = 24): UserUsage {
       FROM usage u
       JOIN api_keys k ON k.id = u.apiKeyId
       LEFT JOIN combo_catalog c ON c.comboName = u.combo
-      WHERE k.userId = ? AND u.ts >= ?
+      WHERE ${sql}
     `)
-    .get(userId, since) as any;
+    .get(...params) as any;
 
   return {
     requests: row?.requests ?? 0,
@@ -721,6 +732,356 @@ export function getUserUsageLogs(userId: string, limit = 100): any[] {
       ORDER BY u.ts DESC LIMIT ?
     `)
     .all(userId, safe);
+}
+
+/** What the portal's request log can be narrowed by. Every field is optional. */
+export interface UsageLogFilter {
+  /** Inclusive lower bound, ISO. */
+  from?: string;
+  /** Exclusive upper bound, ISO. */
+  to?: string;
+  combo?: string;
+  keyId?: string;
+  /** "ok" for 2xx, "error" for everything else. */
+  status?: "ok" | "error";
+  limit?: number;
+  offset?: number;
+}
+
+/**
+ * Build the WHERE fragment shared by the log query and the CSV export.
+ *
+ * Both must agree on what "the current filter" means, or the downloaded file
+ * would not match the table it was exported from — so the predicate is built in
+ * one place and used by both rather than written twice.
+ *
+ * The user's id is always the first parameter and always comes from the session,
+ * never from the query string; every other clause is an optional narrowing the
+ * caller may ask for, and none of them can widen the result beyond this user.
+ */
+function usageLogWhere(userId: string, filter: UsageLogFilter): { sql: string; params: any[] } {
+  const clauses = ["k.userId = ?"];
+  const params: any[] = [userId];
+
+  if (filter.from) {
+    clauses.push("u.ts >= ?");
+    params.push(filter.from);
+  }
+  if (filter.to) {
+    clauses.push("u.ts < ?");
+    params.push(filter.to);
+  }
+  if (filter.combo) {
+    clauses.push("u.combo = ?");
+    params.push(filter.combo);
+  }
+  if (filter.keyId) {
+    clauses.push("u.apiKeyId = ?");
+    params.push(filter.keyId);
+  }
+  if (filter.status === "ok") clauses.push("u.status BETWEEN 200 AND 299");
+  else if (filter.status === "error") clauses.push("(u.status < 200 OR u.status > 299)");
+
+  return { sql: clauses.join(" AND "), params };
+}
+
+/**
+ * A page of a user's request log, plus the total the filter matches.
+ *
+ * `total` is returned rather than inferred from the page length because the
+ * portal shows "1–50 of 18,420": a page that happens to be full cannot be told
+ * from the last one otherwise. Both queries run against the same predicate, so
+ * the count and the rows can never describe different sets.
+ */
+export function getUserUsageLogsPaged(
+  userId: string,
+  filter: UsageLogFilter = {}
+): { rows: any[]; total: number } {
+  const db = getDb();
+  const { sql, params } = usageLogWhere(userId, filter);
+  // Clamped: a negative LIMIT means *unlimited* in SQLite, so an unclamped
+  // caller would load the whole table.
+  const limit = Number.isFinite(filter.limit) && (filter.limit as number) > 0
+    ? Math.min(500, Math.floor(filter.limit as number))
+    : 50;
+  const offset = Number.isFinite(filter.offset) && (filter.offset as number) > 0
+    ? Math.floor(filter.offset as number)
+    : 0;
+
+  const total = (db
+    .prepare(`SELECT COUNT(*) AS n FROM usage u JOIN api_keys k ON k.id = u.apiKeyId WHERE ${sql}`)
+    .get(...params) as any)?.n ?? 0;
+
+  const rows = db
+    .prepare(`
+      SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens,
+             u.apiKeyId, k.label AS keyLabel
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      WHERE ${sql}
+      ORDER BY u.ts DESC LIMIT ? OFFSET ?
+    `)
+    .all(...params, limit, offset);
+
+  return { rows, total };
+}
+
+/**
+ * Every row a filter matches, for the CSV export — no paging.
+ *
+ * Capped, because an unbounded export of a large account's whole history is a
+ * memory spike on the server and a file the user did not intend to ask for.
+ * `truncated` says whether the cap was hit so the caller can report it instead
+ * of silently handing back a partial file that looks complete.
+ */
+export function getUserUsageRowsForExport(
+  userId: string,
+  filter: UsageLogFilter = {},
+  cap = 50_000
+): { rows: any[]; truncated: boolean } {
+  const db = getDb();
+  const { sql, params } = usageLogWhere(userId, filter);
+  const rows = db
+    .prepare(`
+      SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens,
+             k.label AS keyLabel,
+             CASE WHEN c.access = 'paid' THEN
+               (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
+                + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+             ELSE 0 END AS spendMicros
+      FROM usage u
+      JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE ${sql}
+      ORDER BY u.ts DESC LIMIT ?
+    `)
+    .all(...params, cap + 1);
+
+  const truncated = rows.length > cap;
+  return { rows: truncated ? rows.slice(0, cap) : rows, truncated };
+}
+
+/**
+ * A user's usage grouped four ways over one window, for the Usage tab.
+ *
+ * Scoped by the `api_keys` join, exactly like {@link getUserUsage}, so the
+ * totals here and the headline figures elsewhere are computed from the same
+ * rows by the same price formula — the portal used to show a lifetime total on
+ * Overview and a 7-day total on Usage with neither labelled, which reads as two
+ * different answers to the same question.
+ */
+export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filter: UsageLogFilter = {}): {
+  allTime: { requests: number };
+  byCombo: any[];
+  byKey: any[];
+  byModel: any[];
+  daily: any[];
+} {
+  const db = getDb();
+  const { from } = usageWindow(sinceHours);
+  // Grouped through the same predicate as the log and the headline, so all
+  // three describe one set of rows.
+  const { sql, params } = usageLogWhere(userId, { ...filter, from: filter.from ?? from });
+
+  const spend = `
+    COALESCE(SUM(
+      CASE WHEN c.access = 'paid' THEN
+        (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
+         + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+      ELSE 0 END
+    ), 0) AS spendMicros`;
+
+  const byCombo = db
+    .prepare(`
+      SELECT u.combo AS name, COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(AVG(u.latencyMs), 0) AS avgLatencyMs, ${spend}
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE ${sql}
+      GROUP BY u.combo ORDER BY spendMicros DESC, requests DESC
+    `)
+    .all(...params) as any[];
+
+  const byKey = db
+    .prepare(`
+      SELECT u.apiKeyId AS id, COALESCE(k.label, '(deleted key)') AS name, COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(AVG(u.latencyMs), 0) AS avgLatencyMs, ${spend}
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE ${sql}
+      GROUP BY u.apiKeyId ORDER BY spendMicros DESC, requests DESC
+    `)
+    .all(...params) as any[];
+
+  const byModel = db
+    .prepare(`
+      SELECT u.model AS name, COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(AVG(u.latencyMs), 0) AS avgLatencyMs, ${spend}
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE ${sql}
+      GROUP BY u.model ORDER BY spendMicros DESC, requests DESC LIMIT 20
+    `)
+    .all(...params) as any[];
+
+  const daily = db
+    .prepare(`
+      SELECT substr(u.ts, 1, 10) AS day, COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures, ${spend}
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE ${sql}
+      GROUP BY day ORDER BY day ASC
+    `)
+    .all(...params) as any[];
+
+  // Lifetime requests, so a page can say how much history exists beyond the
+  // window it is showing without a second round trip.
+  const allTime = (db
+    .prepare("SELECT COUNT(*) AS n FROM usage u JOIN api_keys k ON k.id = u.apiKeyId WHERE k.userId = ?")
+    .get(userId) as any)?.n ?? 0;
+
+  const round = (rows: any[]) =>
+    rows.map((r) => ({ ...r, spendMicros: Math.round(r.spendMicros ?? 0), avgLatencyMs: Math.round(r.avgLatencyMs ?? 0) }));
+
+  return { allTime: { requests: allTime }, byCombo: round(byCombo), byKey: round(byKey), byModel: round(byModel), daily: round(daily) };
+}
+
+/**
+ * One point per day for the last `days`, **including days with no traffic**.
+ *
+ * SQL `GROUP BY` omits an empty day, which would silently compress the axis:
+ * a quiet weekend would be drawn as though it never happened, and a sparkline
+ * is read as a shape over time. Filling the gaps here means the client can plot
+ * the series straight through without knowing which days were missing.
+ *
+ * The window is aligned to whole days *ending now* rather than midnight, so the
+ * last point is always "today so far" and the series is never a day short.
+ */
+export function getUserSpendSeries(userId: string, days = 14): Array<{ day: string; requests: number; failures: number; spendMicros: number }> {
+  const db = getDb();
+  const span = Number.isFinite(days) && days > 0 ? Math.min(90, Math.floor(days)) : 14;
+  const start = new Date(Date.now() - (span - 1) * 86400_000);
+  start.setHours(0, 0, 0, 0);
+
+  const rows = db
+    .prepare(`
+      SELECT substr(u.ts, 1, 10) AS day, COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(SUM(
+          CASE WHEN c.access = 'paid' THEN
+            (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
+             + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+          ELSE 0 END
+        ), 0) AS spendMicros
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN combo_catalog c ON c.comboName = u.combo
+      WHERE k.userId = ? AND u.ts >= ?
+      GROUP BY day
+    `)
+    .all(userId, start.toISOString()) as any[];
+
+  const found = new Map(rows.map((r) => [r.day, r]));
+  const series: Array<{ day: string; requests: number; failures: number; spendMicros: number }> = [];
+  for (let i = 0; i < span; i++) {
+    // Local date parts, not toISOString: the SQL groups on the UTC date prefix
+    // stored in `ts`, and mixing the two would shift every point by a day for
+    // anyone east or west of UTC.
+    const d = new Date(start.getTime() + i * 86400_000);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const row = found.get(key);
+    series.push({
+      day: key,
+      requests: row?.requests ?? 0,
+      failures: row?.failures ?? 0,
+      spendMicros: Math.round(row?.spendMicros ?? 0),
+    });
+  }
+  return series;
+}
+
+/**
+ * The window a `sinceHours` value describes, as ISO bounds.
+ *
+ * Returned alongside the data so the API can state the period it answered for
+ * instead of leaving the client to reconstruct it from a query string — the
+ * portal's headline figures disagreeing across tabs came from exactly that.
+ */
+export function usageWindow(sinceHours: number, now = Date.now()): { from: string; to: string; hours: number } {
+  const hours = Number.isFinite(sinceHours) && sinceHours > 0 ? sinceHours : 24;
+  return {
+    from: new Date(now - hours * 3600_000).toISOString(),
+    to: new Date(now).toISOString(),
+    hours,
+  };
+}
+
+/**
+ * The wallet side of the billing picture: burn rate, runway, and the ledger's
+ * own totals, so the Wallet tab can answer "how long will this last" rather
+ * than only "what is left".
+ *
+ * Burn is averaged over a 30-day window, falling back to however old the
+ * account is — a two-day-old account has no 30-day average, and reporting one
+ * would divide by a month of zeros and understate the rate.
+ *
+ * `debitedMicros` comes from the ledger rather than from "top-ups + grants −
+ * balance". That identity only holds when every movement is recorded as one of
+ * those types, so it misreports on any account carrying an adjustment — and it
+ * would contradict the usage-derived spend shown on the same page, which is the
+ * exact class of disagreement this redesign exists to remove. The ledger is the
+ * authority on money that moved.
+ */
+export function getUserWalletSummary(userId: string): {
+  balanceMicros: number;
+  spend7Micros: number;
+  spend30Micros: number;
+  dailyBurnMicros: number;
+  runwayDays: number | null;
+  toppedUpMicros: number;
+  grantMicros: number;
+  debitedMicros: number;
+  refundedMicros: number;
+} {
+  const db = getDb();
+  const wallet = getWallet(userId);
+  const spend7 = getUserUsage(userId, 24 * 7).spendMicros;
+  const accountAgeDays = (Date.now() - new Date(
+    (db.prepare("SELECT createdAt FROM users WHERE id = ?").get(userId) as any)?.createdAt ?? Date.now()
+  ).getTime()) / 86400_000;
+  // Average over the window the account can actually fill.
+  const windowDays = accountAgeDays < 30 ? Math.max(1, Math.ceil(accountAgeDays)) : 30;
+  const spendWindow = getUserUsage(userId, windowDays * 24).spendMicros;
+  const dailyBurnMicros = Math.round(spendWindow / windowDays);
+
+  const totals = db
+    .prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN type = 'topup' THEN amountMicros ELSE 0 END), 0) AS toppedUpMicros,
+        COALESCE(SUM(CASE WHEN type = 'signup_grant' THEN amountMicros ELSE 0 END), 0) AS grantMicros,
+        -- Debits are stored negative; reported as a positive magnitude.
+        COALESCE(-SUM(CASE WHEN type = 'debit' THEN amountMicros ELSE 0 END), 0) AS debitedMicros,
+        COALESCE(SUM(CASE WHEN type = 'adjustment' AND amountMicros > 0 THEN amountMicros ELSE 0 END), 0) AS refundedMicros
+      FROM credit_transactions WHERE userId = ?
+    `)
+    .get(userId) as any;
+
+  return {
+    balanceMicros: wallet.balanceMicros,
+    spend7Micros: spend7,
+    spend30Micros: spendWindow,
+    dailyBurnMicros,
+    // Null rather than a large number when nothing is being spent: an account
+    // that has never paid for a call has no meaningful runway, and "∞ days"
+    // would read as an estimate.
+    runwayDays: dailyBurnMicros > 0 ? Math.floor(wallet.balanceMicros / dailyBurnMicros) : null,
+    toppedUpMicros: Math.round(totals?.toppedUpMicros ?? 0),
+    grantMicros: Math.round(totals?.grantMicros ?? 0),
+    debitedMicros: Math.round(totals?.debitedMicros ?? 0),
+    refundedMicros: Math.round(totals?.refundedMicros ?? 0),
+  };
 }
 
 /**

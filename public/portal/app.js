@@ -213,6 +213,157 @@ function toast(message, isError = false) {
   setTimeout(() => t.remove(), 4200);
 }
 
+/**
+ * The period label for a metric: the window a figure covers.
+ *
+ * Every number the portal shows is "over some period", and leaving that
+ * implicit is what let Overview report lifetime spend while Usage reported a
+ * week, with the two reading as contradictory. A period is passed as a string
+ * here so the caller must decide what it is.
+ */
+function metricPeriod(hours) {
+  if (hours === 24) return "24h";
+  if (hours === 24 * 7) return "7d";
+  if (hours === 24 * 30) return "30d";
+  if (hours % 24 === 0) return `${hours / 24}d`;
+  return `${hours}h`;
+}
+
+/**
+ * A delta against the previous period of the same length.
+ *
+ * `tone` decides the colour, and is passed rather than inferred: more requests
+ * is neither good nor bad, more spend is bad, more successful requests is good.
+ * The component cannot know which, and guessing would put a comforting green on
+ * a rising bill.
+ */
+function deltaHtml(current, previous, { tone = "neutral", asCurrency = false } = {}) {
+  if (!previous) {
+    // No baseline means no comparison. Saying "0%" here would imply the previous
+    // period was measured and matched, which is a different claim.
+    return current ? `<span class="metric-delta flat">New</span>` : "";
+  }
+  const pct = Math.round(((current - previous) / previous) * 100);
+  if (pct === 0) return `<span class="metric-delta flat">No change</span>`;
+  const arrow = pct > 0 ? "▲" : "▼";
+  const cls = tone === "neutral" ? "flat" : (pct > 0) === (tone === "up-is-good") ? "up" : "down";
+  const amount = asCurrency ? ` · ${usd(Math.abs(current - previous))}` : "";
+  return `<span class="metric-delta ${cls}" title="vs the previous period">${arrow} ${Math.abs(pct)}%${esc(amount)}</span>`;
+}
+
+/**
+ * One headline figure: label, value, period, optional delta and sparkline.
+ *
+ * Used on every tab so a number is always rendered the same way, with the same
+ * parts in the same place.
+ */
+function metric({ label, value, period, sub, delta = "", spark = "", tone = "" }) {
+  return `
+    <div class="metric">
+      <div class="metric-top">
+        <span class="metric-label">${esc(label)}</span>
+        ${period ? `<span class="metric-period">${esc(period)}</span>` : ""}
+      </div>
+      <div class="metric-value ${tone}">${value}</div>
+      ${(sub || delta) ? `<div class="metric-foot">${sub ? `<span class="metric-sub">${sub}</span>` : ""}${delta}</div>` : ""}
+      ${spark ? `<div class="metric-spark">${spark}</div>` : ""}
+    </div>`;
+}
+
+/**
+ * A per-day bar series.
+ *
+ * Bars, not a line: each value is a count in a day-sized bucket, and a line
+ * would draw a slope between Monday and Tuesday as though traffic had ramped
+ * continuously. A non-zero day always gets a visible bar so a single request
+ * does not render as nothing.
+ */
+function sparkline(points, { amountOf = (p) => p.requests, failOf = (p) => p.failures, label = "Per day" } = {}) {
+  if (!points || !points.length) return "";
+  const max = Math.max(...points.map(amountOf), 1);
+  const bars = points
+    .map((p) => {
+      const v = amountOf(p);
+      const fails = failOf(p) || 0;
+      // Height is a percentage of the tallest day, with a 6% floor for any
+      // non-zero value so "1 request" is not a sub-pixel sliver.
+      const h = v === 0 ? 0 : Math.max(6, (v / max) * 100);
+      const cls = v === 0 ? "" : fails > 0 && fails / v >= 0.5 ? "has-value is-fail" : "has-value";
+      const title = `${p.day}: ${num(v)}${fails ? ` · ${num(fails)} failed` : ""}`;
+      return `<span class="bar ${cls}" style="height:${h.toFixed(1)}%" title="${esc(title)}"></span>`;
+    })
+    .join("");
+  return `<div class="sparkline" role="img" aria-label="${esc(label)}">${bars}</div>`;
+}
+
+/** The shape of the page about to load, so the wait is not a blank panel. */
+function skeleton({ cards = 3, tall = true } = {}) {
+  const cardBlocks = Array.from({ length: cards }, () => `<div class="skeleton"></div>`).join("");
+  return `<div class="view-skeleton">${cards ? `<div class="grid grid-3">${cardBlocks}</div>` : ""}${tall ? `<div class="skeleton tall"></div>` : ""}</div>`;
+}
+
+/**
+ * A failed load, with a way out.
+ *
+ * The raw server message is kept but demoted: it is useful when the operator is
+ * the one reading, and alarming noise when a customer is. The retry button
+ * matters more than the text — most failures here are a transient network blip,
+ * and "reload the page" is not an instruction a professional service gives.
+ */
+function errorState(err, retryView) {
+  return `
+    <div class="error-state">
+      <h3>Could not load this page</h3>
+      <p>${esc(err?.message || "The request failed.")}</p>
+      <button class="btn btn-sm" onclick="renderView('${esc(retryView)}')">Try again</button>
+    </div>`;
+}
+
+/**
+ * A breakdown panel: one row per group, bar length proportional to its share of
+ * the largest, with failures split off inside the bar.
+ *
+ * Ported from the admin dashboard's Combos tab so the two surfaces read as one
+ * product rather than two apps that happen to share a palette.
+ */
+/*
+ * `amountOf` rather than `valueOf`: every plain object already inherits a
+ * `valueOf` from Object.prototype, so a destructuring default for that name
+ * never applies — the inherited method wins and the call fails on the first
+ * row. Any name that is not already on Object.prototype will do; this one
+ * also reads more like what it is.
+ */
+function breakdown(title, rows, { labelOf = (r) => r.name, amountOf = (r) => r.requests, format = (v) => num(v) } = {}) {
+  if (!rows || !rows.length) {
+    return `<div class="breakdown"><h4>${esc(title)}</h4><div class="breakdown-empty">No activity in this period.</div></div>`;
+  }
+  const max = Math.max(...rows.map(amountOf), 1);
+  const body = rows
+    .slice(0, 8)
+    .map((row) => {
+      const v = amountOf(row);
+      const fails = row.failures || 0;
+      const width = (v / max) * 100;
+      // Same bar, split: a mostly-failing group is obvious without reading the
+      // numbers.
+      const failWidth = v ? (fails / v) * width : 0;
+      const name = labelOf(row) || "(none)";
+      return `
+        <div class="breakdown-row">
+          <div class="breakdown-head">
+            <span class="breakdown-name" title="${esc(name)}">${esc(name)}</span>
+            <span class="breakdown-num">${esc(format(v))}${fails ? ` · ${num(fails)} fail` : ""}</span>
+          </div>
+          <div class="breakdown-bar">
+            <i style="width:${Math.max(0, width - failWidth).toFixed(1)}%"></i>
+            ${failWidth > 0 ? `<i class="fail" style="width:${failWidth.toFixed(1)}%"></i>` : ""}
+          </div>
+        </div>`;
+    })
+    .join("");
+  return `<div class="breakdown"><h4>${esc(title)}</h4>${body}</div>`;
+}
+
 // ── Auth screen ──────────────────────────────────────────────────────────
 
 const PROVIDER_ICONS = {
@@ -452,7 +603,10 @@ const VIEWS = ["overview", "keys", "catalog", "playground", "usage", "wallet", "
 
 /** The view a hash names, or "overview" when it names nothing usable. */
 function viewFromHash() {
-  const name = location.hash.replace(/^#/, "");
+  // A view may carry its own state after a "?" — the Usage tab keeps its range
+  // and filters there so a reload or a shared link restores the same view. Only
+  // the part before it names the view.
+  const name = location.hash.replace(/^#/, "").split("?")[0];
   return VIEWS.includes(name) ? name : "overview";
 }
 
@@ -502,6 +656,9 @@ async function bootApp() {
   renderRailUser();
   // Show the Referral tab only when the program is on for this user.
   await refreshReferralNav();
+  // The rail's balance strip; not awaited, so the tab paints without waiting on
+  // chrome that can arrive a moment later.
+  refreshRailSummary();
   // The view the hash names, restored without the tab-change animation.
   await switchView(viewFromHash(), { animate: false });
 }
@@ -524,7 +681,8 @@ function renderRailUser() {
 
 async function renderView(view) {
   const target = $(`#view-${view}`);
-  target.innerHTML = '<div class="empty-state">Loading…</div>';
+  // The shape of what is coming, rather than the word "Loading…".
+  target.innerHTML = skeleton({ cards: view === "overview" || view === "usage" ? 3 : 0, tall: true });
   try {
     if (view === "overview") await renderOverview(target);
     else if (view === "keys") await renderKeys(target);
@@ -535,53 +693,144 @@ async function renderView(view) {
     else if (view === "referral") await renderReferral(target);
     else if (view === "settings") await renderSettings(target);
   } catch (err) {
-    target.innerHTML = `<div class="empty-state"><h3>Could not load</h3><p>${esc(err.message)}</p></div>`;
+    target.innerHTML = errorState(err, view);
+  }
+}
+
+/**
+ * Keep the rail's balance and spend sparkline current.
+ *
+ * Fetched once per render of any tab that changes the figures, from `/summary`
+ * so the rail and the page it sits beside do not disagree about the balance.
+ */
+async function refreshRailSummary() {
+  const bar = document.getElementById("railBalance");
+  if (!bar) return;
+  try {
+    const s = await api("GET", "/summary?days=14");
+    state.summary = s;
+    document.getElementById("railBalanceValue").textContent = usd(s.balanceMicros / 1e6);
+    document.getElementById("railSpark").innerHTML = sparkline(
+      s.series.map((p) => ({ ...p, requests: p.spendMicros })),
+      { amountOf: (p) => p.spendMicros, failOf: () => 0, label: "Daily spend, last 14 days" }
+    );
+    bar.hidden = false;
+    bar.title = `Balance ${usd(s.balanceMicros / 1e6)} — view wallet`;
+  } catch {
+    // The rail is chrome; a failure here must not blank the page it frames.
+    bar.hidden = true;
   }
 }
 
 // ── Overview ─────────────────────────────────────────────────────────────
 
 async function renderOverview(target) {
-  state.me = await api("GET", "/me");
-  const m = state.me;
+  // One round trip for the figures the rail and this page share; /me supplies
+  // the account and its labelled lifetime totals.
+  const [m, summary, keys, catalog, logs] = await Promise.all([
+    api("GET", "/me"),
+    api("GET", "/summary?days=14"),
+    api("GET", "/keys"),
+    api("GET", "/catalog"),
+    api("GET", "/usage?hours=24&limit=5"),
+  ]);
+  state.me = m;
+  state.summary = summary;
+  state.catalog = catalog;
+  state.keys = keys;
+
   const bal = m.wallet.balanceUsd;
-  const [dollars, cents] = usd(bal).replace("$", "").split(".");
-  const spend24 = m.usage.last24.spendUsd;
   const runway = m.usage.runwayDays;
   let dotClass = "";
   let statusText = "Healthy";
   if (bal <= 0) { dotClass = "empty"; statusText = "Empty"; }
-  else if (runway !== null && runway < 7) { dotClass = "low"; statusText = "Low"; }
+  else if (runway !== null && runway < 7) { dotClass = "low"; statusText = "Low — top up soon"; }
 
-  const keys = await api("GET", "/keys");
   const firstKey = keys[0];
-  const catalog = await api("GET", "/catalog");
-  state.catalog = catalog;
   const base = state.meta?.baseUrl || `${location.origin}/v1`;
   const model = catalog[0]?.comboName ? `@${catalog[0].comboName}` : "@deepseek-v4.1-flash";
   const keyToken = firstKey ? firstKey.keyPreview : "br_…";
 
+  const u = m.usage.last24;
+  const prev = summary.last24.previous;
+  const series = summary.series;
+  const tokens = u.promptTokens + u.completionTokens;
+  // The previous period's token count is not returned (only requests and spend
+  // are), so the token metric shows the split instead of a delta it cannot
+  // compute honestly.
+  const prevTokens = null;
+
+  const activity = logs.logs.length
+    ? `<div class="panel">
+        <div class="panel-title">Recent activity <button class="btn btn-sm btn-ghost" onclick="switchView('usage')">View all</button></div>
+        <table class="tbl">
+          <thead><tr><th>When</th><th>Model</th><th>Status</th><th class="num">Tokens</th></tr></thead>
+          <tbody>${logs.logs.map((r) => `
+            <tr>
+              <td>${relTime(r.ts)}</td>
+              <td class="mono">${esc(r.combo ? "@" + r.combo : r.model)}</td>
+              <td>${statusCell(r.status)}</td>
+              <td class="num">${num((r.promptTokens || 0) + (r.completionTokens || 0))}</td>
+            </tr>`).join("")}</tbody>
+        </table>
+      </div>`
+    : `<div class="panel">
+        <div class="panel-title">Recent activity</div>
+        <div class="empty-state">
+          <h3>No requests yet</h3>
+          <p>Your first call will appear here. The example below is ready to paste.</p>
+        </div>
+      </div>`;
+
   target.innerHTML = `
     <div class="view-head">
-      <h2>Hello${m.displayName ? `, ${esc(m.displayName.split(" ")[0])}` : ""}</h2>
-      <p>Your gateway at a glance.</p>
+      <h2>Account overview</h2>
+      <p>Balance, usage over the last 24 hours, and where to go next.</p>
     </div>
 
     <div class="hero">
-      <p class="hero-label">Credit remaining</p>
-      <div class="hero-amount">$${esc(dollars)}<span class="cents">.${esc(cents)}</span></div>
+      <p class="hero-label">Credit balance</p>
+      <div class="hero-amount">${usd(bal)}</div>
       <div class="hero-meta">
         <span class="hero-status"><span class="dot ${dotClass}"></span>${statusText}</span>
-        <span>Last 24h · <b>${usd(spend24)}</b></span>
-        <span>Runway · <b>${runway === null ? "—" : `~${runway}d`}</b></span>
+        <span>Burn rate · <b>${m.usage.dailyBurnUsd > 0 ? `${usd(m.usage.dailyBurnUsd)}/day` : "—"}</b></span>
+        <span>Runway · <b>${runway === null ? "—" : `~${runway} days`}</b></span>
+        <span class="hero-actions">
+          <button class="btn btn-primary btn-sm" onclick="switchView('wallet')">Add funds</button>
+        </span>
       </div>
     </div>
 
     <div class="grid grid-3">
-      <div class="stat"><p class="stat-label">Requests (24h)</p><div class="stat-value">${num(m.usage.last24.requests)}</div><p class="stat-sub">${num(m.usage.last24.failures)} failed</p></div>
-      <div class="stat"><p class="stat-label">Tokens (24h)</p><div class="stat-value">${num(m.usage.last24.promptTokens + m.usage.last24.completionTokens)}</div><p class="stat-sub">in + out</p></div>
-      <div class="stat"><p class="stat-label">Total spend</p><div class="stat-value">${usd(m.usage.total.spendUsd)}</div><p class="stat-sub">${num(m.usage.total.requests)} requests all-time</p></div>
+      ${metric({
+        label: "Requests",
+        value: num(u.requests),
+        period: metricPeriod(u.period.hours),
+        sub: `${num(u.failures)} failed`,
+        delta: deltaHtml(u.requests, prev.requests),
+        spark: sparkline(series, { amountOf: (p) => p.requests, label: "Requests per day, last 14 days" }),
+      })}
+      ${metric({
+        label: "Tokens",
+        value: num(tokens),
+        period: metricPeriod(u.period.hours),
+        sub: `${num(u.promptTokens)} in · ${num(u.completionTokens)} out`,
+        delta: prevTokens,
+        spark: sparkline(series, { amountOf: (p) => p.requests, failOf: () => 0, label: "Traffic volume, last 14 days" }),
+      })}
+      ${metric({
+        label: "Spend",
+        value: usd(u.spendUsd),
+        period: metricPeriod(u.period.hours),
+        sub: `${usd(m.usage.total.spendUsd)} all-time · ${num(m.usage.total.requests)} requests`,
+        // Spend rising is the one direction that is unambiguously bad news, so
+        // this delta is coloured where the request count's is not.
+        delta: deltaHtml(u.spendUsd, prev.spendMicros / 1e6, { tone: "up-is-bad", asCurrency: true }),
+        spark: sparkline(series.map((p) => ({ ...p, requests: p.spendMicros })), { amountOf: (p) => p.spendMicros, failOf: () => 0, label: "Spend per day, last 14 days" }),
+      })}
     </div>
+
+    ${activity}
 
     <div class="panel quickstart">
       <div class="panel-title">First request${firstKey ? "" : " — create a key to begin"}</div>
@@ -589,9 +838,11 @@ async function renderOverview(target) {
   -H "Authorization: Bearer <span class="tok">${esc(keyToken)}</span>" \\
   -H "Content-Type: application/json" \\
   -d '{"model":"<span class="tok">${esc(model)}</span>","messages":[{"role":"user","content":"Hello"}]}'</pre>
+      ${firstKey ? "" : `<p class="muted" style="margin:.8rem 0 0"><button class="btn btn-sm btn-primary" onclick="switchView('keys')">Create an API key</button></p>`}
     </div>
   `;
 }
+
 
 // ── API keys ─────────────────────────────────────────────────────────────
 
@@ -611,7 +862,7 @@ async function renderKeys(target) {
     : `<div class="empty-state"><h3>No keys yet</h3><p>Create a key, attach a model, and start routing.</p></div>`;
 
   target.innerHTML = `
-    <div class="view-head"><h2>API keys</h2><p>Each key carries the models you attach to it. A key is shown once — copy it then.</p></div>
+    <div class="view-head"><h2>API keys</h2><p>Keys authenticate your clients. Each carries the models attached to it, and its secret is displayed once, at creation.</p></div>
     <div class="toolbar"><span></span><button class="btn btn-primary" onclick="openCreateKey()">Create key</button></div>
     <div class="cards">${list}</div>
   `;
@@ -621,10 +872,6 @@ function keyCard(k, usage) {
   const combos = (k.allowedCombos || []).length
     ? k.allowedCombos.map((c) => `<span class="chip">${esc(catalogTitle(c))}</span>`).join("")
     : `<span class="chip chip-all">All public models</span>`;
-  // A compact usage line from the per-key rollup (last 30 days).
-  const used = usage
-    ? `${num(usage.requests)} requests · ${num(usage.tokens)} tokens · ${usd(usage.spendUsd)} · last used ${relTime(k.lastUsedAt)}`
-    : `${num(k.requestCount)} requests · last used ${relTime(k.lastUsedAt)}`;
   return `
     <div class="card">
       <div class="card-row">
@@ -639,8 +886,18 @@ function keyCard(k, usage) {
           <button class="btn btn-sm btn-danger" onclick="deleteKey('${esc(k.id)}')">Delete</button>
         </div>
       </div>
+
+      <!-- Per-key figures for the last 30 days, so a key's cost is attributable
+           without opening its detail view. -->
+      <div class="key-stats">
+        <div class="key-stat"><span>Requests</span><b>${num(usage?.requests ?? k.requestCount)}</b></div>
+        <div class="key-stat"><span>Tokens</span><b>${num(usage?.tokens ?? 0)}</b></div>
+        <div class="key-stat"><span>Spend</span><b>${usd(usage?.spendUsd ?? 0)}</b></div>
+        <div class="key-stat"><span>Last used</span><b title="${esc(k.lastUsedAt || "never")}">${relTime(k.lastUsedAt)}</b></div>
+      </div>
+      <p class="key-stat-note">Last 30 days${usage?.failures ? ` · ${num(usage.failures)} failed` : ""}</p>
+
       <div style="margin-top:.7rem">${combos}</div>
-      <div class="muted" style="margin-top:.7rem;font-size:12.5px">${used}</div>
     </div>
   `;
 }
@@ -734,11 +991,11 @@ function comboChecklist(catalog, attached) {
 function revealKey(key) {
   modal({
     title: "Key created",
-    sub: "Copy it now — it will not be shown again.",
+    sub: "This is the only time the secret is shown. Store it in your secret manager before closing.",
     fields: `<div class="reveal" id="revealKey">${esc(key)}</div>`,
-    confirmLabel: "Copy & close",
+    confirmLabel: "Copy key",
     onConfirm: async () => {
-      try { await navigator.clipboard.writeText(key); toast("Key copied to clipboard"); } catch { /* ignore */ }
+      try { await navigator.clipboard.writeText(key); toast("Key copied to clipboard."); } catch { /* ignore */ }
       closeModal();
     },
   });
@@ -763,7 +1020,7 @@ window.openAttach = async function (keyId) {
       const chosen = [...document.querySelectorAll(".checklist input:checked")].map((i) => i.value);
       await api("PATCH", `/keys/${keyId}`, { allowedCombos: chosen });
       closeModal();
-      toast("Models updated");
+      toast("Model access updated.");
       renderView("keys");
     },
   });
@@ -781,7 +1038,7 @@ window.deleteKey = function (keyId) {
   confirmModal("Delete this key?", "Any app using it will stop working. This can't be undone.", async () => {
     await api("DELETE", `/keys/${keyId}`);
     closeModal();
-    toast("Key deleted");
+    toast("Key deleted. Requests using it will now fail.");
     renderView("keys");
   });
 };
@@ -799,6 +1056,18 @@ const STATUS_META = {
 function statusPill(status) {
   const m = STATUS_META[status] || STATUS_META.unused;
   return `<span class="status status-${m.cls}"><span class="status-dot"></span>${m.label}</span>`;
+}
+
+/**
+ * An HTTP status code as a short coloured label.
+ *
+ * `statusPill` above is for a combo's *health*; this is for a single request's
+ * outcome, which is a code rather than a judgement — so it shows the code.
+ */
+function statusCell(status) {
+  const ok = status >= 200 && status < 300;
+  const label = !status ? "network" : String(status);
+  return `<span class="${ok ? "pos" : "neg"}">${esc(label)}</span>`;
 }
 
 /**
@@ -844,24 +1113,49 @@ async function renderCatalog(target) {
           <h3>${esc(c.title || c.comboName)}</h3>
           <span class="pill ${c.access}">${c.access}</span>
         </div>
+        <div class="mono muted" style="font-size:12px">@${esc(c.comboName)}</div>
         ${c.description ? `<p class="muted" style="margin:.6rem 0 0">${esc(c.description)}</p>` : ""}
+
+        <!-- Price split by direction: input and output tokens are billed at
+             different rates, and a single "per M" figure hides which is which. -->
+        <div class="price-row">
+          ${
+            c.access === "paid"
+              ? `<span>Input <b>${usd(c.priceInputPerMTokensUsd)}</b> / M</span>
+                 <span>Output <b>${usd(c.priceOutputPerMTokensUsd)}</b> / M</span>`
+              : `<span>No charge for this model</span>`
+          }
+        </div>
+
         <div class="catalog-foot">
           ${statusPill(c.status)}
-          <span class="muted" style="font-size:12.5px">${
-            c.access === "paid"
-              ? `${usd(c.priceInputPerMTokensUsd)} / ${usd(c.priceOutputPerMTokensUsd)} per M`
-              : "Free to use"
-          }</span>
+          <button class="btn btn-sm" onclick="tryModel('${esc(c.comboName)}')">Try it</button>
         </div>
         ${activityStrip(c.activity)}
       </div>`).join("")
-    : `<div class="empty-state"><h3>No models published</h3><p>The operator hasn't shared any models yet. Check back soon.</p></div>`;
+    : `<div class="empty-state">
+         <h3>No models published</h3>
+         <p>The operator has not shared any models yet. They will appear here as soon as they do.</p>
+       </div>`;
 
   target.innerHTML = `
-    <div class="view-head"><h2>Models</h2><p>Shared models you can attach to a key.</p></div>
+    <div class="view-head"><h2>Models</h2><p>Shared models you can attach to an API key, with their prices and live health.</p></div>
     <div class="cards grid grid-2">${cards}</div>
   `;
 }
+
+/**
+ * Open the Playground with a model already selected.
+ *
+ * A model card is where someone decides a model is worth trying, so the action
+ * belongs there rather than making them switch tabs and find it again in a
+ * dropdown.
+ */
+window.tryModel = function (comboName) {
+  state.pendingModel = comboName;
+  if (currentView === "playground") renderView("playground");
+  else location.hash = "playground";
+};
 
 // ── Playground ────────────────────────────────────────────────────────────
 
@@ -885,9 +1179,11 @@ async function renderPlayground(target) {
     return;
   }
 
-  // Open on a free model when there is one: typing a first message should never
-  // be gated behind a balance.
-  const first = catalog.find((c) => c.access !== "paid") || catalog[0];
+  // A model chosen from the Models tab wins; otherwise open on a free one, so
+  // typing a first message is never gated behind a balance.
+  const pending = state.pendingModel ? catalog.find((c) => c.comboName === state.pendingModel) : null;
+  const first = pending || catalog.find((c) => c.access !== "paid") || catalog[0];
+  state.pendingModel = null;
 
   target.innerHTML = `
     <div class="view-head">
@@ -997,30 +1293,234 @@ window.playgroundSend = async function (btn) {
 
 // ── Usage ────────────────────────────────────────────────────────────────
 
+/**
+ * The Usage tab's view state — range, filters, page.
+ *
+ * Held here rather than read from the DOM so a re-render (a filter change, a
+ * page turn) keeps the rest of the selection, and kept in `location.hash` too so
+ * a reload or a shared link restores the same view rather than resetting to a
+ * default week.
+ */
+const usageState = {
+  range: "7d",       // "24h" | "7d" | "30d" | "custom"
+  from: "",
+  to: "",
+  combo: "",
+  keyId: "",
+  status: "",
+  page: 0,
+  limit: 50,
+};
+
+const RANGE_HOURS = { "24h": 24, "7d": 24 * 7, "30d": 24 * 30 };
+
+/** Turn the Usage view state into the query string both the table and the CSV use. */
+function usageQuery() {
+  const p = new URLSearchParams();
+  if (usageState.range === "custom") {
+    if (usageState.from) p.set("from", new Date(usageState.from).toISOString());
+    if (usageState.to) {
+      // A date input gives a day; the user means *up to the end of* that day, so
+      // the exclusive upper bound is the following midnight.
+      const end = new Date(usageState.to);
+      end.setDate(end.getDate() + 1);
+      p.set("to", end.toISOString());
+    }
+  } else {
+    p.set("hours", String(RANGE_HOURS[usageState.range]));
+  }
+  if (usageState.combo) p.set("combo", usageState.combo);
+  if (usageState.keyId) p.set("keyId", usageState.keyId);
+  if (usageState.status) p.set("status", usageState.status);
+  return p;
+}
+
+/** Reflect the filter selection in the hash, so a reload keeps it. */
+function syncUsageHash() {
+  const p = usageQuery();
+  p.delete("page");
+  // The page is part of the view too, but it is dropped from the hash when it is
+  // the first one so a plain `#usage` link does not carry a meaningless `page=0`.
+  if (usageState.page > 0) p.set("page", String(usageState.page));
+  history.replaceState(null, "", `#usage${p.toString() ? "?" + p.toString() : ""}`);
+}
+
+/** Read a filter selection back out of the hash on load. */
+function loadUsageStateFromHash() {
+  const q = location.hash.split("?")[1];
+  if (!q) return;
+  const p = new URLSearchParams(q);
+  if (p.has("from") || p.has("to")) {
+    usageState.range = "custom";
+    usageState.from = (p.get("from") || "").slice(0, 10);
+    usageState.to = (p.get("to") || "").slice(0, 10);
+  } else if (p.get("hours")) {
+    const h = Number(p.get("hours"));
+    usageState.range = h === 24 ? "24h" : h === 24 * 30 ? "30d" : "7d";
+  }
+  usageState.combo = p.get("combo") || "";
+  usageState.keyId = p.get("keyId") || "";
+  usageState.status = p.get("status") || "";
+  usageState.page = Math.max(0, Number(p.get("page")) || 0);
+}
+
+/**
+ * Apply a filter change and repaint.
+ *
+ * Every change resets to the first page: staying on page 4 of a result set that
+ * just shrank to one page shows an empty table, which reads as "no data" rather
+ * than "you are past the end".
+ */
+window.usageFilter = function (patch, { resetPage = true } = {}) {
+  Object.assign(usageState, patch);
+  if (resetPage) usageState.page = 0;
+  syncUsageHash();
+  renderView("usage");
+};
+
+window.usagePage = function (delta) {
+  usageState.page = Math.max(0, usageState.page + delta);
+  syncUsageHash();
+  renderView("usage");
+};
+
+/**
+ * Download the current filter as a CSV.
+ *
+ * A navigation, not a fetch: the browser handles the save dialog and the
+ * filename from `Content-Disposition` for free. Navigation cannot carry an
+ * `Authorization` header, so the server hands out a two-minute token that opens
+ * only this route — see `issueDownloadToken`.
+ */
+window.usageExport = async function (btn) {
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Preparing…";
+  try {
+    const { token } = await api("POST", "/usage/export-token");
+    const q = usageQuery();
+    q.set("t", token);
+    // Signed, so `location.href` is a same-origin path: the token is not being
+    // handed to a third party.
+    location.href = `/api/portal/usage/export.csv?${q.toString()}`;
+    toast("Preparing your download.");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+};
+
 async function renderUsage(target) {
-  const data = await api("GET", "/usage?hours=168");
+  loadUsageStateFromHash();
+  const q = usageQuery();
+  const listQuery = new URLSearchParams(q);
+  listQuery.set("limit", String(usageState.limit));
+  listQuery.set("page", String(usageState.page));
+
+  const [data, groups] = await Promise.all([
+    api("GET", `/usage?${listQuery.toString()}`),
+    api("GET", `/usage/breakdown?${q.toString()}`),
+  ]);
+
   const s = data.summary;
+  const period = data.period;
+  const hours = period.hours;
+  const span = `${new Date(period.from).toLocaleDateString()} – ${new Date(period.to).toLocaleDateString()}`;
+
   const rows = data.logs.length
     ? data.logs.map((r) => `
       <tr>
-        <td>${relTime(r.ts)}</td>
+        <td class="muted">${relTime(r.ts)}</td>
         <td class="mono">${esc(r.combo ? "@" + r.combo : r.model)}</td>
-        <td class="${r.status >= 200 && r.status < 300 ? "pos" : "neg"}">${r.status}</td>
-        <td class="num">${num(r.promptTokens + r.completionTokens)}</td>
+        <td class="muted">${esc(r.keyLabel || "—")}</td>
+        <td>${statusCell(r.status)}</td>
+        <td class="num">${num((r.promptTokens || 0) + (r.completionTokens || 0))}</td>
         <td class="num">${num(r.latencyMs)}ms</td>
       </tr>`).join("")
-    : `<tr><td colspan="5" class="muted" style="text-align:center;padding:2rem">No requests in the last 7 days.</td></tr>`;
+    : `<tr><td colspan="6" class="muted" style="text-align:center;padding:2rem">No activity in this period. Widen the date range or clear the filters.</td></tr>`;
+
+  const first = data.total === 0 ? 0 : usageState.page * usageState.limit + 1;
+  const last = Math.min(data.total, (usageState.page + 1) * usageState.limit);
+
+  const comboOptions = [
+    `<option value="">All models</option>`,
+    ...data.facets.combos.map((c) => `<option value="${esc(c)}"${usageState.combo === c ? " selected" : ""}>@${esc(catalogTitle(c))}</option>`),
+  ].join("");
+  const keyOptions = [
+    `<option value="">All keys</option>`,
+    ...data.facets.keys.map((k) => `<option value="${esc(k.id)}"${usageState.keyId === k.id ? " selected" : ""}>${esc(k.label)}</option>`),
+  ].join("");
 
   target.innerHTML = `
-    <div class="view-head"><h2>Usage</h2><p>Your requests over the last 7 days.</p></div>
-    <div class="grid grid-3">
-      <div class="stat"><p class="stat-label">Requests</p><div class="stat-value">${num(s.requests)}</div><p class="stat-sub">${num(s.failures)} failed</p></div>
-      <div class="stat"><p class="stat-label">Tokens</p><div class="stat-value">${num(s.promptTokens + s.completionTokens)}</div><p class="stat-sub">${num(s.promptTokens)} in · ${num(s.completionTokens)} out</p></div>
-      <div class="stat"><p class="stat-label">Spend</p><div class="stat-value">${usd(s.spendMicros / 1e6)}</div><p class="stat-sub">on paid models</p></div>
+    <div class="view-head">
+      <h2>Usage</h2>
+      <p>Requests, tokens and spend · ${esc(span)}</p>
     </div>
+
+    <div class="grid grid-3">
+      ${metric({
+        label: "Requests", value: num(s.requests), period: metricPeriod(hours),
+        sub: `${num(s.failures)} failed`,
+      })}
+      ${metric({
+        label: "Tokens", value: num(s.promptTokens + s.completionTokens), period: metricPeriod(hours),
+        sub: `${num(s.promptTokens)} in · ${num(s.completionTokens)} out`,
+      })}
+      ${metric({
+        label: "Spend", value: usd(s.spendMicros / 1e6), period: metricPeriod(hours),
+        sub: "Paid models only",
+      })}
+    </div>
+
     <div class="panel">
-      <div class="panel-title">Recent requests</div>
-      <table class="tbl"><thead><tr><th>When</th><th>Model</th><th>Status</th><th class="num">Tokens</th><th class="num">Latency</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="panel-title">Filters</div>
+      <div class="usage-filters">
+        <div class="seg" role="group" aria-label="Date range">
+          ${["24h", "7d", "30d"].map((r) => `<button class="${usageState.range === r ? "active" : ""}" onclick="usageFilter({range:'${r}'})">${r === "24h" ? "24 hours" : r === "7d" ? "7 days" : "30 days"}</button>`).join("")}
+          <button class="${usageState.range === "custom" ? "active" : ""}" onclick="usageFilter({range:'custom'})">Custom</button>
+        </div>
+
+        ${usageState.range === "custom" ? `
+          <label class="control">From <input type="date" value="${esc(usageState.from)}" onchange="usageFilter({from:this.value})"></label>
+          <label class="control">To <input type="date" value="${esc(usageState.to)}" onchange="usageFilter({to:this.value})"></label>
+        ` : ""}
+
+        <label class="control">Model <select onchange="usageFilter({combo:this.value})">${comboOptions}</select></label>
+        <label class="control">Key <select onchange="usageFilter({keyId:this.value})">${keyOptions}</select></label>
+        <label class="control">Status
+          <select onchange="usageFilter({status:this.value})">
+            <option value="">All</option>
+            <option value="ok"${usageState.status === "ok" ? " selected" : ""}>Successful</option>
+            <option value="error"${usageState.status === "error" ? " selected" : ""}>Failed</option>
+          </select>
+        </label>
+
+        <span class="usage-filters-spacer"></span>
+        <button class="btn btn-sm" onclick="usageExport(this)">Download CSV</button>
+      </div>
+    </div>
+
+    <div class="grid grid-3" style="margin-top:1.4rem">
+      ${breakdown("Spend by model", groups.byModel, { format: (v) => usd(v / 1e6), amountOf: (r) => r.spendMicros })}
+      ${breakdown("Spend by key", groups.byKey, { format: (v) => usd(v / 1e6), amountOf: (r) => r.spendMicros })}
+      ${breakdown("Per day", groups.daily, { labelOf: (r) => r.day, format: (v) => num(v) })}
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Request log</div>
+      <table class="tbl">
+        <thead><tr><th>When</th><th>Model</th><th>Key</th><th>Status</th><th class="num">Tokens</th><th class="num">Latency</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="pager">
+        <span class="pager-info">${data.total ? `Showing ${num(first)}–${num(last)} of ${num(data.total)} requests` : "No requests match these filters"}</span>
+        <div class="pager-btns">
+          <button class="btn btn-sm" ${usageState.page === 0 ? "disabled" : ""} onclick="usagePage(-1)">Previous</button>
+          <button class="btn btn-sm" ${last >= data.total ? "disabled" : ""} onclick="usagePage(1)">Next</button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -1030,32 +1530,96 @@ async function renderUsage(target) {
 async function renderWallet(target) {
   const w = await api("GET", "/wallet");
   state.wallet = w;
+
   const rows = w.transactions.length
     ? w.transactions.map((t) => `
       <tr>
-        <td>${relTime(t.createdAt)}</td>
+        <td class="muted">${relTime(t.createdAt)}</td>
         <td>${esc(txLabel(t.type))}</td>
-        <td class="mono muted">${esc(t.ref || "")}</td>
-        <td class="num ${t.amountUsd >= 0 ? "pos" : "neg"}">${t.amountUsd >= 0 ? "+" : ""}${usd(t.amountUsd)}</td>
+        <td class="muted">${esc(t.ref || "")}</td>
+        <td class="num ${t.amountUsd >= 0 ? "pos" : "neg"}">${t.amountUsd >= 0 ? "+" : "−"}${usd(Math.abs(t.amountUsd))}</td>
         <td class="num">${usd(t.balanceAfterUsd)}</td>
+        <td class="num"><button class="btn btn-sm btn-ghost" onclick="openReceipt('${esc(t.id)}')">Receipt</button></td>
       </tr>`).join("")
-    : `<tr><td colspan="5" class="muted" style="text-align:center;padding:2rem">No transactions yet.</td></tr>`;
+    : `<tr><td colspan="6" class="muted" style="text-align:center;padding:2rem">No transactions yet. Credit added to your account will appear here.</td></tr>`;
+
+  // The runway is the number that turns a balance into a decision, so it is
+  // stated in days and dated — "~28 days" is only useful with "until roughly".
+  const runwayLine = w.runwayDays === null
+    ? `<span>Runway · <b>no billable activity</b></span>`
+    : `<span>Runway · <b>~${w.runwayDays} days</b> (to ${new Date(Date.now() + w.runwayDays * 86400000).toLocaleDateString()})</span>`;
+
+  const lowNote = w.lowBalanceAlertUsd != null && w.balanceUsd <= w.lowBalanceAlertUsd
+    ? `<div class="notice">Your balance is at or below the ${usd(w.lowBalanceAlertUsd)} alert you set. Paid models will pause if it reaches zero; free models keep working.</div>`
+    : "";
 
   target.innerHTML = `
-    <div class="view-head"><h2>Wallet</h2><p>Your credit balance and its history.</p></div>
+    <div class="view-head"><h2>Wallet</h2><p>Balance, burn rate, and every credit movement.</p></div>
+
     <div class="hero">
-      <p class="hero-label">Balance</p>
+      <p class="hero-label">Credit balance</p>
       <div class="hero-amount">${usd(w.balanceUsd)}</div>
-      <div class="hero-meta"><button class="btn btn-primary btn-sm" onclick="openTopupRequest()">Request more credit</button></div>
+      <div class="hero-meta">
+        <span>Burn rate · <b>${w.dailyBurnUsd > 0 ? `${usd(w.dailyBurnUsd)}/day` : "—"}</b></span>
+        ${runwayLine}
+        <span class="hero-actions"><button class="btn btn-primary btn-sm" onclick="openTopupRequest()">Add funds</button></span>
+      </div>
     </div>
+    ${lowNote}
+
+    <div class="grid grid-3">
+      ${metric({ label: "Spend", value: usd(w.spend7Usd), period: "7d", sub: `${usd(w.spend30Usd)} over 30 days` })}
+      ${metric({ label: "Added", value: usd(w.toppedUpUsd), period: "all-time", sub: `${usd(w.grantUsd)} in grants and welcome credit` })}
+      ${metric({
+        label: "Billed", value: usd(w.debitedUsd), period: "all-time",
+        // Read from the ledger, so it is what was actually charged rather than
+        // a figure derived from the balance — which would disagree with the
+        // usage-derived spend shown above it.
+        sub: w.refundedUsd > 0 ? `Paid models · ${usd(w.refundedUsd)} credited back` : "Paid models only",
+      })}
+    </div>
+
     <div class="panel" id="topupPanel"></div>
+
     <div class="panel">
       <div class="panel-title">Transactions</div>
-      <table class="tbl"><thead><tr><th>When</th><th>Type</th><th>Note</th><th class="num">Amount</th><th class="num">Balance</th></tr></thead><tbody>${rows}</tbody></table>
+      <table class="tbl">
+        <thead><tr><th>When</th><th>Type</th><th>Note</th><th class="num">Amount</th><th class="num">Balance</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
     </div>
   `;
   renderTopupRequests();
 }
+
+/**
+ * A receipt for one ledger entry.
+ *
+ * Every movement of money should be explainable on its own, which is why this
+ * exists even though the row already shows the same numbers: a receipt is what
+ * someone forwards to whoever reconciles the bill.
+ */
+window.openReceipt = function (id) {
+  const t = (state.wallet?.transactions || []).find((x) => x.id === id);
+  if (!t) return;
+  const when = new Date(t.createdAt);
+  modal({
+    title: "Receipt",
+    sub: `${txLabel(t.type)} · ${esc(t.ref || "no reference")}`,
+    fields: `
+      <dl class="defs">
+        <dt>Date</dt><dd>${when.toLocaleString()}</dd>
+        <dt>Type</dt><dd>${esc(txLabel(t.type))}</dd>
+        <dt>Reference</dt><dd class="mono">${esc(t.ref || "—")}</dd>
+        <dt>Amount</dt><dd class="${t.amountUsd >= 0 ? "pos" : "neg"}">${t.amountUsd >= 0 ? "+" : "−"}${usd(Math.abs(t.amountUsd))}</dd>
+        <dt>Balance after</dt><dd>${usd(t.balanceAfterUsd)}</dd>
+        <dt>Transaction ID</dt><dd class="mono">${esc(t.id)}</dd>
+      </dl>`,
+    confirmLabel: "Close",
+    info: true,
+    onConfirm: async () => { closeModal(); },
+  });
+};
 
 /** The user's own top-up requests, shown above the ledger on the Wallet tab. */
 async function renderTopupRequests() {
@@ -1085,19 +1649,34 @@ async function renderTopupRequests() {
 }
 
 window.openTopupRequest = function () {
+  // Amounts offered relative to what this account actually spends, so the
+  // default is a sensible number of days rather than a round figure that may be
+  // a week or a year of usage.
+  const burn = state.wallet?.dailyBurnUsd || 0;
+  const presets = burn > 0
+    ? [Math.ceil(burn * 30), Math.ceil(burn * 90), Math.ceil(burn * 180)].map((n) => Math.max(5, Math.ceil(n / 5) * 5))
+    : [10, 25, 100];
+
   modal({
-    title: "Request more credit",
-    sub: "Send the operator a request. They'll top up your account and you'll get an email.",
+    title: "Add funds",
+    sub: "Send the operator a top-up request. Your balance is credited when they approve it, and you are emailed either way.",
     fields: `
-      <label class="field"><span>Amount (USD)</span><input type="number" id="mAmount" min="1" step="1" value="10" autofocus></label>
+      <div class="field">
+        <span>Quick amounts</span>
+        <div class="topup-presets">
+          ${presets.map((p) => `<button type="button" class="btn btn-sm" onclick="document.getElementById('mAmount').value=${p}">$${p}</button>`).join("")}
+        </div>
+        ${burn > 0 ? `<div class="field-note muted">Your recent burn is about ${usd(burn)}/day.</div>` : ""}
+      </div>
+      <label class="field"><span>Amount (USD)</span><input type="number" id="mAmount" min="1" step="1" value="${presets[0]}" autofocus></label>
       <label class="field"><span>Message (optional)</span><textarea id="mMsg" rows="3" placeholder="Anything the operator should know"></textarea></label>`,
-    confirmLabel: "Send request",
+    confirmLabel: "Submit request",
     onConfirm: async () => {
       const amountUsd = Number($("#mAmount").value);
       if (!(amountUsd > 0)) throw new Error("Enter an amount greater than zero.");
       await api("POST", "/topup-requests", { amountUsd, message: $("#mMsg").value.trim() });
       closeModal();
-      toast("Request sent — the operator will be in touch.");
+      toast("Request submitted — you will be emailed once it is reviewed.");
       renderView("wallet");
     },
   });
@@ -1107,14 +1686,26 @@ window.openTopupRequest = function () {
 
 async function renderSettings(target) {
   const m = state.me || (await api("GET", "/me"));
+  const burn = m.usage?.dailyBurnUsd || 0;
+  // A suggested threshold that means something for this account: roughly a
+  // week of its own burn, rather than a round number that is a day for one
+  // customer and a year for another.
+  const suggested = burn > 0 ? Math.max(1, Math.round(burn * 7)) : 5;
+
+  const joined = m.createdAt ? new Date(m.createdAt).toLocaleDateString() : "—";
+
   target.innerHTML = `
-    <div class="view-head"><h2>Settings</h2><p>Your account.</p></div>
+    <div class="view-head"><h2>Settings</h2><p>Account details, billing alerts, and sign-in security.</p></div>
 
     <div class="panel">
       <div class="panel-title">Profile</div>
       <form id="profileForm" class="stack">
         <label class="field"><span>Display name</span><input type="text" id="pName" value="${esc(m.displayName || "")}" placeholder="Your name"></label>
-        <label class="field"><span>Email</span><input type="text" value="${esc(m.email || "—")}" disabled></label>
+        <label class="field"><span>Email</span><input type="text" value="${esc(m.email || "—")}" disabled><span class="field-note muted">Contact the operator to change the address on this account.</span></label>
+        <dl class="defs">
+          <dt>Account ID</dt><dd class="mono">${esc(m.id)}</dd>
+          <dt>Member since</dt><dd>${esc(joined)}</dd>
+        </dl>
         <div><button class="btn btn-primary btn-sm" type="submit">Save profile</button></div>
       </form>
     </div>
@@ -1122,16 +1713,25 @@ async function renderSettings(target) {
     <div class="panel">
       <div class="panel-title">Low-balance alert</div>
       <form id="alertForm" class="stack">
-        <p class="muted" style="margin:0">Email me when my credit falls below this amount. Leave blank to turn off. Needs email set up by the operator.</p>
-        <label class="field"><span>Threshold (USD)</span><input type="number" id="alertUsd" min="0" step="0.5" value="${m.lowBalanceAlertUsd != null ? m.lowBalanceAlertUsd : ""}" placeholder="e.g. 5"></label>
+        <p class="muted" style="margin:0">
+          We email you when your balance falls below this amount, once per dip.
+          ${burn > 0 ? `At your current burn of ${usd(burn)}/day, ${usd(suggested)} is about a week.` : ""}
+          Leave blank to turn the alert off.
+        </p>
+        <label class="field"><span>Threshold (USD)</span><input type="number" id="alertUsd" min="0" step="0.5" value="${m.lowBalanceAlertUsd != null ? m.lowBalanceAlertUsd : ""}" placeholder="e.g. ${suggested}"></label>
         <div><button class="btn btn-primary btn-sm" type="submit">Save alert</button></div>
       </form>
     </div>
 
     <div class="panel">
-      <div class="panel-title">${m.hasPassword ? "Change password" : "Set a password"}</div>
+      <div class="panel-title">Sign-in</div>
       <form id="pwForm" class="stack">
-        ${m.hasPassword ? `<label class="field"><span>Current password</span><input type="password" id="pwCurrent" autocomplete="current-password"></label>` : `<p class="muted" style="margin:0 0 .4rem">You signed in with a social account. Set a password to also sign in with email.</p>`}
+        <p class="muted" style="margin:0">
+          ${m.hasPassword
+            ? "Your password is used to sign in to this portal. Rotating your API keys is separate, under API keys."
+            : "You signed in with a social account. Setting a password also lets you sign in with your email address."}
+        </p>
+        ${m.hasPassword ? `<label class="field"><span>Current password</span><input type="password" id="pwCurrent" autocomplete="current-password"></label>` : ""}
         <label class="field"><span>New password</span><input type="password" id="pwNew" autocomplete="new-password" placeholder="At least 8 characters"></label>
         <label class="field"><span>Confirm new password</span><input type="password" id="pwConfirm" autocomplete="new-password"></label>
         <div class="auth-error" id="pwError"></div>
@@ -1190,7 +1790,7 @@ async function renderReferral(target) {
   const r = await api("GET", "/referral");
   state.referral = r;
   if (!r.enabled) {
-    target.innerHTML = `<div class="view-head"><h2>Referral</h2></div><div class="empty-state"><h3>Not available</h3><p>The referral program is currently turned off.</p></div>`;
+    target.innerHTML = `<div class="view-head"><h2>Referral</h2></div><div class="empty-state"><h3>Not available</h3><p>The referral programme is not enabled on this gateway.</p></div>`;
     return;
   }
 
@@ -1213,10 +1813,10 @@ async function renderReferral(target) {
               : '<span class="muted" title="A signup from an IP address you had already referred from earns no reward.">not counted</span>'
           }</td>
         </tr>`).join("")
-    : `<tr><td colspan="4" class="muted" style="text-align:center;padding:2rem">No referrals yet — share your link to get started.</td></tr>`;
+    : `<tr><td colspan="4" class="muted" style="text-align:center;padding:2rem">No referrals yet. Share your link to get started.</td></tr>`;
 
   target.innerHTML = `
-    <div class="view-head"><h2>Referral</h2><p>Invite friends, earn credit.</p></div>
+    <div class="view-head"><h2>Referral</h2><p>Share your link. When someone signs up with it, both accounts are credited.</p></div>
 
     <div class="hero">
       <p class="hero-label">You've earned</p>
@@ -1236,7 +1836,7 @@ async function renderReferral(target) {
     </div>
 
     <div class="panel">
-      <div class="panel-title">People you've referred</div>
+      <div class="panel-title">Accounts you have referred</div>
       <table class="tbl"><thead><tr><th>Name</th><th>Email</th><th>Joined</th><th class="num">Reward</th></tr></thead><tbody>${invitees}</tbody></table>
     </div>
   `;

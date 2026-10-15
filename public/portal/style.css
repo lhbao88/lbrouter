@@ -394,10 +394,23 @@ a, .linklike {
   height: 100vh;
 }
 .rail-brand { padding: 0 0.4rem; }
-.rail-nav { display: flex; flex-direction: column; gap: 0.2rem; flex: 1; }
+.rail-nav { display: flex; flex-direction: column; gap: 1.05rem; flex: 1; }
+.nav-group { display: flex; flex-direction: column; gap: 0.15rem; }
+.nav-heading {
+  margin: 0 0 0.3rem;
+  padding: 0 0.7rem;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
 .nav-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
   text-align: left;
-  padding: 0.6rem 0.7rem;
+  padding: 0.52rem 0.7rem;
   border-radius: var(--radius-sm);
   border: none;
   background: transparent;
@@ -408,6 +421,47 @@ a, .linklike {
 }
 .nav-item:hover { background: var(--ink-800); color: var(--text); }
 .nav-item.active { background: var(--ink-700); color: var(--text); box-shadow: inset 2px 0 0 var(--signal); }
+/* Stroke-only icons inherit the item's colour, so the active state needs no
+ * second rule and the icons stay quiet next to the labels. */
+.nav-icon {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
+}
+.nav-item.active .nav-icon { color: var(--signal); opacity: 1; }
+
+/*
+ * Balance + burn in the rail. Shown on every tab because "can I afford this"
+ * and "how fast am I spending" are the two questions a metered user has open
+ * regardless of what they are doing.
+ */
+.rail-balance {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.7rem 0.75rem;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--ink-800);
+  text-decoration: none;
+  color: inherit;
+}
+.rail-balance:hover { border-color: var(--line); }
+.rail-balance-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.09em; color: var(--text-faint); }
+.rail-balance-value {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--signal);
+}
+.rail-spark { margin-top: 0.4rem; }
 
 .rail-foot { display: grid; gap: 0.5rem; padding: 0 0.4rem; }
 .rail-user { font-size: 13px; color: var(--text-faint); line-height: 1.4; word-break: break-all; }
@@ -458,6 +512,12 @@ a, .linklike {
   }
   .rail-actions { display: flex; align-items: center; gap: 0.9rem; }
   .rail-user { display: none; }
+  /*
+   * The grouped nav flattens back into one scrolling row of pills: group
+   * headings are meaningless in a horizontal strip, and a phone has no room for
+   * four stacked sections. The grouping still exists in the DOM, so the rail
+   * re-groups on a wider screen without a second markup path.
+   */
   .rail-nav {
     flex-direction: row;
     /*
@@ -475,13 +535,19 @@ a, .linklike {
     padding-bottom: 2px;
   }
   .rail-nav::-webkit-scrollbar { display: none; }
+  .nav-group { flex-direction: row; gap: 0.35rem; }
+  .nav-heading { display: none; }
   .nav-item {
     padding: 0.5rem 0.85rem;
     border: 1px solid var(--line-soft);
     border-radius: 999px;
     font-size: 13px;
+    gap: 0.4rem;
   }
   .nav-item.active { box-shadow: none; border-color: var(--signal); color: var(--signal); }
+  /* The balance is a desktop affordance; on a phone the Wallet tab is one tap
+   * away and the bar has no room for it. */
+  .rail-balance { display: none; }
 }
 
 .main { padding: clamp(1.1rem, 3.5vw, 3rem); overflow-x: hidden; }
@@ -552,6 +618,228 @@ a, .linklike {
 .stat-value { font-family: var(--font-display); font-weight: 700; font-size: 1.9rem; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
 .stat-sub { color: var(--text-dim); font-size: 13px; margin-top: 0.3rem; }
 
+/* ── Metrics ─────────────────────────────────────────────────────────── */
+
+/*
+ * The one place a headline figure is drawn, used on every tab.
+ *
+ * A bare total ("12,847 requests") tells a user nothing they can act on. Every
+ * metric carries its period, and where a comparison is meaningful, how it moved
+ * against the previous period of the same length — so the number answers "is
+ * this normal, and which way is it going", not just "what is it".
+ */
+.metric {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--ink-850);
+  padding: 1.1rem 1.2rem 1rem;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.metric-top { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; }
+.metric-label { color: var(--text-faint); font-size: 12.5px; }
+.metric-period {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--text-faint);
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  padding: 0.1rem 0.45rem;
+  white-space: nowrap;
+}
+.metric-value {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.85rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  margin-top: 0.35rem;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+}
+.metric-foot { display: flex; align-items: center; gap: 0.55rem; margin-top: 0.3rem; flex-wrap: wrap; }
+.metric-sub { color: var(--text-dim); font-size: 12.5px; }
+/* A delta is only coloured when a direction is genuinely good or bad; volume
+ * going up is neither, which is why the caller passes a tone rather than the
+ * component assuming green means better. */
+.metric-delta { font-size: 12.5px; font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 0.2rem; }
+.metric-delta.up { color: var(--signal); }
+.metric-delta.down { color: var(--rose); }
+.metric-delta.flat { color: var(--text-faint); }
+.metric-spark { margin-top: auto; padding-top: 0.7rem; }
+
+/* ── Sparkline ───────────────────────────────────────────────────────── */
+
+/*
+ * A per-day bar series. Bars rather than a line because traffic here is a count
+ * per bucket, and a line implies interpolation between days that does not exist.
+ * Each bar keeps a 2px floor when non-zero, so a day with a single request is
+ * visible rather than sub-pixel.
+ */
+.sparkline { display: flex; align-items: flex-end; gap: 2px; height: 30px; }
+.sparkline .bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--ink-600);
+  transition: background 0.15s;
+}
+.sparkline .bar.has-value { background: var(--signal-deep); }
+.sparkline .bar.is-fail { background: var(--amber); }
+.sparkline:hover .bar { background: var(--ink-700); }
+.sparkline .bar:hover { background: var(--signal); }
+.rail-spark .sparkline { height: 20px; gap: 1.5px; }
+
+/* ── Breakdown bars ──────────────────────────────────────────────────── */
+
+/* Ported from the admin dashboard's Combos tab so the two surfaces read as one
+ * product, retuned to the portal's tokens. */
+.breakdown {
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius);
+  background: var(--ink-850);
+  padding: 1.1rem 1.2rem;
+  min-width: 0;
+}
+.breakdown h4 {
+  margin: 0 0 0.9rem;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+}
+.breakdown-row + .breakdown-row { margin-top: 0.7rem; }
+.breakdown-head { display: flex; justify-content: space-between; gap: 0.7rem; font-size: 12.5px; margin-bottom: 0.3rem; }
+.breakdown-name { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.breakdown-num { flex: none; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.breakdown-bar { height: 5px; border-radius: 3px; background: var(--ink-700); overflow: hidden; display: flex; }
+.breakdown-bar i { display: block; height: 100%; background: var(--signal-deep); }
+.breakdown-bar i.fail { background: var(--rose); }
+.breakdown-empty { color: var(--text-faint); font-size: 12px; }
+
+/* ── Loading + error states ──────────────────────────────────────────── */
+
+/* A skeleton says "content is coming and here is its shape"; "Loading…" says
+ * only that something is happening. */
+.skeleton { border-radius: var(--radius); background: var(--ink-850); border: 1px solid var(--line-soft); overflow: hidden; position: relative; }
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.035), transparent);
+  animation: shimmer 1.4s infinite;
+}
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .skeleton::after { animation: none; } }
+.skeleton-line { height: 0.8rem; border-radius: 4px; background: var(--ink-700); }
+.view-skeleton { display: grid; gap: 1rem; }
+.view-skeleton .skeleton { height: 6.5rem; }
+.view-skeleton .skeleton.tall { height: 16rem; }
+
+.error-state {
+  border: 1px solid rgba(255, 107, 129, 0.28);
+  background: rgba(255, 107, 129, 0.06);
+  border-radius: var(--radius);
+  padding: 1.2rem 1.3rem;
+  color: var(--text-dim);
+  font-size: 14px;
+}
+.error-state h3 { color: var(--text); font-size: 1rem; margin-bottom: 0.35rem; }
+.error-state .btn { margin-top: 0.8rem; }
+
+/* An empty state should say what to do next, not just that there is nothing. */
+.empty-state .btn { margin-top: 0.9rem; }
+
+/* ── Toolbar controls ────────────────────────────────────────────────── */
+
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+.seg button {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font: 500 13px var(--font-body);
+  padding: 0.44rem 0.8rem;
+  cursor: pointer;
+  border-right: 1px solid var(--line);
+  white-space: nowrap;
+}
+.seg button:last-child { border-right: none; }
+.seg button:hover { background: var(--ink-800); color: var(--text); }
+.seg button.active { background: var(--signal); color: #04201f; font-weight: 600; }
+
+.control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+.control select,
+.control input[type="date"] {
+  background: var(--ink-900);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: 400 13px var(--font-body);
+  padding: 0.4rem 0.55rem;
+}
+.control select:focus-visible,
+.control input:focus-visible { outline: none; border-color: var(--signal); box-shadow: 0 0 0 3px var(--signal-glow); }
+
+/* ── Pagination ──────────────────────────────────────────────────────── */
+
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-top: 0.9rem; }
+.pager-info { color: var(--text-faint); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.pager-btns { display: flex; gap: 0.4rem; }
+
+/* ── Usage filters ───────────────────────────────────────────────────── */
+
+.usage-filters { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; }
+/* Pushes the export button to the far end of the row, so it reads as an action
+ * on the whole filtered set rather than another filter. */
+.usage-filters-spacer { flex: 1 1 auto; }
+@media (max-width: 620px) {
+  .usage-filters { gap: 0.6rem; }
+  .usage-filters .seg { flex: 1 1 100%; }
+  .usage-filters .seg button { flex: 1; text-align: center; }
+  .usage-filters .control { flex: 1 1 calc(50% - 0.3rem); }
+  .usage-filters .control select,
+  .usage-filters .control input { flex: 1; min-width: 0; }
+  .usage-filters-spacer { display: none; }
+  .usage-filters > .btn { width: 100%; }
+}
+
+/* ── Definition rows (receipts, key detail) ──────────────────────────── */
+
+.defs { display: grid; grid-template-columns: auto 1fr; gap: 0.45rem 1.2rem; font-size: 13.5px; }
+.defs dt { color: var(--text-faint); }
+.defs dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* ── Notices ─────────────────────────────────────────────────────────── */
+
+.notice {
+  border: 1px solid rgba(245, 181, 68, 0.35);
+  background: rgba(245, 181, 68, 0.07);
+  color: var(--text-dim);
+  border-radius: var(--radius-sm);
+  padding: 0.8rem 1rem;
+  font-size: 13.5px;
+  margin-top: 1rem;
+}
+[data-theme="light"] .notice {
+  border-color: rgba(217, 119, 6, 0.32);
+  background: rgba(217, 119, 6, 0.07);
+  color: #92400e;
+}
+
+.hero-actions { display: inline-flex; gap: 0.5rem; }
+
+.topup-presets { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+.topup-presets .btn { min-width: 4.2rem; }
+
 .panel {
   border: 1px solid var(--line-soft);
   border-radius: var(--radius);
@@ -620,11 +908,34 @@ a, .linklike {
 }
 .chip-all { background: transparent; border: 1px dashed var(--line); color: var(--text-faint); }
 
+/* A key's own numbers, so its cost is attributable from the list. */
+.key-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--line-soft);
+}
+@media (max-width: 560px) { .key-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.key-stat { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.key-stat span { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-faint); }
+.key-stat b { font-size: 14px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+.key-stat-note { color: var(--text-faint); font-size: 11.5px; margin: 0.5rem 0 0; }
+
 /* Combo health status, mirroring the admin Combos tab. */
 .catalog-foot {
   display: flex; align-items: center; justify-content: space-between;
   gap: 0.8rem; margin-top: 0.9rem; flex-wrap: wrap;
 }
+/* Price by direction, on its own line and separated, so the two rates are not
+ * read as one range. */
+.price-row {
+  display: flex; gap: 1.2rem; flex-wrap: wrap;
+  margin-top: 0.8rem; padding-top: 0.75rem; border-top: 1px solid var(--line-soft);
+  font-size: 12.5px; color: var(--text-dim);
+}
+.price-row b { color: var(--text); font-variant-numeric: tabular-nums; }
 .status {
   display: inline-flex; align-items: center; gap: 0.4rem;
   font-size: 12px; color: var(--text-dim);
@@ -920,3 +1231,21 @@ body { background:
 [data-theme="light"] .hero { background: linear-gradient(150deg, #ffffff, #f5f7fc); }
 [data-theme="light"] .auth-aside { background: linear-gradient(160deg, #f5f7fc, #ffffff); }
 [data-theme="light"] .auth-aside::after { background: radial-gradient(600px 400px at 70% 30%, rgba(15, 157, 150, 0.09), transparent 70%); }
+
+/* The shimmer is a white wash, which is invisible on a light card — invert it. */
+[data-theme="light"] .skeleton::after {
+  background: linear-gradient(90deg, transparent, rgba(19, 26, 46, 0.045), transparent);
+}
+
+[data-theme="light"] .error-state {
+  background: rgba(217, 59, 82, 0.06);
+  border-color: rgba(217, 59, 82, 0.26);
+  color: #b91c1c;
+}
+[data-theme="light"] .error-state h3 { color: #7f1d1d; }
+
+/* The segmented control's active pill is a filled accent, so it needs the same
+ * dark ink as other primary buttons rather than the light theme's text colour. */
+[data-theme="light"] .seg button.active { color: #04201f; }
+
+[data-theme="light"] .sparkline:hover .bar { background: var(--ink-600); }

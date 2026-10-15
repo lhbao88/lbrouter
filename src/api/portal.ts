@@ -21,7 +21,7 @@ import {
   sendPasswordReset,
   sendTopupRequestToAdmin,
 } from "../services/mailer.js";
-import { issueToken, verifyToken } from "../auth/session.js";
+import { issueToken, verifyToken, issueDownloadToken, verifyDownloadToken } from "../auth/session.js";
 import {
   availableProviders,
   beginLogin,
@@ -42,6 +42,12 @@ import {
   getCatalogEntry,
   getUserUsage,
   getUserUsageLogs,
+  getUserUsageLogsPaged,
+  getUserUsageRowsForExport,
+  getUserUsageBreakdown,
+  getUserSpendSeries,
+  getUserWalletSummary,
+  usageWindow,
   issueEmailToken,
   consumeEmailToken,
   createTopupRequest,
@@ -66,6 +72,7 @@ import {
   getComboActivity,
 } from "../store/repos.js";
 import type { ApiKeyPolicy } from "../store/repos.js";
+import type { UsageLogFilter } from "../store/userRepos.js";
 import { routeRequest } from "./v1.js";
 import type { ApiKey, OAuthProviderId, User } from "../types.js";
 
@@ -117,11 +124,20 @@ function clientIp(c: Context): string | null {
 function meView(user: User) {
   const wallet = getWallet(user.id);
   const last24 = getUserUsage(user.id, 24);
+  const last7 = getUserUsage(user.id, 24 * 7);
   const allTime = getUserUsage(user.id, 24 * 365 * 20);
-  const spend24Usd = microsToUsd(last24.spendMicros);
   const balanceUsd = microsToUsd(wallet.balanceMicros);
-  // A crude runway: at the last 24h's burn, how many days of credit remain.
-  const runwayDays = spend24Usd > 0 ? Math.floor(balanceUsd / spend24Usd) : null;
+  const summary = getUserWalletSummary(user.id);
+
+  /**
+   * Every figure carries the window it covers.
+   *
+   * The portal used to show lifetime spend on Overview and 7-day spend on Usage
+   * with neither labelled, so the same account read `$182.40` on one page and
+   * `$3.64` on the next — two numbers, one question, and no way to tell which
+   * was which. A period is part of the number, not a detail of the page that
+   * happens to render it.
+   */
   return {
     id: user.id,
     email: user.email,
@@ -134,9 +150,13 @@ function meView(user: User) {
     // on the Settings tab.
     lowBalanceAlertUsd: user.lowBalanceThresholdMicros != null ? microsToUsd(user.lowBalanceThresholdMicros) : null,
     usage: {
-      last24: { ...last24, spendUsd: spend24Usd },
+      last24: { ...last24, spendUsd: microsToUsd(last24.spendMicros), period: usageWindow(24) },
+      last7: { ...last7, spendUsd: microsToUsd(last7.spendMicros), period: usageWindow(24 * 7) },
       total: { requests: allTime.requests, spendUsd: microsToUsd(allTime.spendMicros) },
-      runwayDays,
+      // Runway now comes from the wallet summary, which averages burn over the
+      // account's own history rather than extrapolating a single day.
+      runwayDays: summary.runwayDays,
+      dailyBurnUsd: microsToUsd(summary.dailyBurnMicros),
     },
   };
 }
@@ -404,6 +424,84 @@ function errorPage(message: string): string {
 .card{max-width:28rem;padding:2rem;text-align:center}a{color:#7aa2ff}</style></head>
 <body><div class="card"><h1>Sign-in failed</h1><p>${safe}</p><p><a href="/app">Return to the portal</a></p></div></body></html>`;
 }
+
+// ────────────────────────────────────────────────────────────────────────────────
+// CSV export — authenticated by its own short-lived token, so it sits above the
+// session middleware below. See `issueDownloadToken` for why.
+// ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Quote one CSV field.
+ *
+ * Two separate hazards, and both corrupt the file for whoever opens it:
+ *
+ * 1. A comma, quote or newline inside a value splits or misaligns the row unless
+ *    the field is quoted and its own quotes doubled. Model ids and user-chosen
+ *    key labels routinely contain these.
+ * 2. A leading `=`, `+`, `-` or `@` makes Excel and Sheets treat the field as a
+ *    *formula* — a key label like `=1+1` becomes 2 on open, and a crafted one
+ *    can reach out to an external address. Prefixing with an apostrophe forces
+ *    it to be read as text, which is the documented mitigation.
+ */
+function csvField(value: unknown): string {
+  let s = value === null || value === undefined ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+/** A whole CSV document from a header row and body rows. */
+function toCsv(header: string[], rows: unknown[][]): string {
+  return [header, ...rows].map((row) => row.map(csvField).join(",")).join("\r\n") + "\r\n";
+}
+
+/**
+ * GET /usage/export.csv — the filtered request log as a spreadsheet.
+ *
+ * Deliberately not paged: the point of an export is the whole filtered history,
+ * not the fifty rows a page happened to show. Rows are capped (see
+ * `getUserUsageRowsForExport`) and the cap is *reported* through a header rather
+ * than silently applied — a truncated file that looks complete is worse than a
+ * refused one, because it gets reconciled against.
+ *
+ * Cost is computed from the same catalog prices as the on-screen figures, so a
+ * spreadsheet total matches the number the Usage tab showed.
+ */
+portal.get("/usage/export.csv", (c) => {
+  const token = c.req.query("t") || "";
+  const session = verifyDownloadToken(token);
+  if (!session) return c.json({ error: "This download link has expired. Open the export again." }, 401);
+
+  const user = getUserById(session.userId);
+  if (!user || user.disabled) return c.json({ error: "Account unavailable." }, 401);
+
+  const filter = logFilter(c, user, {});
+  const { rows, truncated } = getUserUsageRowsForExport(user.id, filter);
+  const from = (filter.from ?? "").slice(0, 10);
+  const to = (filter.to ?? new Date().toISOString()).slice(0, 10);
+
+  const body = toCsv(
+    ["timestamp", "model", "combo", "key", "status", "prompt_tokens", "completion_tokens", "latency_ms", "cost_usd"],
+    rows.map((r) => [
+      r.ts,
+      r.model,
+      r.combo ?? "",
+      r.keyLabel ?? "",
+      r.status,
+      r.promptTokens ?? 0,
+      r.completionTokens ?? 0,
+      r.latencyMs ?? 0,
+      // Six decimals: a single cheap call rounds to 0.00 at two, and a column of
+      // zeros does not add up to the spend shown on screen.
+      (r.spendMicros / 1e6).toFixed(6),
+    ])
+  );
+
+  c.header("Content-Type", "text/csv; charset=utf-8");
+  c.header("Content-Disposition", `attachment; filename="usage-${from}-to-${to}.csv"`);
+  c.header("X-Row-Count", String(rows.length));
+  if (truncated) c.header("X-Truncated", "true");
+  return c.body(body);
+});
 
 // ────────────────────────────────────────────────────────────────────────────────
 // Session middleware — everything below requires a valid token
@@ -796,21 +894,173 @@ portal.delete("/keys/:id", (c) => {
 
 // ── Usage + wallet ───────────────────────────────────────────────────────────
 
+/**
+ * Read the request log's filter off the query string.
+ *
+ * Every field is optional and every one only *narrows*: the user id comes from
+ * the session and is applied by the store, so nothing a caller puts here can
+ * reach another account's rows. A malformed value is dropped rather than
+ * rejected — a stale bookmark should show the unfiltered log, not an error.
+ */
+function logFilter(c: Context, user: User, overrides: Partial<UsageLogFilter> = {}): UsageLogFilter {
+  const q = c.req.query();
+  const from = q.from ? new Date(q.from) : null;
+  const to = q.to ? new Date(q.to) : null;
+  const validFrom = from && !Number.isNaN(from.getTime()) ? from.toISOString() : undefined;
+  const validTo = to && !Number.isNaN(to.getTime()) ? to.toISOString() : undefined;
+  // With no explicit range, fall back to the window the summary reports, so the
+  // table and the figures above it always describe the same period.
+  const fallback = usageWindow(Number(q.hours) || 24 * 7);
+
+  return {
+    from: validFrom ?? fallback.from,
+    to: validTo,
+    combo: q.combo?.trim() || undefined,
+    keyId: q.keyId?.trim() || undefined,
+    status: q.status === "ok" || q.status === "error" ? q.status : undefined,
+    ...overrides,
+  };
+}
+
+/**
+ * GET /usage — the figures and the request log for one window.
+ *
+ * `period` is returned alongside the data so the client renders the window it
+ * was actually given rather than reconstructing it from a query string it may
+ * have drifted from. The portal's Overview used to report lifetime spend while
+ * Usage reported seven days, with neither labelling the period, which read as
+ * two different answers to one question.
+ */
 portal.get("/usage", (c) => {
   const user = c.get("user");
   const hours = Number(c.req.query("hours")) || 24 * 7;
+  const period = usageWindow(hours);
+  const page = Math.max(0, Number(c.req.query("page")) || 0);
+  const limit = Math.min(200, Math.max(1, Number(c.req.query("limit")) || 50));
+
+  const filter = logFilter(c, user, {});
+  const { rows, total } = getUserUsageLogsPaged(user.id, { ...filter, limit, offset: page * limit });
+
   return c.json({
-    summary: getUserUsage(user.id, hours),
-    logs: getUserUsageLogs(user.id, 100),
+    period,
+    // Filtered the same way as the log below it, so a narrowed table is not
+    // topped by totals for a wider set.
+    summary: getUserUsage(user.id, hours, filter),
+    logs: rows,
+    total,
+    page,
+    limit,
+    /**
+     * The models and keys this user has actually used, for the filter controls.
+     * Read off the log rather than the catalogue: a filter should only offer
+     * values that can match something.
+     *
+     * Deliberately computed without the caller's own filter: these populate the
+     * controls that *apply* the filters, so narrowing them by the current
+     * selection would remove the other options and make a filter impossible to
+     * change back.
+     */
+    facets: {
+      combos: getUserUsageBreakdown(user.id, hours).byCombo.map((r: any) => r.name).filter(Boolean),
+      keys: getUserUsageBreakdown(user.id, hours).byKey.map((r: any) => ({ id: r.id, label: r.name })),
+    },
   });
 });
 
-portal.get("/wallet", (c) => {
+/**
+ * GET /usage/breakdown — the same window grouped by model, key, and day.
+ *
+ * Filtered like the log, so the panels above the table describe the same rows
+ * the table shows.
+ */
+portal.get("/usage/breakdown", (c) => {
   const user = c.get("user");
-  const wallet = getWallet(user.id);
+  const hours = Number(c.req.query("hours")) || 24 * 7;
+  return c.json({
+    period: usageWindow(hours),
+    ...getUserUsageBreakdown(user.id, hours, logFilter(c, user, {})),
+  });
+});
+
+/** GET /usage/series — one point per day, empty days included, for the charts. */
+portal.get("/usage/series", (c) => {
+  const user = c.get("user");
+  const days = Number(c.req.query("days")) || 14;
+  return c.json({ series: getUserSpendSeries(user.id, days) });
+});
+
+/**
+ * POST /usage/export-token — mint the credential the CSV download navigates with.
+ *
+ * A navigation cannot carry an `Authorization` header, so the export needs a
+ * token in its URL. This hands out one that expires in two minutes and opens
+ * only the export route, rather than putting the session token itself in a URL
+ * where it would land in history and logs.
+ */
+portal.post("/usage/export-token", (c) => {
+  const user = c.get("user");
+  return c.json({ token: issueDownloadToken(user), expiresIn: 120 });
+});
+
+/**
+ * GET /summary — everything the shell needs, in one request.
+ *
+ * The rail shows a balance and a spend sparkline on every tab, and Overview
+ * shows the same metrics larger. Two round trips per navigation to fetch
+ * overlapping data is the kind of thing that is invisible until the moment the
+ * page feels slow, so the caller gets one payload either way.
+ */
+portal.get("/summary", (c) => {
+  const user = c.get("user");
+  const days = Math.min(90, Math.max(2, Number(c.req.query("days")) || 14));
+  const series = getUserSpendSeries(user.id, days);
+  const wallet = getUserWalletSummary(user.id);
+  const last24 = getUserUsage(user.id, 24);
+  const prev24 = getUserUsage(user.id, 48);
+  const last7 = getUserUsage(user.id, 24 * 7);
+  const prev7 = getUserUsage(user.id, 24 * 14);
+
+  // "Previous period" is the same length immediately before, so a delta compares
+  // like with like. Subtracting the overlapping window is how one query yields
+  // both halves.
+  const prev24Spend = Math.max(0, prev24.spendMicros - last24.spendMicros);
+  const prev24Requests = Math.max(0, prev24.requests - last24.requests);
+  const prev7Spend = Math.max(0, prev7.spendMicros - last7.spendMicros);
+
   return c.json({
     balanceMicros: wallet.balanceMicros,
-    balanceUsd: microsToUsd(wallet.balanceMicros),
+    wallet,
+    series,
+    last24: {
+      ...last24,
+      period: usageWindow(24),
+      previous: { requests: prev24Requests, spendMicros: prev24Spend },
+    },
+    last7: { ...last7, period: usageWindow(24 * 7), previous: { spendMicros: prev7Spend } },
+  });
+});
+
+/**
+ * GET /wallet — the balance, the ledger, and what the balance is doing.
+ *
+ * The burn block is what turns "you have $248" into a decision: at the current
+ * rate that is N days, and the previous week's spend is the honest basis for it.
+ */
+portal.get("/wallet", (c) => {
+  const user = c.get("user");
+  const s = getUserWalletSummary(user.id);
+  return c.json({
+    balanceMicros: s.balanceMicros,
+    balanceUsd: microsToUsd(s.balanceMicros),
+    spend7Usd: microsToUsd(s.spend7Micros),
+    spend30Usd: microsToUsd(s.spend30Micros),
+    dailyBurnUsd: microsToUsd(s.dailyBurnMicros),
+    runwayDays: s.runwayDays,
+    toppedUpUsd: microsToUsd(s.toppedUpMicros),
+    grantUsd: microsToUsd(s.grantMicros),
+    debitedUsd: microsToUsd(s.debitedMicros),
+    refundedUsd: microsToUsd(s.refundedMicros),
+    lowBalanceAlertUsd: user.lowBalanceThresholdMicros != null ? microsToUsd(user.lowBalanceThresholdMicros) : null,
     transactions: getTransactions(user.id, 50).map((t) => ({
       id: t.id,
       amountUsd: microsToUsd(t.amountMicros),
