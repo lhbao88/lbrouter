@@ -334,6 +334,59 @@ const retrieveMissing = await app.request("/v1/models/definitely-not-a-model", {
 });
 check("an unknown model retrieve is a 404", retrieveMissing.status === 404, `status ${retrieveMissing.status}`);
 
+/**
+ * The listing is scoped to the calling key.
+ *
+ * An unscoped key may call anything, so it sees everything; a scoped key that
+ * was handed the whole catalogue would offer its client models that all answer
+ * 403. These assertions run against the same connections and combos the earlier
+ * checks used, so "everything" is a known set: `custom/gw-chat`, the models on
+ * `gw-other-box`, and the combos created above.
+ */
+const listFor = async (key: string): Promise<string[]> => {
+  const res = await app.request("/v1/models", { headers: { authorization: `Bearer ${key}` } });
+  const body: any = await res.json();
+  return body.data.map((m: any) => m.id);
+};
+
+{
+  const { key: comboOnly, apiKey: comboOnlyRow } = repos.createApiKey("gw-list-combo", {
+    allowedCombos: ["gw-bare-combo"],
+  });
+  const ids = await listFor(comboOnly);
+  check("a combo-scoped key lists only its combo", ids.length === 1 && ids[0] === "@gw-bare-combo", JSON.stringify(ids));
+
+  // A model is not merely hidden from the listing — asking for it by id is a
+  // 404, the same answer a nonexistent model gets, so the listing and the
+  // retrieve cannot disagree about what this key may reach.
+  const unlisted = await app.request("/v1/models/custom/gw-chat", {
+    headers: { authorization: `Bearer ${comboOnly}` },
+  });
+  check("a model outside the scope is a 404 retrieve", unlisted.status === 404, `status ${unlisted.status}`);
+  // ...while the granted combo resolves, so the 404 above is scope and not a typo.
+  const ownCombo = await app.request("/v1/models/@gw-bare-combo", {
+    headers: { authorization: `Bearer ${comboOnly}` },
+  });
+  check("the granted combo still retrieves", ownCombo.status === 200, `status ${ownCombo.status}`);
+  repos.deleteApiKey(comboOnlyRow.id);
+}
+
+{
+  const { key: modelOnly, apiKey: modelOnlyRow } = repos.createApiKey("gw-list-model", {
+    allowedModels: ["custom/gw-chat"],
+  });
+  const ids = await listFor(modelOnly);
+  check("a model-scoped key lists only that model", ids.length === 1 && ids[0] === "custom/gw-chat", JSON.stringify(ids));
+  // Scope on models alone forbids combos outright, so none are advertised.
+  check("...and no combos at all", !ids.some((id) => id.startsWith("@")), JSON.stringify(ids));
+
+  const bare = await app.request("/v1/models/gw-chat", {
+    headers: { authorization: `Bearer ${modelOnly}` },
+  });
+  check("a bare spelling of the granted model retrieves", bare.status === 200, `status ${bare.status}`);
+  repos.deleteApiKey(modelOnlyRow.id);
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 7. Usage attribution
 // ────────────────────────────────────────────────────────────────────────────────

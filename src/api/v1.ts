@@ -581,10 +581,36 @@ function finishCombo(comboName: string, startedAt: number, response: Response): 
   return passthrough(response);
 }
 
-// GET /v1/models — every routable model id, so clients can populate a picker
 type ModelEntry = { id: string; object: string; created: number; owned_by: string };
 
-function listModels(): ModelEntry[] {
+/**
+ * GET /v1/models — the model ids this key can actually call.
+ *
+ * The listing is **scoped to the calling key**, not to the gateway. A key
+ * granted one combo used to be handed every model on the box — every provider
+ * endpoint and every other combo — and every client that populates a picker
+ * from `/v1/models` offered its user reachable-looking choices that all answered
+ * 403. A catalogue is a promise; listing what the credential cannot use is worse
+ * than listing nothing.
+ *
+ * The rules mirror `scopeViolation` exactly, so what is advertised and what is
+ * accepted cannot drift:
+ *
+ * - No scope at all (both lists empty) means the key may call anything, so the
+ *   listing stays complete.
+ * - A scoped key sees the combos it was granted, plus the direct models it was
+ *   granted. A direct model is published in the same three spellings the scope
+ *   check accepts, so a client that lists ids and sends one back is never
+ *   refused the id it was just shown.
+ * - Scope on models alone hides every combo and vice versa, matching the gate: a
+ *   key scoped to combos is not allowed a bare model at all.
+ *
+ * The one asymmetry is a granted model that is not currently present on any
+ * enabled connection. The gate would accept it if it resolved, so it is listed:
+ * dropping it would make a temporarily unconfigured model look revoked, which is
+ * a different and more alarming claim than "not ready right now".
+ */
+function listModels(apiKey?: ApiKey): ModelEntry[] {
   const models: ModelEntry[] = [];
   const seen = new Set<string>();
   const created = Math.floor(Date.now() / 1000);
@@ -595,8 +621,23 @@ function listModels(): ModelEntry[] {
     models.push({ id, object: "model", created, owned_by: ownedBy });
   };
 
+  /**
+   * Operator keys (admin panel, internal callers) hold no scope and keep the
+   * full catalogue. A user key is always scoped to combos — `POST /portal/keys`
+   * grants nothing else — so it never reaches the direct-model branch below.
+   */
+  const allowedCombos = new Set(apiKey?.allowedCombos ?? []);
+  const allowedModels = new Set(apiKey?.allowedModels ?? []);
+  const scoped = allowedCombos.size > 0 || allowedModels.size > 0;
+  /**
+   * Whether bare models are in play at all. An unscoped key may call anything,
+   * so it lists everything; a key scoped to models lists those; a key scoped to
+   * combos alone is refused bare models by the gate and so is not shown any.
+   */
+  const listsDirect = !scoped || allowedModels.size > 0;
+
   for (const conn of getAllConnections()) {
-    if (!conn.enabled) continue;
+    if (!conn.enabled || !listsDirect) continue;
     const entry = getRegistryEntry(conn.provider);
     if (!entry) continue;
 
@@ -610,18 +651,42 @@ function listModels(): ModelEntry[] {
      */
     const prefix = prefixFor(conn);
     for (const model of list) {
-      add(`${prefix}/${model.id}`, conn.endpointName || entry.display.name);
+      const address = `${prefix}/${model.id}`;
+      const registryForm = `${entry.alias}/${model.id}`;
+      if (
+        !scoped ||
+        allowedModels.has(address) ||
+        allowedModels.has(registryForm) ||
+        allowedModels.has(model.id)
+      ) {
+        add(address, conn.endpointName || entry.display.name);
+      }
     }
   }
 
   for (const combo of getAllCombos()) {
+    if (scoped && !allowedCombos.has(combo.name)) continue;
     add(`@${combo.name}`, `brouter:${combo.strategy}`);
+  }
+
+  /**
+   * Direct models the key was granted but that no enabled connection currently
+   * serves: see the asymmetry noted above. The bare id is listed because that is
+   * the spelling a client sends and the gate accepts.
+   */
+  if (listsDirect && scoped) {
+    for (const granted of allowedModels) {
+      if (models.some((m) => m.id === granted)) continue;
+      const bare = granted.includes("/") ? granted.slice(granted.lastIndexOf("/") + 1) : granted;
+      if (models.some((m) => m.id === bare)) continue;
+      add(granted, "brouter");
+    }
   }
 
   return models;
 }
 
-v1.get("/models", (c) => c.json({ object: "list", data: listModels() }));
+v1.get("/models", (c) => c.json({ object: "list", data: listModels(c.get("apiKey")) }));
 
 /**
  * GET /v1/models/:id — part of the OpenAI surface, and some clients probe it
@@ -629,10 +694,17 @@ v1.get("/models", (c) => c.json({ object: "list", data: listModels() }));
  *
  * The `{.+}` pattern is required: model ids contain slashes ("oai/gpt-4o", and
  * openrouter's are deeper still), which a plain :id param would truncate.
+ *
+ * Scoped to the calling key like the listing, so a client that consults this
+ * before sending is told the truth about what its own next request will do. An
+ * id the key may not use reads as a 404, the same answer as one that does not
+ * exist: telling a caller "that exists but is not yours" is a map of the gateway
+ * it has no business having.
  */
 v1.get("/models/:id{.+}", (c) => {
+  const apiKey = c.get("apiKey");
   const id = decodeURIComponent(c.req.param("id"));
-  const found = listModels().find((m) => m.id === id);
+  const found = listModels(apiKey).find((m) => m.id === id);
   if (found) return c.json(found);
 
   /**
@@ -642,7 +714,9 @@ v1.get("/models/:id{.+}", (c) => {
    */
   try {
     const resolved = resolveTargets(id);
-    if (resolved.targets.length > 0) {
+    // Resolution alone is not permission — a scoped key must be within its scope
+    // to see this id, exactly as it must be to call it.
+    if (resolved.targets.length > 0 && !scopeViolation(apiKey, resolved)) {
       return c.json({
         id,
         object: "model",
