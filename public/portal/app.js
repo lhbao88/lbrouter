@@ -28,6 +28,64 @@ function clearStoredToken() {
   catch { /* ignore */ }
 }
 
+// ── Colour scheme ─────────────────────────────────────────────────────────
+/*
+ * Light, dark, or whatever the machine asks for — the same preference the admin
+ * dashboard keeps, under the same key, so the two surfaces do not disagree
+ * about how the product looks.
+ *
+ * Stored as a *preference* rather than a resolved colour, because "system" has
+ * to keep following the desktop. `index.html` resolves it inline before the
+ * first paint (this file loads at the end of the body, which would be a frame
+ * too late); everything here re-applies and persists.
+ */
+const THEME_KEY = "brouter_theme";
+const THEME_MODES = ["system", "light", "dark"];
+const THEME_ICON = { system: "◐", light: "☀", dark: "☾" };
+
+function themePreference() {
+  try {
+    const stored = localStorage.getItem(THEME_KEY);
+    return THEME_MODES.includes(stored) ? stored : "system";
+  } catch {
+    return "system";
+  }
+}
+
+function systemTheme() {
+  return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+}
+
+/** Resolve the preference and put it on <html>, where the stylesheet reads it. */
+function applyTheme(preference) {
+  document.documentElement.dataset.theme = preference === "system" ? systemTheme() : preference;
+  for (const id of ["themeToggle", "landingThemeToggle"]) {
+    const button = document.getElementById(id);
+    if (!button) continue;
+    button.textContent = THEME_ICON[preference];
+    button.title = `Theme: ${preference} — click for the next one`;
+    button.setAttribute("aria-label", button.title);
+  }
+}
+
+function cycleTheme() {
+  const next = THEME_MODES[(THEME_MODES.indexOf(themePreference()) + 1) % THEME_MODES.length];
+  try {
+    localStorage.setItem(THEME_KEY, next);
+  } catch {
+    /* Storage is full or denied; the choice lasts for this page only. */
+  }
+  applyTheme(next);
+}
+window.cycleTheme = cycleTheme;
+
+// Follow the desktop for as long as the preference is `system`.
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+  if (themePreference() === "system") applyTheme("system");
+});
+
+applyTheme(themePreference());
+
 const state = {
   token: readStoredToken(),
   me: null,
@@ -760,25 +818,17 @@ async function renderCatalog(target) {
 
 /**
  * A try-it box: pick a shared model, type a prompt, get an answer — calling the
- * gateway's own /v1 surface with a key the user owns, so it exercises the real
- * path (routing, scope, billing) rather than a mock.
+ * gateway's own /v1 surface, so it exercises the real path (routing, scope,
+ * billing) rather than a mock.
  *
- * The key is chosen explicitly and used once per send; it is never stored. A key
- * with no models attached can reach every public model, which is the common case
- * and needs no extra setup.
+ * There is no key picker by design. The gateway settles which key the call runs
+ * on server-side (see POST /playground), because the key is plumbing the user
+ * has no reason to think about here: they asked for a model, not for a key.
  */
 async function renderPlayground(target) {
-  const [catalog, keys] = await Promise.all([api("GET", "/catalog"), api("GET", "/keys")]);
+  const catalog = await api("GET", "/catalog");
   state.catalog = catalog;
-  state.keys = keys;
 
-  if (!keys.length) {
-    target.innerHTML = `
-      <div class="view-head"><h2>Playground</h2><p>Try a model without writing any code.</p></div>
-      <div class="empty-state"><h3>Create a key first</h3><p>The playground calls the API with one of your keys. Create one under <b>API keys</b>, then come back.</p>
-        <button class="btn btn-primary" style="margin-top:.8rem" onclick="renderView('keys')">Go to API keys</button></div>`;
-    return;
-  }
   if (!catalog.length) {
     target.innerHTML = `
       <div class="view-head"><h2>Playground</h2><p>Try a model without writing any code.</p></div>
@@ -786,19 +836,25 @@ async function renderPlayground(target) {
     return;
   }
 
-  target.innerHTML = `
-    <div class="view-head"><h2>Playground</h2><p>Send a message through the gateway with one of your keys.</p></div>
+  // Open on a free model when there is one: typing a first message should never
+  // be gated behind a balance.
+  const first = catalog.find((c) => c.access !== "paid") || catalog[0];
 
-    <div class="panel">
-      <div class="pg-controls">
-        <label class="field"><span>Model</span>
-          <select id="pgModel">${catalog.map((c) => `<option value="${esc(c.comboName)}">${esc(c.title || c.comboName)}${c.access === "paid" ? " · paid" : " · free"}</option>`).join("")}</select>
+  target.innerHTML = `
+    <div class="view-head">
+      <h2>Playground</h2>
+      <p>Send a message through the gateway to any shared model — no code, no key to pick.</p>
+    </div>
+
+    <div class="panel pg-panel">
+      <div class="pg-toolbar">
+        <label class="pg-model">
+          <span class="pg-model-label">Model</span>
+          <select id="pgModel">${catalog.map((c) => `<option value="${esc(c.comboName)}"${c === first ? " selected" : ""}>${esc(c.title || c.comboName)}</option>`).join("")}</select>
         </label>
-        <label class="field"><span>API key</span>
-          <select id="pgKey">${keys.filter((k) => k.enabled).map((k) => `<option value="${esc(k.id)}">${esc(k.label)}</option>`).join("")}</select>
-        </label>
+        <span class="pill ${first.access === "paid" ? "paid" : "free"}" id="pgAccess">${first.access === "paid" ? "paid" : "free"}</span>
       </div>
-      <p class="field-hint" id="pgNotice"></p>
+      <p class="pg-hint" id="pgNotice">Billed to your credit on a paid model · free models cost nothing.</p>
 
       <div class="pg-thread" id="pgThread">
         <div class="empty-state" style="padding:2rem"><p>Type a message below to try the model.</p></div>
@@ -810,6 +866,22 @@ async function renderPlayground(target) {
       </div>
     </div>
   `;
+
+  // The access pill is the one thing that changes with the model, so keep it in
+  // step with the select rather than re-rendering the panel.
+  $("#pgModel").addEventListener("change", () => {
+    const c = state.catalog.find((x) => x.comboName === $("#pgModel").value);
+    const pill = $("#pgAccess");
+    const paid = c?.access === "paid";
+    pill.textContent = paid ? "paid" : "free";
+    pill.className = `pill ${paid ? "paid" : "free"}`;
+  });
+  $("#pgInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      playgroundSend($("#pgSend"));
+    }
+  });
 }
 
 window.playgroundSend = async function (btn) {
@@ -817,12 +889,14 @@ window.playgroundSend = async function (btn) {
   const text = input.value.trim();
   if (!text) return;
   const model = $("#pgModel").value;
-  const keyId = $("#pgKey").value;
   const catalog = state.catalog.find((c) => c.comboName === model);
   const notice = $("#pgNotice");
   if (catalog?.access === "paid") {
     const bal = state.me?.wallet?.balanceUsd ?? 0;
-    if (bal <= 0) { notice.textContent = "This model is paid and your balance is empty — top up first."; return; }
+    if (bal <= 0) {
+      notice.textContent = "This model is paid and your balance is empty — switch to a free model, or top up on the Wallet tab.";
+      return;
+    }
   }
   notice.textContent = "";
 
@@ -842,9 +916,9 @@ window.playgroundSend = async function (btn) {
   btn.disabled = true;
 
   try {
-    // The key is named by id and routed server-side with the session — the
-    // plaintext key is never sent (it cannot be: keys are stored hashed).
-    const data = await api("POST", "/playground", { keyId, model, prompt: text });
+    // No key is named: the gateway picks one for this model from the user's own
+    // keys (or mints one) and routes it server-side against the session.
+    const data = await api("POST", "/playground", { model, prompt: text });
     // The endpoint answers 200 with `ok:false` on an upstream failure, so the
     // caller's session is not invalidated by the provider's own auth errors.
     if (data?.ok === false) {

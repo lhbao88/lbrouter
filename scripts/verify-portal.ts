@@ -482,6 +482,27 @@ const upBody = await upFail.json();
 check("...it reports ok:false with the upstream status", upBody.ok === false && typeof upBody.upstreamStatus === "number", JSON.stringify(upBody).slice(0, 120));
 check("...and keeps the session alive", (await portalReq("/me", {}, userToken)).status === 200);
 
+/**
+ * The playground with no key named — the path the UI actually takes.
+ *
+ * A key is settled server-side, so the form never asks for one. Two things must
+ * hold: a user with no keys at all still gets a real (upstream) failure rather
+ * than a "choose a key" refusal, and a user who *does* have a key does not end
+ * up with an extra one minted behind their back.
+ */
+const noKeyUser = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "nokeys@example.com", password: "hunter2hunter2" }) })).json();
+check("a user starts with no keys", (await (await portalReq("/keys", {}, noKeyUser.token)).json()).length === 0);
+const autoRes = await portalReq("/playground", { method: "POST", body: JSON.stringify({ model: "fleet-test", prompt: "hello" }) }, noKeyUser.token);
+check("the playground with no key named is not refused for wanting one", autoRes.status === 200, `got ${autoRes.status}`);
+const autoBody = await autoRes.json();
+check("...it reaches the upstream and reports its failure", autoBody.ok === false, JSON.stringify(autoBody).slice(0, 120));
+const minted = await (await portalReq("/keys", {}, noKeyUser.token)).json();
+check("...and the key it minted is attached to the model tried", minted.length === 1 && minted[0].allowedCombos.includes("fleet-test"), JSON.stringify(minted));
+
+const keysBefore = (await (await portalReq("/keys", {}, userToken)).json()).length;
+await portalReq("/playground", { method: "POST", body: JSON.stringify({ model: "fleet-test", prompt: "hello" }) }, userToken);
+check("a user who already has a key gets no extra one", (await (await portalReq("/keys", {}, userToken)).json()).length === keysBefore);
+
 check("public /pricing needs no auth", (await portalReq("/pricing")).status === 200);
 check("meta carries brand + social", typeof (await (await portalReq("/meta")).json()).brandName === "string");
 for (const path of ["/docs", "/terms", "/privacy"]) {

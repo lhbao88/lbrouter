@@ -12,6 +12,7 @@
  */
 import { Hono } from "hono";
 import type { Context } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral } from "../settings.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import {
@@ -66,7 +67,7 @@ import {
 } from "../store/repos.js";
 import type { ApiKeyPolicy } from "../store/repos.js";
 import { routeRequest } from "./v1.js";
-import type { OAuthProviderId, User } from "../types.js";
+import type { ApiKey, OAuthProviderId, User } from "../types.js";
 
 type Vars = { Variables: { user: User } };
 const portal = new Hono<Vars>();
@@ -528,10 +529,17 @@ portal.get("/catalog", (c) => {
  * POST /playground — the portal's try-it box.
  *
  * Runs the *same* routing path a real call takes (`routeRequest`), so the model,
- * scope and credit rules a user sees here are the ones their app will hit. The
- * key is named by id and must belong to the caller; the plaintext key is never
- * needed (and never available — keys are stored hashed), which is why this lives
- * on the session-authenticated portal rather than on `/v1`.
+ * scope and credit rules a user sees here are the ones their app will hit.
+ *
+ * The key is settled **here, not in the form**: the browser has no business
+ * choosing one, because the plaintext key is never needed (and never available —
+ * keys are stored hashed) and the usage is attributed to a key the user already
+ * owns either way. A caller that names a key by id gets that key (checked for
+ * ownership); a caller that names none gets one chosen for the model being
+ * tried, created on the spot if the account has no usable key yet. That is what
+ * lets the playground be "pick a model and type" — the first thing anyone tries
+ * — without first sending them to another tab to make a key, and without the
+ * sign-up friction of a trial that demands setup before it will answer.
  *
  * Non-streaming by design: a browser wants one JSON object to render, and the
  * usage it logs is attributed to the chosen key exactly as a real call would be.
@@ -544,18 +552,17 @@ portal.post("/playground", async (c) => {
   const keyId = String(data.keyId ?? "").trim();
   const prompt = String(data.prompt ?? "").trim();
   const comboName = String(data.model ?? "").replace(/^@/, "").trim();
-  if (!keyId) return c.json({ error: "Choose an API key." }, 400);
   if (!prompt) return c.json({ error: "Enter a message." }, 400);
   if (!comboName) return c.json({ error: "Choose a model." }, 400);
 
-  const key = getApiKeyById(keyId);
-  // Same 404 for "no such key" and "someone else's key" — no probing.
-  if (!key || key.userId !== user.id) return c.json({ error: "API key not found" }, 404);
-  if (!key.enabled) return c.json({ error: "That API key is disabled." }, 400);
   // Only published models are reachable, matching what /v1 allows for a user key.
   if (!getPublishedCatalog().some((e) => e.comboName === comboName)) {
     return c.json({ error: `The model '@${comboName}' is not available.` }, 403);
   }
+
+  const resolved = keyId ? playgroundKeyById(user.id, keyId) : playgroundKeyFor(user.id, comboName);
+  if ("error" in resolved) return c.json({ error: resolved.error }, resolved.status);
+  const key = resolved.key;
 
   const response = await routeRequest(
     { model: `@${comboName}`, messages: [{ role: "user", content: prompt }], stream: false },
@@ -585,6 +592,65 @@ portal.post("/playground", async (c) => {
   }
   return c.json({ ok: false, upstreamStatus: response.status, error: message });
 });
+
+/** A key named by id, if it is this user's and enabled. */
+function playgroundKeyById(
+  userId: string,
+  keyId: string
+): { key: ApiKey } | { error: string; status: ContentfulStatusCode } {
+  const key = getApiKeyById(keyId);
+  // Same 404 for "no such key" and "someone else's key" — no probing.
+  if (!key || key.userId !== userId) return { error: "API key not found", status: 404 };
+  if (!key.enabled) return { error: "That API key is disabled.", status: 400 };
+  return { key };
+}
+
+/**
+ * The key a playground call runs on when the caller named none.
+ *
+ * Preference order, and why:
+ *
+ * 1. A key that already allows this combo — so the playground behaves like the
+ *    key the user would really call with, and the call shows up in that key's
+ *    usage rather than in a throwaway one.
+ * 2. Otherwise the most recent usable key, when its allowance list is empty. An
+ *    empty list means "every public combo" for a user key (see the keys route),
+ *    so it already covers what is being tried and must not be rewritten.
+ * 3. Otherwise a key *for this model*, created once and reused on later sends —
+ *    the alternative, quietly widening the user's existing key to every model
+ *    the playground can reach, would be exactly what the per-key scoping was
+ *    there to prevent.
+ *
+ * Keys past a request or token cap are skipped: picking one would fail the call
+ * before it left the gateway. If every key is exhausted, the request still goes
+ * out on the newest one, so the refusal is the gateway's own "limit reached"
+ * rather than a vague error from the playground.
+ */
+function playgroundKeyFor(userId: string, comboName: string): { key: ApiKey } {
+  const usable = getApiKeysByUser(userId).filter(
+    (k) =>
+      k.enabled &&
+      (!k.expiresAt || new Date(k.expiresAt).getTime() > Date.now()) &&
+      (k.requestLimit === null || k.requestCount < k.requestLimit) &&
+      (k.tokenLimit === null || k.tokensUsed < k.tokenLimit)
+  );
+
+  const exact = usable.find((k) => k.allowedCombos.includes(comboName));
+  if (exact) return { key: exact };
+  const anyCombo = usable.find((k) => k.allowedCombos.length === 0);
+  if (anyCombo) return { key: anyCombo };
+
+  const latest = usable[0] ?? getApiKeysByUser(userId)[0];
+  if (latest) {
+    latest.allowedCombos = [...new Set([...latest.allowedCombos, comboName])];
+    return { key: latest };
+  }
+
+  // Nothing usable: mint one. It is a real key — it will show up under API keys
+  // with this model attached, which is also the honest picture of what just
+  // happened.
+  return { key: createApiKey("Playground", { userId, allowedCombos: [comboName] }).apiKey };
+}
 
 // ── API keys (scoped to the user) ──────────────────────────────────────────────
 

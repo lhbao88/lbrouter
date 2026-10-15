@@ -9,6 +9,14 @@
  */
 
 :root {
+  /*
+   * Tells the browser which way the built-in chrome should lean: scrollbars,
+   * form widgets, the caret. app.js (and the inline script in index.html) set
+   * `data-theme` on <html>; both values are listed here so the dark default
+   * still holds for a browser that never runs the switch.
+   */
+  color-scheme: dark;
+
   --ink-900: #0a0e1a;
   --ink-850: #0e1424;
   --ink-800: #131a2e;
@@ -38,6 +46,27 @@
 }
 
 * { box-sizing: border-box; }
+
+/*
+ * The theme button: same footprint as a nav pill so it sits in the rail footer
+ * and in the landing header without either row re-flowing around it.
+ */
+.theme-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--text-dim);
+  background: var(--ink-800);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.theme-toggle:hover { color: var(--text); border-color: var(--ink-600); }
+.theme-toggle:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 
 html, body {
   margin: 0;
@@ -382,6 +411,7 @@ a, .linklike {
 
 .rail-foot { display: grid; gap: 0.5rem; padding: 0 0.4rem; }
 .rail-user { font-size: 13px; color: var(--text-faint); line-height: 1.4; word-break: break-all; }
+.rail-actions { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .rail-signout { display: inline; }
 
 /*
@@ -416,12 +446,17 @@ a, .linklike {
     padding: 0;
     order: 0;
   }
-  /* Move the sign-out up next to the brand; hide the long email to save space. */
+  /*
+   * Move the sign-out (and the theme button) up next to the brand; hide the long
+   * email to save space. The brand row is brand + this, so the actions stay one
+   * row rather than the rail footer's stacked pair.
+   */
   .rail-foot {
     grid-auto-flow: column;
     align-items: center;
     padding: 0;
   }
+  .rail-actions { display: flex; align-items: center; gap: 0.9rem; }
   .rail-user { display: none; }
   .rail-nav {
     flex-direction: row;
@@ -685,7 +720,8 @@ a, .linklike {
 /* ── Static doc pages (docs / terms / privacy) ────────────────────────── */
 
 .doc-page { max-width: 52rem; margin: 0 auto; padding: 1.4rem clamp(1rem, 5vw, 2rem) 4rem; }
-.doc-head { display: flex; align-items: center; justify-content: space-between; padding: 0.4rem 0 1.4rem; border-bottom: 1px solid var(--line-soft); margin-bottom: 2rem; }
+.doc-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.4rem 0 1.4rem; border-bottom: 1px solid var(--line-soft); margin-bottom: 2rem; }
+.doc-actions { display: flex; align-items: center; gap: 1rem; }
 .doc-brand { display: flex; align-items: center; gap: 0.6rem; font-family: var(--font-display); font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
 .doc-body h1 { font-family: var(--font-display); font-size: clamp(1.8rem, 4vw, 2.4rem); letter-spacing: -0.02em; margin: 0 0 1rem; }
 .doc-body h2 { font-family: var(--font-display); font-size: 1.25rem; margin: 2rem 0 0.6rem; }
@@ -711,13 +747,56 @@ a, .linklike {
 
 /* ── Playground ──────────────────────────────────────────────────────── */
 
-.pg-controls { display: grid; grid-template-columns: 1.4fr 1fr; gap: 0.9rem; margin-bottom: 0.4rem; }
-@media (max-width: 620px) { .pg-controls { grid-template-columns: 1fr; } }
+/*
+ * The model picker is the only control, so it is one wide row rather than a
+ * grid of half-empty form fields: a label, a select that looks like the page
+ * rather than like a default OS widget, and the access chip that tells you what
+ * a send will cost before you send it.
+ */
+.pg-panel { padding: 1.1rem 1.1rem 1.2rem; }
+
+.pg-toolbar {
+  display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap;
+  padding-bottom: 0.9rem; border-bottom: 1px solid var(--line-soft);
+}
+.pg-model { display: flex; align-items: center; gap: 0.6rem; flex: 1; min-width: 0; }
+.pg-model-label {
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em;
+  color: var(--text-faint); flex: 0 0 auto;
+}
+.pg-model select {
+  /*
+   * `appearance: none` plus a background chevron: the native arrow cannot be
+   * coloured, and a white dropdown on this page is the thing that made the old
+   * control look pasted in. The chevron is a data URI so there is no extra file.
+   */
+  appearance: none; -webkit-appearance: none;
+  flex: 1; min-width: 0; max-width: 32rem;
+  font: 600 15px var(--font-display); letter-spacing: -0.01em;
+  color: var(--text);
+  background-color: var(--ink-900);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%2335e0d8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.85rem center;
+  background-size: 11px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 0.62rem 2.2rem 0.62rem 0.85rem;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.pg-model select:hover { border-color: var(--ink-600); }
+.pg-model select:focus-visible { outline: none; border-color: var(--signal); box-shadow: 0 0 0 3px var(--signal-glow); }
+/* The popup list is drawn by the OS — on a dark page it needs the dark palette,
+ * or the options render as black text on the UA's own white. */
+.pg-model select option { background: var(--ink-800); color: var(--text); }
+
+.pg-hint { color: var(--text-faint); font-size: 12.5px; margin: 0.7rem 0 0; min-height: 1.1rem; }
 
 .pg-thread {
   min-height: 16rem; max-height: 32rem; overflow-y: auto;
   display: flex; flex-direction: column; gap: 0.7rem;
-  padding: 1rem; margin: 0.6rem 0 0.9rem;
+  padding: 1rem; margin: 0.9rem 0 0.9rem;
   background: var(--ink-900); border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
 }
 .pg-msg { max-width: 80%; padding: 0.7rem 0.95rem; border-radius: 12px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
@@ -733,5 +812,105 @@ a, .linklike {
   background: var(--ink-900); border: 1px solid var(--line); border-radius: var(--radius-sm);
   padding: 0.6rem 0.75rem;
 }
-.pg-compose textarea:focus { outline: none; border-color: var(--signal); }
+.pg-compose textarea:focus { outline: none; border-color: var(--signal); box-shadow: 0 0 0 3px var(--signal-glow); }
 @media (max-width: 480px) { .pg-compose { flex-direction: column; align-items: stretch; } .pg-compose .btn { width: 100%; } }
+
+/* ── Light theme ─────────────────────────────────────────────────────── */
+
+/*
+ * The same portal, printed on paper.
+ *
+ * Only the palette moves: everything above is written against these variables,
+ * so a light page is the same layout in different ink. app.js — and the inline
+ * script in index.html, which runs before the first paint — put the choice on
+ * <html data-theme>, following the machine's own setting when the preference is
+ * "system".
+ *
+ * Dark stays the attribute-less default, so a browser that never runs the
+ * switch sees exactly what it always saw.
+ *
+ * The two canvas colours are the one place the relationship inverts rather than
+ * just lightens: on ink, --ink-900 is the recessed surface (the playground
+ * thread, a code block) and --ink-850 the raised card. On paper the *page* is
+ * the lightest thing, so the fields that were recessed become white and the
+ * cards sit on a slightly grey page — which is why --ink-850 is lighter than
+ * --ink-900 here and not the other way round.
+ */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --ink-900: #ffffff;
+  --ink-850: #f7f8fc;
+  --ink-800: #ffffff;
+  --ink-700: #eceef6;
+  --ink-600: #dfe3ef;
+  --line: #dde2ee;
+  --line-soft: #e8ecf5;
+
+  --text: #131a2e;
+  --text-dim: #59637a;
+  --text-faint: #7b859e;
+
+  /* The signal colour survives on white, but only deepened: #35e0d8 as text on
+   * paper is barely legible, and as a fill under #04201f text it is worse. */
+  --signal: #0f9d96;
+  --signal-deep: #0b857f;
+  --signal-glow: rgba(15, 157, 150, 0.16);
+  --violet: #5b48e0;
+  --amber: #b45309;
+  --rose: #d93b52;
+
+  --shadow: 0 18px 40px -26px rgba(19, 26, 46, 0.35);
+}
+
+body { background:
+    radial-gradient(1100px 600px at 82% -10%, rgba(15, 157, 150, 0.07), transparent 60%),
+    radial-gradient(900px 500px at 10% 110%, rgba(91, 72, 224, 0.05), transparent 55%),
+    var(--ink-900);
+}
+
+/* Sticky chrome is translucent over the canvas, so it needs the light wash. */
+[data-theme="light"] .landing-nav { background: rgba(255, 255, 255, 0.82); }
+
+/* On white, a shadow is a smudge — hold the modal down with the overlay
+ * instead, and let toasts keep a much softer lift. */
+[data-theme="light"] .modal-overlay,
+[data-theme="light"] .modal-backdrop { background: rgba(19, 26, 46, 0.42); }
+[data-theme="light"] .toast { box-shadow: 0 8px 24px rgba(19, 26, 46, 0.12); }
+[data-theme="light"] .modal { box-shadow: 0 24px 60px rgba(19, 26, 46, 0.18); }
+
+/*
+ * Tints tuned for a dark page turn to mud on white: a pale wash of red reads as
+ * a warning against #0a0e1a and as a stain against #ffffff. Each state gets its
+ * own density, and the text colours it needs to stay readable.
+ */
+[data-theme="light"] .auth-error,
+[data-theme="light"] .modal-error { color: #b91c1c; }
+
+[data-theme="light"] .pg-error {
+  background: rgba(217, 59, 82, 0.07);
+  border-color: rgba(217, 59, 82, 0.28);
+  color: #b91c1c;
+}
+
+[data-theme="light"] .auth-referral {
+  border-color: rgba(15, 157, 150, 0.4);
+  color: #0b6f6a;
+}
+
+/* The code blocks keep the "terminal" idea but inverted: a pale slate panel
+ * with the deepened signal for the tokens. */
+[data-theme="light"] .quickstart pre,
+[data-theme="light"] .landing-code,
+[data-theme="light"] .doc-code,
+[data-theme="light"] .aside-code { background: #f2f4fa; }
+
+[data-theme="light"] .reveal { background: #f2f4fa; color: #0b6f6a; border-color: var(--signal); }
+
+/* The active nav pill is one of the few dark-filled surfaces by intent: keep it
+ * legible on paper by holding the text at full ink rather than dimming it. */
+[data-theme="light"] .nav-item.active { color: var(--text); }
+
+[data-theme="light"] .hero { background: linear-gradient(150deg, #ffffff, #f5f7fc); }
+[data-theme="light"] .auth-aside { background: linear-gradient(160deg, #f5f7fc, #ffffff); }
+[data-theme="light"] .auth-aside::after { background: radial-gradient(600px 400px at 70% 30%, rgba(15, 157, 150, 0.09), transparent 70%); }

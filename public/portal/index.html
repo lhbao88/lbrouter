@@ -8,6 +8,25 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/app/style.css">
+<script>
+  /*
+   * Resolve the colour scheme before the first paint.
+   *
+   * The same preference app.js manages, read inline because app.js loads at the
+   * end of <body> — too late, so a light-mode visitor would get a full frame of
+   * the dark canvas first. Kept deliberately dumb and defensive: any failure
+   * (storage denied in private mode, a hand-edited value) leaves the dark
+   * default in place rather than throwing before the page renders.
+   */
+  (function () {
+    var pref;
+    try { pref = localStorage.getItem("brouter_theme"); } catch (e) { pref = null; }
+    if (pref !== "light" && pref !== "dark") pref = "system";
+    var light = pref === "light" ||
+      (pref === "system" && window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches);
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+  })();
+</script>
 </head>
 <body>
 
@@ -21,6 +40,7 @@
     <nav class="landing-links">
       <a href="#pricing" onclick="scrollToPricing(event)">Pricing</a>
       <a href="/docs" target="_blank" rel="noopener">Docs</a>
+      <button type="button" class="theme-toggle" id="landingThemeToggle" onclick="cycleTheme()" aria-label="Switch colour theme">◐</button>
       <button class="btn btn-ghost" onclick="showAuth('login')">Sign in</button>
       <button class="btn btn-primary" onclick="showAuth('register')">Get started</button>
     </nav>
@@ -138,7 +158,10 @@
     </nav>
     <div class="rail-foot">
       <div class="rail-user" id="railUser"></div>
-      <button class="linklike" onclick="logout()">Sign out</button>
+      <div class="rail-actions">
+        <button type="button" class="theme-toggle" id="themeToggle" onclick="cycleTheme()" aria-label="Switch colour theme">◐</button>
+        <button class="linklike" onclick="logout()">Sign out</button>
+      </div>
     </div>
   </aside>
 

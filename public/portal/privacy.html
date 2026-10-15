@@ -5,12 +5,47 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Privacy Policy</title>
 <link rel="stylesheet" href="/app/style.css">
+<script>
+  /* Resolve the colour scheme before the first paint; see public/portal/index.html. */
+  (function () {
+    var pref;
+    try { pref = localStorage.getItem("brouter_theme"); } catch (e) { pref = null; }
+    if (pref !== "light" && pref !== "dark") pref = "system";
+    var light = pref === "light" ||
+      (pref === "system" && window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches);
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+  })();
+</script>
+<script>
+  /* These pages load no app.js, so the toggle gets its own few lines: cycle the
+     stored preference and re-resolve it the same way the bootstrap above did. */
+  document.addEventListener("DOMContentLoaded", function () {
+    document.getElementById("themeToggle").addEventListener("click", function () {
+      var order = ["system", "light", "dark"];
+      var icon = { system: "◐", light: "☀", dark: "☾" };
+      var pref;
+      try { pref = localStorage.getItem("brouter_theme"); } catch (e) { pref = null; }
+      if (order.indexOf(pref) === -1) pref = "system";
+      var next = order[(order.indexOf(pref) + 1) % order.length];
+      try { localStorage.setItem("brouter_theme", next); } catch (e) {}
+      var light = next === "light" ||
+        (next === "system" && window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches);
+      document.documentElement.dataset.theme = light ? "light" : "dark";
+      this.textContent = icon[next];
+      this.title = "Theme: " + next;
+      this.setAttribute("aria-label", this.title);
+    });
+  });
+</script>
 </head>
 <body>
 <div class="doc-page">
   <header class="doc-head">
     <a class="doc-brand" href="/"><span class="logo">br</span><span>brouter</span></a>
-    <a class="linklike" href="/">← Back to home</a>
+    <div class="doc-actions">
+      <button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch colour theme">◐</button>
+      <a class="linklike" href="/">← Back to home</a>
+    </div>
   </header>
   <main class="doc-body">
     <h1>Privacy Policy</h1>
