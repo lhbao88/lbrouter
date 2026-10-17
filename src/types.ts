@@ -721,6 +721,15 @@ export interface CatalogEntry {
   access: CatalogAccess;
   priceInputPerMTokensMicros: number;
   priceOutputPerMTokensMicros: number;
+  /**
+   * Cache prices per million tokens, or null when the operator set none.
+   *
+   * Null is not zero: it means "apply the upstream convention" (a read at a
+   * tenth of the input price, a write at a quarter more), while 0 is a
+   * deliberate "charge nothing for cached tokens". See migration019.
+   */
+  priceCacheReadPerMTokensMicros: number | null;
+  priceCacheWritePerMTokensMicros: number | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;

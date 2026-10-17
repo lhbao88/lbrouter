@@ -199,8 +199,7 @@ export function readUsage(usage: any): TokenUsage {
    * an OpenAI-labelled stream sends the flat `cache_read_input_tokens` instead,
    * and only Anthropic reports a separate cache *write* on a miss. Reading all
    * three spellings keeps the accounting right whichever backend a compatible
-   * gateway wraps. `input_tokens` on the OpenAI/Anthropic dialects already
-   * excludes these, so they are counted apart rather than folded into prompt.
+   * gateway wraps.
    */
   const cacheRead =
     usage.prompt_tokens_details?.cached_tokens ??
@@ -208,11 +207,35 @@ export function readUsage(usage: any): TokenUsage {
     usage.cached_tokens;
   const cacheWrite = usage.cache_creation_input_tokens;
 
+  /**
+   * `promptTokens` means *fresh* input, in every dialect.
+   *
+   * The two families disagree about whether the cache halves are already in
+   * the prompt count: OpenAI's `prompt_tokens` **includes** the cached prefix
+   * (the detail field is a breakdown of it), while an Anthropic-shaped
+   * `input_tokens` **excludes** both halves. Passing whichever number arrived
+   * straight into `promptTokens` made the field mean two different things
+   * depending on which upstream answered — and made billing charge a cached
+   * token at the full input rate on OpenAI-shaped replies, which is the one
+   * thing a prompt cache exists to avoid.
+   *
+   * A count that arrived as a breakdown is subtracted; a flat
+   * `cache_read_input_tokens` is taken at its word that the prompt already
+   * excludes it. Clamped at 0 because an upstream that reports the halves
+   * larger than the total is telling us something contradictory, and a
+   * negative prompt count must never reach a usage row.
+   */
+  const promptTotal = typeof prompt === "number" ? prompt : 0;
+  const read = typeof cacheRead === "number" ? cacheRead : 0;
+  const written = typeof cacheWrite === "number" ? cacheWrite : 0;
+  const breakDown =
+    usage.prompt_tokens_details?.cached_tokens !== undefined || usage.cached_tokens !== undefined;
+
   return {
-    promptTokens: typeof prompt === "number" ? prompt : 0,
+    promptTokens: Math.max(0, promptTotal - (breakDown ? Math.max(0, read) : 0)),
     completionTokens: typeof completion === "number" ? completion : 0,
-    cacheReadTokens: typeof cacheRead === "number" ? cacheRead : 0,
-    cacheWriteTokens: typeof cacheWrite === "number" ? cacheWrite : 0,
+    cacheReadTokens: read,
+    cacheWriteTokens: written,
   };
 }
 

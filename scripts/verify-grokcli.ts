@@ -454,6 +454,67 @@ try {
     "and matches the header the proxy groups a session by",
     header(seen.filter((s) => s.method === "POST").at(-1)?.headers, "x-grok-conv-id") === sent?.prompt_cache_key
   );
+  /**
+   * The conversation id is also the proxy's prompt-cache key, so it must be the
+   * same for the turns of one conversation and different across conversations.
+   * A fresh UUID per request made every turn a cache miss.
+   */
+  const turnTwo = grok.transformRequest(
+    "grok-4",
+    {
+      model: "grok-4",
+      instructions: "You are terse.",
+      input: [{ role: "user", content: "First question" }, { role: "assistant", content: "An answer" }],
+      stream: true,
+    },
+    true,
+    { apiKey: "k" } as any
+  );
+  const turnThree = grok.transformRequest(
+    "grok-4",
+    {
+      model: "grok-4",
+      instructions: "You are terse.",
+      input: [
+        { role: "user", content: "First question" },
+        { role: "assistant", content: "An answer" },
+        { role: "user", content: "Follow-up" },
+      ],
+      stream: true,
+    },
+    true,
+    { apiKey: "k" } as any
+  );
+  const otherConversation = grok.transformRequest(
+    "grok-4",
+    {
+      model: "grok-4",
+      instructions: "You are terse.",
+      input: [{ role: "user", content: "A different question" }],
+      stream: true,
+    },
+    true,
+    { apiKey: "k" } as any
+  );
+  check(
+    "the conversation id is stable across turns of one conversation",
+    turnTwo.prompt_cache_key === turnThree.prompt_cache_key,
+    `${turnTwo.prompt_cache_key} / ${turnThree.prompt_cache_key}`
+  );
+  check(
+    "and differs between conversations",
+    otherConversation.prompt_cache_key !== turnTwo.prompt_cache_key
+  );
+  check(
+    "a caller's own conversation id is respected",
+    grok.transformRequest(
+      "grok-4",
+      { model: "grok-4", instructions: "", input: [], prompt_cache_key: "caller-chosen", stream: true },
+      true,
+      { apiKey: "k" } as any
+    ).prompt_cache_key === "caller-chosen"
+  );
+
   check("the stream was asked for regardless of the client", sent?.stream === true);
   check("the rejected continuation fields are gone", ["metadata", "previous_response_id", "prompt_cache_retention", "safety_identifier", "stream_options", "stop"].every((f) => sent?.[f] === undefined));
 

@@ -18,6 +18,8 @@ import {
 } from "./errors.js";
 import { updateConnection, logUsage, recordConnectionResult, getConnectionById } from "../store/repos.js";
 import { ensureFreshConnection, OAuthRefreshError } from "../oauth/refresh.js";
+import { getSettings } from "../settings.js";
+import { conversationKey, preferAffine, rememberAffine } from "./affinity.js";
 
 export interface FallbackResult {
   response: Response;
@@ -38,6 +40,18 @@ export interface FallbackOptions {
    * caller that does not know cannot get it wrong.
    */
   scope?: FallbackScope;
+  /**
+   * Headers the client sent that the upstream understands and the translated
+   * body cannot carry.
+   *
+   * `anthropic-beta` is the case that matters: it is a request *header*, not a
+   * field, and it gates features that change what a body means — notably a
+   * one-hour `cache_control` TTL. The body's `anthropic_beta` is dropped by the
+   * translator (an OpenAI upstream has no concept of it and a strict one
+   * rejects the field), so without this the client silently got the default
+   * five-minute TTL while believing it had asked for an hour.
+   */
+  extraHeaders?: Record<string, string>;
 }
 
 /**
@@ -102,9 +116,32 @@ export async function executeFallback(
   const apiKeyId = options.apiKeyId ?? null;
   const scope = options.scope ?? inferScope(targets);
   const errors: string[] = [];
+  /**
+   * Read once per request, like the balancer's settings.
+   *
+   * Applies only to a Claude outbound body; every other format ignores it. See
+   * `applyAutoCacheBreakpoints` for why an OpenAI caller needs it done for it.
+   */
+  const cacheOptions = { autoCache: getSettings().promptCacheAuto };
+  /**
+   * The conversation this request belongs to, for cache affinity.
+   *
+   * Prompt caches live on the upstream *account*, so a conversation that moves
+   * between keys pays the write premium on every move and never collects the
+   * read discount. Pinning a conversation's first target to the connection that
+   * served its previous turn keeps the prefix warm without changing the order
+   * of fallbacks behind it.
+   *
+   * Only for targets that are the same model behind several keys. A combo of
+   * different models must keep the order its strategy chose — moving a member
+   * forward there would change *which model* answers, not just which account,
+   * and a cache hit is never worth answering with a different model.
+   */
+  const affinityKey = scope === "same-model" ? conversationKey(body, combo ?? targets[0].address ?? targets[0].model) : null;
+  const ordered = targets.length > 1 ? preferAffine(targets, affinityKey) : targets;
 
-  for (let i = 0; i < targets.length; i++) {
-    const target = targets[i];
+  for (let i = 0; i < ordered.length; i++) {
+    const target = ordered[i];
     const startTime = Date.now();
 
     const record = (
@@ -171,7 +208,11 @@ export async function executeFallback(
         body,
         inboundFormat,
         outboundFormat,
-        executor.defaultReasoningEffort()
+        executor.defaultReasoningEffort(),
+        // An OpenAI-format caller cannot express a cache breakpoint, so a
+        // Claude upstream would re-bill its whole prefix at full price every
+        // turn. The translator marks one for it — see applyAutoCacheBreakpoints.
+        { autoCache: cacheOptions.autoCache }
       );
 
       let response = await paced(connection.id, pacing, () =>
@@ -180,7 +221,8 @@ export async function executeFallback(
           translatedBody,
           connection.credentials,
           proxyConfig,
-          connection.baseUrl
+          connection.baseUrl,
+          options.extraHeaders
         )
       );
 
@@ -196,7 +238,9 @@ export async function executeFallback(
             { ...body, stream: true },
             inboundFormat,
             outboundFormat,
-            executor.defaultReasoningEffort()
+            executor.defaultReasoningEffort(),
+            // Same marking on the retry: it is the body that actually ships.
+            { autoCache: cacheOptions.autoCache }
           );
           response = await paced(connection.id, pacing, () =>
             executor.execute(
@@ -204,7 +248,8 @@ export async function executeFallback(
               streamingBody,
               connection.credentials,
               proxyConfig,
-              connection.baseUrl
+              connection.baseUrl,
+              options.extraHeaders
             )
           );
           retriedWithStream = true;
@@ -242,9 +287,9 @@ export async function executeFallback(
         });
         errors.push(`${targetLabel(target)}: ${errorText}`);
 
-        if (classification.shouldFallback && i < targets.length - 1) {
+        if (classification.shouldFallback && i < ordered.length - 1) {
           console.warn(
-            `[fallback] Target ${i + 1}/${targets.length} failed (${response.status}), trying next...`
+            `[fallback] Target ${i + 1}/${ordered.length} failed (${response.status}), trying next...`
           );
           continue;
         }
@@ -392,7 +437,7 @@ export async function executeFallback(
             blameUpstream: false,
           });
           errors.push(`${targetLabel(target)}: upstream returned a 200 with an unparseable body`);
-          if (i < targets.length - 1) continue;
+          if (i < ordered.length - 1) continue;
           return {
             response: new Response(
               JSON.stringify({
@@ -432,7 +477,7 @@ export async function executeFallback(
           const classification = classifyError(200, detail, response.headers, scope);
           record(502, latencyMs, `200 with error body: ${detail}`, undefined, { blameUpstream: false });
           errors.push(`${targetLabel(target)}: ${detail}`);
-          if (classification.shouldFallback && i < targets.length - 1) continue;
+          if (classification.shouldFallback && i < ordered.length - 1) continue;
           return {
             response: new Response(
               JSON.stringify({
@@ -452,6 +497,9 @@ export async function executeFallback(
         }
 
         record(200, latencyMs, null, usage);
+        // This conversation now lives on this account: its next turn should
+        // come back here while the prefix is still cached.
+        rememberAffine(affinityKey, target.connection.id);
 
         return {
           response: new Response(JSON.stringify(finalResponse), {
@@ -479,6 +527,7 @@ export async function executeFallback(
             }
             controller.close();
             record(200, Date.now() - startTime, null, streamUsage);
+            rememberAffine(affinityKey, target.connection.id);
             logged = true;
           } catch (error: any) {
             // Enqueueing into a cancelled stream throws, so check for the
@@ -548,9 +597,9 @@ export async function executeFallback(
 
       record(0, latencyMs, message);
 
-      if (i < targets.length - 1) {
+      if (i < ordered.length - 1) {
         console.warn(
-          `[fallback] Target ${i + 1}/${targets.length} threw (${message}), trying next...`
+          `[fallback] Target ${i + 1}/${ordered.length} threw (${message}), trying next...`
         );
         continue;
       }

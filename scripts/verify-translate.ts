@@ -1085,6 +1085,122 @@ check(
     .cacheReadTokens === 60
 );
 
+// ── Cache accounting normalisation ──────────────────────────────────────────
+// `promptTokens` means fresh input in every dialect. OpenAI's `prompt_tokens`
+// includes the cached prefix; an Anthropic-shaped `input_tokens` does not.
+check(
+  "openai usage: cached tokens are taken out of the prompt count",
+  parseUsage({ usage: { prompt_tokens: 100, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 80 } } }, "openai")
+    .promptTokens === 20
+);
+check(
+  "claude usage: input_tokens is already fresh, not reduced again",
+  (() => {
+    const u = parseUsage(
+      { usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 90, cache_creation_input_tokens: 40 } },
+      "claude"
+    );
+    return u.promptTokens === 10;
+  })()
+);
+check(
+  "a flat cached_tokens spelling is a breakdown too",
+  parseUsage({ usage: { prompt_tokens: 50, completion_tokens: 1, cached_tokens: 30 } }, "openai").promptTokens === 20
+);
+check(
+  "gemini usage: cachedContentTokenCount is taken out of the prompt count",
+  parseUsage({ usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, cachedContentTokenCount: 70 } }, "gemini")
+    .promptTokens === 30
+);
+check(
+  "responses usage: cached tokens are taken out of the prompt count",
+  parseUsage({ usage: { input_tokens: 100, output_tokens: 5, input_tokens_details: { cached_tokens: 60 } } }, "openai-responses")
+    .promptTokens === 40
+);
+
+// ── Automatic cache breakpoints (OpenAI client → Anthropic upstream) ────────
+const autoBody = {
+  model: "claude-sonnet-4-20250514",
+  messages: [
+    { role: "system", content: "A long stable system prompt." },
+    { role: "user", content: "First turn" },
+    { role: "assistant", content: "Answer" },
+    { role: "user", content: "Second turn" },
+  ],
+  tools: [{ type: "function", function: { name: "read", parameters: { type: "object" } } }],
+};
+const autoClaude = translateRequest(autoBody, "openai", "claude", undefined, { autoCache: true });
+check(
+  "auto-cache marks the last tool",
+  autoClaude.tools?.at(-1)?.cache_control?.type === "ephemeral",
+  JSON.stringify(autoClaude.tools?.at(-1)?.cache_control)
+);
+check(
+  "auto-cache promotes the system string into a marked block",
+  Array.isArray(autoClaude.system) && autoClaude.system.at(-1)?.cache_control?.type === "ephemeral",
+  JSON.stringify(autoClaude.system)
+);
+check(
+  "auto-cache marks the final content block of the last turn",
+  (() => {
+    const last = autoClaude.messages.at(-1);
+    return Array.isArray(last?.content) && last.content.at(-1)?.cache_control?.type === "ephemeral";
+  })(),
+  JSON.stringify(autoClaude.messages.at(-1))
+);
+check(
+  "auto-cache stays within Anthropic's four breakpoints",
+  (JSON.stringify(autoClaude).match(/"cache_control"/g) ?? []).length <= 4
+);
+check(
+  "auto-cache is off by default",
+  !JSON.stringify(translateRequest(autoBody, "openai", "claude")).includes("cache_control")
+);
+const oneShot = translateRequest({ model: "m", messages: [{ role: "user", content: "once" }] }, "openai", "claude", undefined, { autoCache: true });
+check(
+  "a single-turn request is not marked (a write with no read never pays)",
+  !JSON.stringify(oneShot).includes("cache_control")
+);
+const callerMarked = {
+  model: "m",
+  system: [{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }],
+  messages: [{ role: "user", content: "hi" }],
+};
+check(
+  "a caller's own breakpoints are left exactly as sent",
+  (() => {
+    const out = translateRequest(callerMarked, "claude", "claude", undefined, { autoCache: true });
+    return (JSON.stringify(out).match(/"cache_control"/g) ?? []).length === 1;
+  })()
+);
+
+// ── Cache usage survives the reply in both directions ───────────────────────
+const claudeWithCache = fromClaude({
+  id: "msg_1",
+  model: "claude",
+  stop_reason: "end_turn",
+  content: [{ type: "text", text: "hi" }],
+  usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 900, cache_creation_input_tokens: 40 },
+});
+check(
+  "claude reply carries the cache halves into canonical usage",
+  claudeWithCache.usage.prompt_tokens === 950 &&
+    claudeWithCache.usage.prompt_tokens_details?.cached_tokens === 900 &&
+    claudeWithCache.usage.cache_creation_input_tokens === 40,
+  JSON.stringify(claudeWithCache.usage)
+);
+const cacheRoundTrip = toClaudeMessage(claudeWithCache, "claude");
+check(
+  "a Claude client is told the uncached input, not the total",
+  cacheRoundTrip.usage.input_tokens === 10,
+  JSON.stringify(cacheRoundTrip.usage)
+);
+check(
+  "and the cached halves are reported separately",
+  cacheRoundTrip.usage.cache_read_input_tokens === 900 && cacheRoundTrip.usage.cache_creation_input_tokens === 40,
+  JSON.stringify(cacheRoundTrip.usage)
+);
+
 // ── Degenerate input ───────────────────────────────────────────────────────
 // The translator sits in front of everything; it must not be the thing that
 // throws on a body a client got slightly wrong.

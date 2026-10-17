@@ -737,10 +737,20 @@ export function fromGemini(response: any): any {
     message.tool_calls = toolCalls;
   }
 
+  /**
+   * `promptTokenCount` includes the cached prefix, so `cachedContentTokenCount`
+   * is a breakdown of it rather than an extra. The canonical object reports
+   * both: the total in `prompt_tokens` (the OpenAI convention) plus the cached
+   * share in the details, which is what lets a Claude client be answered with
+   * Anthropic's own split.
+   */
+  const promptTotal = response.usageMetadata?.promptTokenCount || 0;
+  const cached = response.usageMetadata?.cachedContentTokenCount || 0;
   const usage = {
-    prompt_tokens: response.usageMetadata?.promptTokenCount || 0,
+    prompt_tokens: promptTotal,
     completion_tokens: response.usageMetadata?.candidatesTokenCount || 0,
     total_tokens: response.usageMetadata?.totalTokenCount || 0,
+    ...(cached ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
   };
 
   return {
@@ -768,12 +778,16 @@ export function parseGeminiUsage(response: any): {
   cacheReadTokens: number;
   cacheWriteTokens: number;
 } {
+  const promptTotal = response.usageMetadata?.promptTokenCount || 0;
+  const cached = response.usageMetadata?.cachedContentTokenCount || 0;
   return {
-    promptTokens: response.usageMetadata?.promptTokenCount || 0,
+    // Fresh input only: `promptTokenCount` includes the cached prefix, and the
+    // usage row must not bill those tokens at the full input rate.
+    promptTokens: Math.max(0, promptTotal - cached),
     completionTokens: response.usageMetadata?.candidatesTokenCount || 0,
     // Gemini reports cached prefix tokens as cachedContentTokenCount; it has no
     // separate write count (an explicit cache is created out of band).
-    cacheReadTokens: response.usageMetadata?.cachedContentTokenCount || 0,
+    cacheReadTokens: cached,
     cacheWriteTokens: 0,
   };
 }

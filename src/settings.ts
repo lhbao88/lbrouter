@@ -110,6 +110,14 @@ export const SETTING_DEFS: SettingDef[] = [
     unit: "days",
     group: "General",
   },
+  {
+    key: "promptCacheAuto",
+    label: "Automatic prompt caching",
+    help: "When a client that cannot mark prompt-cache breakpoints (any OpenAI-format client) is routed to an Anthropic upstream, place up to three breakpoints itself: the last tool, the last system block, and the last message. The prefix is then billed at the cached rate on every later turn instead of the full input price. Clients that do send their own breakpoints are never touched. Turn this off if you pay Anthropic directly and prefer to manage caching yourself.",
+    type: "boolean",
+    default: true,
+    group: "General",
+  },
 
   // ── User portal: signups & social login ─────────────────────────────────────
   {
@@ -416,6 +424,7 @@ export interface Settings {
   balanceMode: BalanceMode;
   maxFailurePenalty: number;
   usageRetentionDays: number;
+  promptCacheAuto: boolean;
   signupGrantUsd: number;
   referralEnabled: boolean;
   referralRefereeRewardUsd: number;
@@ -552,6 +561,7 @@ export function getSettings(): Settings {
     balanceMode: readSelect("balanceMode") as BalanceMode,
     maxFailurePenalty: readNumber("maxFailurePenalty"),
     usageRetentionDays: readNumber("usageRetentionDays"),
+    promptCacheAuto: readBoolean("promptCacheAuto"),
     signupGrantUsd: readNumber("signupGrantUsd"),
     referralEnabled: readBoolean("referralEnabled"),
     referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),

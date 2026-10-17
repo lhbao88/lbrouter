@@ -1698,6 +1698,12 @@ function catalogView(e: ReturnType<typeof getAllCatalog>[number]) {
     access: e.access,
     priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
     priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
+    // Null when no override is set, which tells the form to show the upstream
+    // convention (read = input/10, write = input*1.25) rather than a price.
+    priceCacheReadPerMTokensUsd:
+      e.priceCacheReadPerMTokensMicros === null ? null : microsToUsd(e.priceCacheReadPerMTokensMicros),
+    priceCacheWritePerMTokensUsd:
+      e.priceCacheWritePerMTokensMicros === null ? null : microsToUsd(e.priceCacheWritePerMTokensMicros),
     priceInputPerMTokensMicros: e.priceInputPerMTokensMicros,
     priceOutputPerMTokensMicros: e.priceOutputPerMTokensMicros,
     enabled: e.enabled,
@@ -1738,6 +1744,20 @@ admin.put("/catalog/:combo", async (c) => {
       data.priceInputPerMTokensUsd !== undefined ? usdToMicros(Number(data.priceInputPerMTokensUsd)) : undefined,
     priceOutputPerMTokensMicros:
       data.priceOutputPerMTokensUsd !== undefined ? usdToMicros(Number(data.priceOutputPerMTokensUsd)) : undefined,
+    // `null` clears the override so the upstream convention applies again; a
+    // missing field keeps whatever is stored. The form sends null for a blank.
+    priceCacheReadPerMTokensMicros:
+      data.priceCacheReadPerMTokensUsd === null
+        ? null
+        : data.priceCacheReadPerMTokensUsd !== undefined
+          ? usdToMicros(Number(data.priceCacheReadPerMTokensUsd))
+          : undefined,
+    priceCacheWritePerMTokensMicros:
+      data.priceCacheWritePerMTokensUsd === null
+        ? null
+        : data.priceCacheWritePerMTokensUsd !== undefined
+          ? usdToMicros(Number(data.priceCacheWritePerMTokensUsd))
+          : undefined,
   });
   return c.json(catalogView(entry));
 });

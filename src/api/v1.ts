@@ -145,7 +145,18 @@ function scopeViolation(
  * billing path a real `/v1` call takes — rather than a parallel implementation
  * that could drift.
  */
-export async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "openai" | "claude"): Promise<Response> {
+export async function routeRequest(
+  body: any,
+  apiKey: ApiKey,
+  inboundFormat: "openai" | "claude",
+  /**
+   * Client headers that must reach an Anthropic upstream but have no place in
+   * the translated body. Only `anthropic-beta` is forwarded today — it gates
+   * body semantics (a one-hour cache TTL), so dropping it silently changed what
+   * the caller asked for.
+   */
+  extraHeaders?: Record<string, string>
+): Promise<Response> {
   try {
     const modelStr = body.model;
 
@@ -276,7 +287,7 @@ export async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "op
     // Direct model — plain fallback across every key of that provider
     if (resolved.type === "direct") {
       const { executeFallback } = await import("../strategies/fallback.js");
-      const result = await executeFallback(resolved.targets, body, inboundFormat, { apiKeyId });
+      const result = await executeFallback(resolved.targets, body, inboundFormat, { apiKeyId, extraHeaders });
       return passthrough(result.response);
     }
 
@@ -302,6 +313,7 @@ export async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "op
         const result = await executeFallback(resolved.targets, body, inboundFormat, {
           combo: combo.name,
           apiKeyId,
+          extraHeaders,
           // A combo's members are different models, so a missing one is worth
           // the next member's chance. Stated rather than inferred: the inferred
           // value would be the same today, but this is the reason the rule
@@ -319,7 +331,7 @@ export async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "op
           body,
           combo.stickyLimit || 1,
           inboundFormat,
-          { apiKeyId }
+          { apiKeyId, extraHeaders }
         );
         return finishCombo(combo.name, comboStarted, result.response);
       }
@@ -328,6 +340,7 @@ export async function routeRequest(body: any, apiKey: ApiKey, inboundFormat: "op
         const { executeWeighted } = await import("../strategies/weighted.js");
         const result = await executeWeighted(combo.name, resolved.targets, body, inboundFormat, {
           apiKeyId,
+          extraHeaders,
         });
         return finishCombo(combo.name, comboStarted, result.response);
       }
@@ -490,7 +503,19 @@ v1.post("/messages", async (c) => {
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     return jsonError({ type: "error", error: { type: "invalid_request_error", message: "'messages' must be a non-empty array" } }, 400);
   }
-  const routed = await routeRequest(body, c.get("apiKey"), "claude");
+  /**
+   * The client's beta flags are headers, and the translator drops the body's
+   * `anthropic_beta` on purpose (an OpenAI upstream rejects unknown fields).
+   * Forwarding the header is the only way a beta — a one-hour cache TTL, say —
+   * reaches an Anthropic upstream as the caller requested it.
+   */
+  const beta = c.req.header("anthropic-beta");
+  const routed = await routeRequest(
+    body,
+    c.get("apiKey"),
+    "claude",
+    beta ? { "anthropic-beta": beta } : undefined
+  );
   if (!routed.ok) return claudeError(routed);
 
   if (!body.stream) {

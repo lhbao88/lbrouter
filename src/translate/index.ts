@@ -22,7 +22,14 @@ export function translateRequest(
   body: any,
   inboundFormat: ProviderFormat,
   outboundFormat: ProviderFormat,
-  defaultReasoningEffort?: string
+  defaultReasoningEffort?: string,
+  /**
+   * `autoCache` marks an Anthropic body for prompt caching when the caller sent
+   * no breakpoints of its own. Off by default so a pure translation — a test,
+   * a replay — is not rewritten; the strategy layer passes the operator's
+   * setting.
+   */
+  options: { autoCache?: boolean } = {}
 ): any {
   // Step 1: inbound → canonical
   // Public clients use chat completions or Anthropic Messages; the rest are
@@ -42,7 +49,7 @@ export function translateRequest(
      */
     return toResponses(canonical, defaultReasoningEffort);
   } else if (outboundFormat === "claude") {
-    return toClaude(canonical);
+    return toClaude(canonical, { autoCache: options.autoCache });
   } else if (outboundFormat === "gemini") {
     return toGemini(canonical);
   }

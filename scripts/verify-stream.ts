@@ -288,6 +288,42 @@ check(
   `${(cleanClaude.match(/event: message_stop/g) ?? []).length} message_stop`
 );
 
+/**
+ * Usage that arrives *after* the finish reason must still reach the client.
+ *
+ * OpenAI sends `finish_reason` on the last content chunk and a final chunk with
+ * an empty `choices` array carrying usage. Returning at the finish reason made
+ * every `input_tokens` on the `/v1/messages` surface zero and dropped the cache
+ * counts entirely.
+ */
+let trailingUsage: any = null;
+const trailing = await collect(transformOpenAIToClaudeStream(
+  sse(
+    'data: {"id":"chatcmpl_t","model":"m","choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\n' +
+    'data: {"id":"chatcmpl_t","model":"m","choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":80}}}\n\n' +
+    'data: [DONE]\n\n'
+  ),
+  "m",
+  (u) => (trailingUsage = u)
+));
+const trailingWire = trailing.join("");
+check(
+  "usage after the finish reason still reaches the sink",
+  trailingUsage?.promptTokens === 20 && trailingUsage?.completionTokens === 7 && trailingUsage?.cacheReadTokens === 80,
+  JSON.stringify(trailingUsage)
+);
+check(
+  "the final message_delta reports input and cache tokens",
+  /"usage":\{[^}]*"input_tokens":20/.test(trailingWire) &&
+    /"cache_read_input_tokens":80/.test(trailingWire),
+  trailingWire.slice(trailingWire.lastIndexOf("message_delta"))
+);
+check(
+  "the turn still ends exactly once",
+  (trailingWire.match(/event: message_stop/g) ?? []).length === 1,
+  `${(trailingWire.match(/event: message_stop/g) ?? []).length} message_stop`
+);
+
 let publicClaudeUsage: any = null;
 const publicClaude = await collect(transformOpenAIToClaudeStream(
   sse(

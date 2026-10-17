@@ -217,6 +217,8 @@ export async function* transformOpenAIToClaudeStream(
   let outputTokens = 0;
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
+  /** The reason the content ended; recorded when the upstream sends it. */
+  let stopReason: string | null = null;
   let textStarted = false;
   let textStopped = false;
   let nextBlock = 0;
@@ -242,7 +244,6 @@ export async function* transformOpenAIToClaudeStream(
         usage: { input_tokens: inputTokens, output_tokens: 0 },
       },
     });
-
   let opened = false;
   const open = () => {
     if (opened) return "";
@@ -279,12 +280,32 @@ export async function* transformOpenAIToClaudeStream(
     yield openText();
     if (!textStopped) yield emit("content_block_stop", { index: textBlock });
     for (const tool of tools.values()) yield emit("content_block_stop", { index: tool.block });
+    /**
+     * The full usage rides on `message_delta`.
+     *
+     * `message_start` goes out before the upstream has said anything, so it
+     * could only ever carry zero input tokens — and the cache halves, which an
+     * Anthropic client displays as "cached", were dropped here entirely. The
+     * Anthropic SDK merges `usage` from `message_delta` over what it kept from
+     * `message_start`, so this is the one event that can still report them.
+     * `input_tokens` is the fresh share: `readUsage` has already taken the
+     * cached prefix out, matching Anthropic's own convention.
+     */
     yield emit("message_delta", {
       delta: {
         stop_reason: stopReason ?? (tools.size ? "tool_use" : "end_turn"),
         stop_sequence: null,
       },
-      usage: { output_tokens: outputTokens },
+      usage: {
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        ...(cacheReadTokens || cacheWriteTokens
+          ? {
+              cache_read_input_tokens: cacheReadTokens,
+              cache_creation_input_tokens: cacheWriteTokens,
+            }
+          : {}),
+      },
     });
     yield emit("message_stop", {});
     onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens, cacheReadTokens, cacheWriteTokens });
@@ -343,14 +364,41 @@ export async function* transformOpenAIToClaudeStream(
           });
         }
       }
+      /**
+       * The finish reason ends the *content*, but not the read.
+       *
+       * OpenAI sends `finish_reason` on the last content chunk and the usage
+       * chunk (with an empty `choices` array) after it. Returning here skipped
+       * that chunk, so `input_tokens` stayed 0 and every cache count was lost on
+       * the `/v1/messages` surface. The terminal events are therefore deferred
+       * until the stream actually ends; if the upstream dies in between, the
+       * catch below still emits them, so a client is never left without an
+       * ending.
+       */
       if (choice.finish_reason) {
-        yield* close(claudeStopReason(choice.finish_reason));
-        return;
+        stopReason = claudeStopReason(choice.finish_reason);
+        continue;
       }
     }
 
-    yield* close();
+    yield* close(stopReason);
   } catch (error) {
+    /**
+     * A read failure *after* the finish reason is not an interrupted turn.
+     *
+     * The upstream already declared how the turn ended, so the client is owed
+     * an ending and the answer is otherwise complete; what died was the
+     * trailing usage chunk or the socket itself. The closing frames go out with
+     * the reason that was recorded, and the error is swallowed: rethrowing
+     * would hand the strategy layer a "failed stream" for a turn that was
+     * delivered, logging it against the connection's health and telling the
+     * client to retry an answer it already received.
+     */
+    if (stopReason !== null) {
+      for (const event of close(stopReason)) yield event;
+      return;
+    }
+
     /**
      * The upstream died mid-turn and the read threw.
      *
@@ -589,9 +637,19 @@ export async function* transformGeminiStream(
     // Gemini repeats cumulative counts on every chunk; the last one wins.
     const meta = payload.usageMetadata;
     if (meta) {
-      promptTokens = meta.promptTokenCount ?? promptTokens;
-      completionTokens = meta.candidatesTokenCount ?? completionTokens;
-      cacheReadTokens = meta.cachedContentTokenCount ?? cacheReadTokens;
+      // `promptTokenCount` includes the cached prefix; the usage row wants the
+      // fresh share, so the cached count is taken out here rather than billed
+      // at the full input rate. A chunk that omits either count leaves the
+      // previous one alone — the counts are cumulative, not deltas.
+      if (meta.cachedContentTokenCount !== undefined) {
+        cacheReadTokens = meta.cachedContentTokenCount;
+      }
+      if (meta.promptTokenCount !== undefined) {
+        promptTokens = Math.max(0, meta.promptTokenCount - (meta.cachedContentTokenCount ?? 0));
+      }
+      if (meta.candidatesTokenCount !== undefined) {
+        completionTokens = meta.candidatesTokenCount;
+      }
     }
 
     const candidate = payload.candidates?.[0];

@@ -134,6 +134,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 18");
   }
 
+  if (version < 19) {
+    console.log("Running migration 019...");
+    migration019(db);
+    db.pragma("user_version = 19");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -433,6 +439,30 @@ function migration012(db: Database.Database) {
  * which `rowToCombo` turns into `DEFAULT_COMBO_STATS`. No data is rewritten, so
  * a running deployment keeps every combo exactly as it was.
  */
+/**
+ * Cache-token prices in the catalogue.
+ *
+ * A catalogue entry used to price only fresh input and output, which meant a
+ * cached prompt was billed one of two wrong ways depending on the upstream:
+ * Anthropic reports `input_tokens` *excluding* the cache halves, so a cache read
+ * was simply free to the buyer (the operator paid for it and recovered
+ * nothing); OpenAI reports `prompt_tokens` *including* the cached prefix, so a
+ * cache read was billed at the full input rate and the buyer got no benefit from
+ * a cache the router had just paid to write.
+ *
+ * Both halves are now priced on their own. NULL means "not set", and the billing
+ * hook applies the upstream convention instead of a made-up constant: a read is
+ * a tenth of the input price and a write a quarter more, which is what the
+ * providers charge relative to fresh input. An operator who negotiated
+ * different rates — or who wants to pass the cache saving on in full — sets
+ * them explicitly. 0 stays a deliberate "charge nothing", so NULL and 0 must
+ * stay distinguishable.
+ */
+function migration019(db: Database.Database) {
+  addColumn(db, "combo_catalog", "priceCacheReadPerMTokensMicros", "INTEGER");
+  addColumn(db, "combo_catalog", "priceCacheWritePerMTokensMicros", "INTEGER");
+}
+
 function migration011(db: Database.Database) {
   addColumn(db, "combos", "stats", "TEXT");
 }

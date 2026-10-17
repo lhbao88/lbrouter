@@ -1043,7 +1043,12 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
         data.combo,
         data.promptTokens ?? 0,
         data.completionTokens ?? 0,
-        id
+        id,
+        // Priced on their own: a cached read costs a fraction of fresh input,
+        // and a cache write a premium — billing the same rate for all three is
+        // what the columns exist to fix.
+        data.cacheReadTokens ?? 0,
+        data.cacheWriteTokens ?? 0
       );
     }
   } catch {
@@ -1064,7 +1069,9 @@ type ChargeUsageHook = (
   comboName: string,
   promptTokens: number,
   completionTokens: number,
-  usageId: string
+  usageId: string,
+  cacheReadTokens: number,
+  cacheWriteTokens: number
 ) => void;
 
 let chargeUsageHook: ChargeUsageHook | null = null;

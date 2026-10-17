@@ -288,7 +288,10 @@ function claudeImageToDataUrl(source: any): string {
 /**
  * Canonical → Claude format
  */
-export function toClaude(canonical: CanonicalRequest): any {
+export function toClaude(
+  canonical: CanonicalRequest,
+  options: { autoCache?: boolean } = {}
+): any {
   const messages: any[] = [];
   /** Mid-conversation system turns; Claude has no such role in `messages`. */
   const extraSystem: string[] = [];
@@ -483,7 +486,90 @@ export function toClaude(canonical: CanonicalRequest): any {
     };
   }
 
+  if (options.autoCache) applyAutoCacheBreakpoints(result);
+
   return result;
+}
+
+/**
+ * Mark a Claude body for prompt caching when the caller asked for none.
+ *
+ * Every dialect that is not Anthropic has no way to say "cache this prefix":
+ * OpenAI caches on its own, and a chat-completions client therefore sends no
+ * marker at all. Routed to an Anthropic upstream, that conversation paid the
+ * full input price on every turn even though its system prompt and tool block
+ * were byte-identical each time — the single largest avoidable cost for agent
+ * traffic through this router.
+ *
+ * The marks go where a growing conversation actually repeats:
+ *
+ *  - the last tool, so the whole tool block is one cached prefix;
+ *  - the last system block, which almost never changes between turns;
+ *  - the final content block of the last message. Anthropic caches everything
+ *    *before* a breakpoint, and a turn only ever appends, so this one mark
+ *    covers the entire conversation so far. Marking only the tail would be
+ *    enough; the first two make the marks survive a client that rewrites the
+ *    last turn (a retry, an edited message) without paying to rewrite the
+ *    tools and system again.
+ *
+ * Deliberately conservative about *when*:
+ *
+ *  - A caller that placed even one breakpoint has made its own choice, and is
+ *    left exactly as it is. Clients that cache (Claude Code, ZCode) know their
+ *    own segmentation better than any heuristic here.
+ *  - A request with a single message is not cached. A write costs 1.25x the
+ *    input price, so marking a one-shot prompt pays the premium and never
+ *    collects the discount — the cache only wins once a prefix is read again.
+ *  - Anthropic allows four breakpoints per request; three are placed, so a
+ *    caller's own markers could still be added on top without overflow.
+ *  - A prefix below the model's minimum (1024 or 2048 tokens) is simply not
+ *    cached by Anthropic; it is not an error, so no size estimate is needed.
+ *
+ * Mutates `result` in place. Exported for the translator's tests.
+ */
+export function applyAutoCacheBreakpoints(result: any): void {
+  if (!result || typeof result !== "object") return;
+
+  const alreadyMarked = [
+    ...(Array.isArray(result.tools) ? result.tools : []),
+    ...(Array.isArray(result.system) ? result.system : []),
+    ...(Array.isArray(result.messages) ? result.messages : []).flatMap((m: any) =>
+      Array.isArray(m?.content) ? m.content : []
+    ),
+  ].some((block: any) => block && typeof block === "object" && block.cache_control);
+  if (alreadyMarked) return;
+
+  // One turn has nothing to read back on a later request: skip the 1.25x write.
+  if (!Array.isArray(result.messages) || result.messages.length < 2) return;
+
+  const mark = (block: any): void => {
+    if (block && typeof block === "object" && !block.cache_control) {
+      block.cache_control = { type: "ephemeral" };
+    }
+  };
+
+  if (Array.isArray(result.tools) && result.tools.length > 0) {
+    mark(result.tools[result.tools.length - 1]);
+  }
+
+  if (typeof result.system === "string" && result.system.trim()) {
+    result.system = [{ type: "text", text: result.system }];
+  }
+  if (Array.isArray(result.system) && result.system.length > 0) {
+    const last = result.system[result.system.length - 1];
+    // A text block with no text is rejected outright, so it cannot carry a mark.
+    if (last && (last.text === undefined || last.text)) mark(last);
+  }
+
+  const lastMessage = result.messages[result.messages.length - 1];
+  if (!lastMessage) return;
+  if (typeof lastMessage.content === "string") {
+    if (lastMessage.content) lastMessage.content = [{ type: "text", text: lastMessage.content }];
+  }
+  if (Array.isArray(lastMessage.content) && lastMessage.content.length > 0) {
+    const last = lastMessage.content[lastMessage.content.length - 1];
+    if (last && (last.type !== "text" || last.text)) mark(last);
+  }
 }
 
 /**
@@ -558,11 +644,31 @@ export function fromClaude(response: any): any {
     };
   }
 
+  /**
+   * Carry the cache halves into the canonical (OpenAI-shaped) usage object.
+   *
+   * `parseUsage` reads the provider's own reply for the usage *row*, but a
+   * Claude client routed through a non-Anthropic upstream is answered from an
+   * object built here — and `toClaudeMessage` can only restore the cache counts
+   * if they survived into it. Anthropic's `input_tokens` excludes both halves,
+   * so `prompt_tokens` is the sum: the OpenAI dialect's convention, which every
+   * reader of this object (including `toClaudeMessage`) already assumes.
+   */
+  const inputTokens = response.usage?.input_tokens || 0;
+  const cacheRead = response.usage?.cache_read_input_tokens || 0;
+  const cacheWrite = response.usage?.cache_creation_input_tokens || 0;
   const usage = {
-    prompt_tokens: response.usage?.input_tokens || 0,
+    prompt_tokens: inputTokens + cacheRead + cacheWrite,
     completion_tokens: response.usage?.output_tokens || 0,
     total_tokens:
-      (response.usage?.input_tokens || 0) + (response.usage?.output_tokens || 0),
+      inputTokens + cacheRead + cacheWrite + (response.usage?.output_tokens || 0),
+    ...(cacheRead || cacheWrite
+      ? {
+          prompt_tokens_details: { cached_tokens: cacheRead },
+          cache_read_input_tokens: cacheRead,
+          cache_creation_input_tokens: cacheWrite,
+        }
+      : {}),
   };
 
   // Convert content blocks to text
@@ -700,8 +806,24 @@ export function toClaudeMessage(response: any, model?: string): any {
     });
   }
 
+  /**
+   * Report the cache halves the way an Anthropic endpoint does.
+   *
+   * This is the non-streaming answer a Claude client sees, and it is built from
+   * a canonical (OpenAI-shaped) object in which `prompt_tokens` already *includes*
+   * the cached prefix. Anthropic's contract is the opposite — `input_tokens`
+   * excludes `cache_read_input_tokens` and `cache_creation_input_tokens` — so
+   * forwarding the total as `input_tokens` both overstated the uncached read and
+   * dropped the saving entirely: the client showed a full-price prompt and no
+   * sign that the cache had done anything.
+   */
   const prompt = response?.usage?.prompt_tokens ?? 0;
   const completion = response?.usage?.completion_tokens ?? 0;
+  const cacheRead =
+    response?.usage?.prompt_tokens_details?.cached_tokens ??
+    response?.usage?.cache_read_input_tokens ??
+    0;
+  const cacheWrite = response?.usage?.cache_creation_input_tokens ?? 0;
   const stopReason = mapFinishReason(choice?.finish_reason);
 
   return {
@@ -713,8 +835,14 @@ export function toClaudeMessage(response: any, model?: string): any {
     stop_reason: stopReason,
     stop_sequence: null,
     usage: {
-      input_tokens: prompt,
+      input_tokens: Math.max(0, prompt - cacheRead - cacheWrite),
       output_tokens: completion,
+      ...(cacheRead || cacheWrite
+        ? {
+            cache_read_input_tokens: cacheRead,
+            cache_creation_input_tokens: cacheWrite,
+          }
+        : {}),
     },
   };
 }

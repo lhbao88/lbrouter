@@ -621,6 +621,11 @@ export function fromResponses(response: any): any {
       prompt_tokens: usage.input_tokens ?? 0,
       completion_tokens: usage.output_tokens ?? 0,
       total_tokens: usage.total_tokens ?? (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0),
+      // `input_tokens` includes the cached prefix here too; the details field
+      // is the breakdown a Claude client is answered from.
+      ...(usage.input_tokens_details?.cached_tokens
+        ? { prompt_tokens_details: { cached_tokens: usage.input_tokens_details.cached_tokens } }
+        : {}),
     },
   };
 }
@@ -653,12 +658,16 @@ export function parseResponsesUsage(response: any): {
   cacheWriteTokens: number;
 } {
   const payload = response?.usage ? response : response?.response ?? response;
+  // `input_tokens` includes the cached prefix on this surface; the usage row
+  // wants fresh input only, or the cached share is billed at full rate twice.
+  const promptTotal = payload?.usage?.input_tokens || 0;
+  const cached = payload?.usage?.input_tokens_details?.cached_tokens || 0;
   return {
-    promptTokens: payload?.usage?.input_tokens || 0,
+    promptTokens: Math.max(0, promptTotal - cached),
     completionTokens: payload?.usage?.output_tokens || 0,
     // Responses nests the cache read under input_tokens_details; there is no
     // separate write count on this surface.
-    cacheReadTokens: payload?.usage?.input_tokens_details?.cached_tokens || 0,
+    cacheReadTokens: cached,
     cacheWriteTokens: 0,
   };
 }

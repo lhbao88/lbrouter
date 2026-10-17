@@ -13,12 +13,11 @@ import {
   createProxy,
   deleteProxy,
   getAllProxies,
-  setSetting,
 } from "../src/store/repos.js";
 import { testConnection, discoverModels } from "../src/services/connectionTest.js";
 import { resolveDirectAll } from "../src/strategies/resolve.js";
 import { executeFallback } from "../src/strategies/fallback.js";
-import { getEffectiveSettings } from "../src/settings.js";
+import { getEffectiveSettings, updateSetting } from "../src/settings.js";
 
 function check(name: string, pass: boolean, extra = "") {
   console.log(`${pass ? "PASS" : "FAIL"}  ${name}${extra ? ` — ${extra}` : ""}`);
@@ -266,12 +265,18 @@ try {
    * accept, and the server here accepts the request and never answers.
    */
   const previousRequestTimeout = getEffectiveSettings().requestTimeoutMs;
-  setSetting("requestTimeoutMs", 5_000);
+  /**
+   * `updateSetting`, not `setSetting`: the latter writes the row but leaves the
+   * five-second settings cache in place, so the executor kept the 300 s default
+   * and the request below hung for the full five minutes. `updateSetting` is
+   * also the writer the admin API uses, so the test now exercises the real path.
+   */
+  updateSetting("requestTimeoutMs", 5_000);
 
   const hungAt = Date.now();
   const hungError = await say("hang");
   const hungFor = Date.now() - hungAt;
-  setSetting("requestTimeoutMs", previousRequestTimeout);
+  updateSetting("requestTimeoutMs", previousRequestTimeout);
 
   check("a hung upstream is given up on", hungFor < 20_000, `${hungFor}ms`);
   // The fallback layer maps every TimeoutError to this one phrase on purpose —

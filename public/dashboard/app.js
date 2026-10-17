@@ -3325,9 +3325,13 @@ function renderCatalog() {
   host.innerHTML = catalogState
     .map((e) => {
       const missing = !e.comboExists;
+      const cacheRead =
+        e.priceCacheReadPerMTokensUsd === null || e.priceCacheReadPerMTokensUsd === undefined
+          ? "default"
+          : `$${e.priceCacheReadPerMTokensUsd.toFixed(2)}`;
       const price =
         e.access === "paid"
-          ? `$${e.priceInputPerMTokensUsd.toFixed(2)} / M in · $${e.priceOutputPerMTokensUsd.toFixed(2)} / M out`
+          ? `$${e.priceInputPerMTokensUsd.toFixed(2)} / M in · $${e.priceOutputPerMTokensUsd.toFixed(2)} / M out · cache read ${cacheRead} / M`
           : "Free to use";
       return `
       <div class="card">
@@ -3404,7 +3408,21 @@ function catalogFields({ comboOptions, entry }) {
       options: [{ value: "public", label: "Public — listed to users" }, { value: "hidden", label: "Hidden — not listed" }],
     },
     { type: "number", name: "priceIn", label: "Input price (USD per 1M tokens)", value: entry ? entry.priceInputPerMTokensUsd : 0, min: 0, step: "0.01" },
-    { type: "number", name: "priceOut", label: "Output price (USD per 1M tokens)", value: entry ? entry.priceOutputPerMTokensUsd : 0, min: 0, step: "0.01" }
+    { type: "number", name: "priceOut", label: "Output price (USD per 1M tokens)", value: entry ? entry.priceOutputPerMTokensUsd : 0, min: 0, step: "0.01" },
+    // Blank means the upstream convention (cache read = input/10, write =
+    // input x1.25); a number overrides it, and 0 makes cached tokens free.
+    {
+      type: "number", name: "priceCacheRead",
+      label: "Cache read price (USD per 1M tokens)",
+      value: entry && entry.priceCacheReadPerMTokensUsd !== null ? entry.priceCacheReadPerMTokensUsd : "",
+      min: 0, step: "0.01", placeholder: "default: 1/10 of input",
+    },
+    {
+      type: "number", name: "priceCacheWrite",
+      label: "Cache write price (USD per 1M tokens)",
+      value: entry && entry.priceCacheWritePerMTokensUsd !== null ? entry.priceCacheWritePerMTokensUsd : "",
+      min: 0, step: "0.01", placeholder: "default: 1.25 x input",
+    }
   );
   return fields;
 }
@@ -3414,7 +3432,7 @@ function catalogOnMount(body, { fields }) {
   const sync = () => {
     const access = body.querySelector('[data-field="access"] select')?.value;
     const paid = access === "paid";
-    for (const key of ["priceIn", "priceOut"]) {
+    for (const key of ["priceIn", "priceOut", "priceCacheRead", "priceCacheWrite"]) {
       const wrap = fields[key];
       if (wrap) wrap.style.opacity = paid ? "1" : "0.45";
       const input = wrap?.querySelector("input");
@@ -3435,6 +3453,16 @@ async function saveCatalog(comboName, values) {
       enabled: values.visibility !== "hidden",
       priceInputPerMTokensUsd: Number(values.priceIn) || 0,
       priceOutputPerMTokensUsd: Number(values.priceOut) || 0,
+      // An empty field is sent as null, which clears the override; the API reads
+      // a missing field as "keep what is stored", so the two must be distinct.
+      priceCacheReadPerMTokensUsd:
+        values.priceCacheRead === "" || values.priceCacheRead === undefined
+          ? null
+          : Number(values.priceCacheRead) || 0,
+      priceCacheWritePerMTokensUsd:
+        values.priceCacheWrite === "" || values.priceCacheWrite === undefined
+          ? null
+          : Number(values.priceCacheWrite) || 0,
     });
     Toast.ok(`@${comboName} published.`);
     await loadCatalog();

@@ -604,6 +604,54 @@ for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-
   check("clearReplayState empties the store", replay.listReplayState("xai-reasoning", "sess_").length === 0);
 }
 
+// ── Cache-aware billing ─────────────────────────────────────────────────────
+// A cached read costs a fraction of fresh input and a cache write a premium.
+// Before this, cached tokens were billed at the full input rate (measured by the
+// prompt count) or not billed at all (reported apart), depending on the
+// upstream — and the portal's catalogue could not express either.
+{
+  const userRepos = await import("../src/store/userRepos.js");
+  userRepos.upsertCatalogEntry("cache-priced", {
+    title: "Cache priced",
+    access: "paid",
+    priceInputPerMTokensMicros: 1_000_000, // $1 per 1M input tokens
+    priceOutputPerMTokensMicros: 2_000_000,
+  });
+  check(
+    "a cache read defaults to a tenth of the input price",
+    userRepos.costMicros("cache-priced", 0, 0, 1_000_000, 0) === 100_000,
+    String(userRepos.costMicros("cache-priced", 0, 0, 1_000_000, 0))
+  );
+  check(
+    "a cache write defaults to a quarter over the input price",
+    userRepos.costMicros("cache-priced", 0, 0, 0, 1_000_000) === 1_250_000,
+    String(userRepos.costMicros("cache-priced", 0, 0, 0, 1_000_000))
+  );
+  check(
+    "fresh input is still charged in full",
+    userRepos.costMicros("cache-priced", 1_000_000, 1_000_000) === 3_000_000,
+    String(userRepos.costMicros("cache-priced", 1_000_000, 1_000_000))
+  );
+
+  userRepos.upsertCatalogEntry("cache-priced", { priceCacheReadPerMTokensMicros: 0 });
+  check(
+    "an explicit read price of 0 makes cached reads free",
+    userRepos.costMicros("cache-priced", 0, 0, 1_000_000, 0) === 0,
+    String(userRepos.costMicros("cache-priced", 0, 0, 1_000_000, 0))
+  );
+  check(
+    "the write price is left untouched when only the read one changes",
+    userRepos.costMicros("cache-priced", 0, 0, 0, 1_000_000) === 1_250_000
+  );
+
+  userRepos.upsertCatalogEntry("cache-priced", { priceCacheReadPerMTokensMicros: null });
+  check(
+    "null clears the override back to the input fraction",
+    userRepos.costMicros("cache-priced", 0, 0, 1_000_000, 0) === 100_000
+  );
+  userRepos.deleteCatalogEntry("cache-priced");
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 
 repos.deleteConnection(c1.id);

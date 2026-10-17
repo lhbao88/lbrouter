@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import { getRegistryEntry } from "../providers/index.js";
@@ -66,11 +67,21 @@ export class GrokCliExecutor extends BaseExecutor {
     for (const field of REJECTED) delete transformed[field];
 
     /**
-     * A fresh session per request, which is what a stateless router should send:
-     * the whole conversation is replayed every time, so there is no server-side
-     * turn to continue. It doubles as the cache key the proxy groups a session by.
+     * A conversation id the proxy can group by, stable across the turns of one
+     * conversation.
+     *
+     * This used to be `randomUUID()` per request, on the theory that a stateless
+     * router has no server-side turn to continue. That part is true and handled
+     * by the facts that the whole conversation is replayed every time and
+     * `previous_response_id` is stripped — but the id is *also* what the proxy
+     * keys its prompt cache on, and what it groups a session by. A fresh id each
+     * turn therefore guaranteed a cache miss on every request: the full prefix
+     * was billed as fresh input, and `x-grok-conv-id` named a session that
+     * existed for one call. Hashing the stable head of the conversation gives
+     * the turns of one conversation the same id without inventing any server
+     * state here.
      */
-    if (!transformed.prompt_cache_key) transformed.prompt_cache_key = crypto.randomUUID();
+    if (!transformed.prompt_cache_key) transformed.prompt_cache_key = conversationId(transformed);
 
     replayReasoning(transformed);
 
@@ -207,6 +218,30 @@ function replayReasoning(body: any): void {
   if (firstCallAt < 0) return;
 
   input.splice(firstCallAt, 0, ...missing);
+}
+
+/**
+ * The conversation's id, derived from the part of the request that does not
+ * change between its turns: the instructions and the first input item.
+ *
+ * Deterministic on purpose — see the call site. Truncated and hex-encoded so it
+ * is a plain token, and hashed so the instructions (which can hold the user's
+ * own text) never travel as a header value.
+ */
+function conversationId(body: any): string {
+  const instructions = typeof body?.instructions === "string" ? body.instructions.slice(0, 4096) : "";
+  const input = Array.isArray(body?.input) ? body.input : [];
+  const first = input[0];
+  const head =
+    typeof first === "string"
+      ? first
+      : JSON.stringify(first?.content ?? first?.text ?? "").slice(0, 4096);
+  return createHash("sha256")
+    .update(instructions)
+    .update("\u0000")
+    .update(head)
+    .digest("hex")
+    .slice(0, 32);
 }
 
 /**

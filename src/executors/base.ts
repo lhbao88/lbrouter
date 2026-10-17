@@ -251,7 +251,13 @@ export class BaseExecutor {
     body: any,
     credentials: ConnectionCredentials,
     proxyConfig: ProxyConfig | null,
-    baseUrlOverride?: string
+    baseUrlOverride?: string,
+    /**
+     * Headers the caller supplied that the translated body cannot express —
+     * `anthropic-beta`, today. Applied last so they win over the registry's
+     * defaults, but never over the auth header built below.
+     */
+    extraHeaders?: Record<string, string>
   ): Promise<Response> {
     // An endpoint that only speaks SSE is asked for a stream regardless of what
     // the client wanted; the strategy layer reassembles it. Asking for
@@ -261,7 +267,7 @@ export class BaseExecutor {
     // Some endpoints need an auth pre-flight before a single header can be built.
     const ready = await this.prepareCredentials(credentials, proxyConfig);
     const transformedBody = this.transformRequest(model, body, stream, ready);
-    const headers = this.buildHeaders(ready, stream, transformedBody);
+    const headers = { ...this.buildHeaders(ready, stream, transformedBody), ...(extraHeaders ?? {}) };
     const { requestTimeoutMs, streamTimeoutMs } = getSettings();
 
     /**

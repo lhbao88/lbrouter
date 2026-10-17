@@ -508,6 +508,16 @@ function rowToCatalog(row: any): CatalogEntry {
     access: row.access === "paid" ? "paid" : "free",
     priceInputPerMTokensMicros: row.priceInputPerMTokensMicros ?? 0,
     priceOutputPerMTokensMicros: row.priceOutputPerMTokensMicros ?? 0,
+    // Null, not 0: "unset" means the billing hook applies the upstream
+    // convention, while 0 is a deliberate no-charge.
+    priceCacheReadPerMTokensMicros:
+      row.priceCacheReadPerMTokensMicros === null || row.priceCacheReadPerMTokensMicros === undefined
+        ? null
+        : row.priceCacheReadPerMTokensMicros,
+    priceCacheWritePerMTokensMicros:
+      row.priceCacheWritePerMTokensMicros === null || row.priceCacheWritePerMTokensMicros === undefined
+        ? null
+        : row.priceCacheWritePerMTokensMicros,
     enabled: row.enabled === 1,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -536,6 +546,9 @@ export interface CatalogInput {
   access?: CatalogAccess;
   priceInputPerMTokensMicros?: number;
   priceOutputPerMTokensMicros?: number;
+  /** `null` clears a stored override back to the upstream convention. */
+  priceCacheReadPerMTokensMicros?: number | null;
+  priceCacheWritePerMTokensMicros?: number | null;
   enabled?: boolean;
 }
 
@@ -543,6 +556,16 @@ function clampMicros(value: unknown): number {
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0) return 0;
   return Math.round(num);
+}
+
+/**
+ * Resolve one cache price for storage: undefined keeps the stored value, null
+ * clears the override, a number sets it.
+ */
+function cachePrice(input: number | null | undefined, stored: number | null): number | null {
+  if (input === undefined) return stored;
+  if (input === null) return null;
+  return clampMicros(input);
 }
 
 /** Create or replace a catalogue entry for a combo (admin action). */
@@ -565,6 +588,12 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
       input.priceOutputPerMTokensMicros !== undefined
         ? clampMicros(input.priceOutputPerMTokensMicros)
         : existing?.priceOutputPerMTokensMicros ?? 0,
+    // `undefined` keeps whatever is stored; an explicit `null` clears the
+    // override back to the upstream convention, and a number sets it. Stored as
+    // NULL when unset, which is what makes "convention" distinguishable from a
+    // deliberate 0.
+    priceCacheReadPerMTokensMicros: cachePrice(input.priceCacheReadPerMTokensMicros, existing?.priceCacheReadPerMTokensMicros ?? null),
+    priceCacheWritePerMTokensMicros: cachePrice(input.priceCacheWritePerMTokensMicros, existing?.priceCacheWritePerMTokensMicros ?? null),
     enabled: input.enabled ?? existing?.enabled ?? true,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -573,8 +602,10 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
   db.prepare(`
     INSERT INTO combo_catalog (
       comboName, title, description, visibility, access,
-      priceInputPerMTokensMicros, priceOutputPerMTokensMicros, enabled, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      priceInputPerMTokensMicros, priceOutputPerMTokensMicros,
+      priceCacheReadPerMTokensMicros, priceCacheWritePerMTokensMicros,
+      enabled, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(comboName) DO UPDATE SET
       title = excluded.title,
       description = excluded.description,
@@ -582,6 +613,8 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
       access = excluded.access,
       priceInputPerMTokensMicros = excluded.priceInputPerMTokensMicros,
       priceOutputPerMTokensMicros = excluded.priceOutputPerMTokensMicros,
+      priceCacheReadPerMTokensMicros = excluded.priceCacheReadPerMTokensMicros,
+      priceCacheWritePerMTokensMicros = excluded.priceCacheWritePerMTokensMicros,
       enabled = excluded.enabled,
       updatedAt = excluded.updatedAt
   `).run(
@@ -592,6 +625,8 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
     entry.access,
     entry.priceInputPerMTokensMicros,
     entry.priceOutputPerMTokensMicros,
+    entry.priceCacheReadPerMTokensMicros,
+    entry.priceCacheWritePerMTokensMicros,
     entry.enabled ? 1 : 0,
     entry.createdAt,
     entry.updatedAt
@@ -608,13 +643,40 @@ export function deleteCatalogEntry(comboName: string): boolean {
 // Pricing + billing hook
 // ────────────────────────────────────────────────────────────────────────────────
 
-/** Micro-USD cost of one call against a paid combo. Free/absent combos cost 0. */
-export function costMicros(comboName: string, promptTokens: number, completionTokens: number): number {
+/**
+ * Micro-USD cost of one call against a paid combo. Free/absent combos cost 0.
+ *
+ * Cache tokens are priced on their own, because the two provider families
+ * report the prompt count in opposite ways — see `migration019`. `promptTokens`
+ * is fresh input only (every parser normalises to that), so nothing is counted
+ * twice.
+ *
+ * An override the operator set wins. Otherwise the upstream convention applies:
+ * a cache READ is a tenth of the input price, and a cache WRITE a quarter more
+ * than it. Those are the ratios Anthropic (0.1x / 1.25x) and OpenAI (0.1x, no
+ * write charge) both sit on; OpenAI-shaped rows carry no write count, so the
+ * write term is zero there whatever the price. A product that passes the saving
+ * on in full sets the read price to 0 explicitly.
+ */
+export function costMicros(
+  comboName: string,
+  promptTokens: number,
+  completionTokens: number,
+  cacheReadTokens = 0,
+  cacheWriteTokens = 0
+): number {
   const entry = getCatalogEntry(comboName);
   if (!entry || entry.access !== "paid") return 0;
-  const inCost = (Math.max(0, promptTokens) * entry.priceInputPerMTokensMicros) / TOKENS_PER_MILLION;
-  const outCost = (Math.max(0, completionTokens) * entry.priceOutputPerMTokensMicros) / TOKENS_PER_MILLION;
-  return Math.round(inCost + outCost);
+  const inputPrice = entry.priceInputPerMTokensMicros;
+  const readPrice = entry.priceCacheReadPerMTokensMicros ?? Math.round(inputPrice / 10);
+  const writePrice =
+    entry.priceCacheWritePerMTokensMicros ?? Math.round((inputPrice * 5) / 4);
+  const perMillion =
+    Math.max(0, promptTokens) * inputPrice +
+    Math.max(0, cacheReadTokens) * readPrice +
+    Math.max(0, cacheWriteTokens) * writePrice +
+    Math.max(0, completionTokens) * entry.priceOutputPerMTokensMicros;
+  return Math.round(perMillion / TOKENS_PER_MILLION);
 }
 
 /**
@@ -626,11 +688,13 @@ export function chargeForUsage(
   comboName: string,
   promptTokens: number,
   completionTokens: number,
-  usageId: string
+  usageId: string,
+  cacheReadTokens = 0,
+  cacheWriteTokens = 0
 ): void {
   const key = getApiKeyById(apiKeyId);
   if (!key || !key.userId) return; // operator key — no wallet
-  const cost = costMicros(comboName, promptTokens, completionTokens);
+  const cost = costMicros(comboName, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens);
   if (cost <= 0) return;
   adjustWallet(key.userId, -cost, "debit", `usage:${usageId}:${comboName}`);
 }
@@ -700,8 +764,10 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
         COALESCE(SUM(
           CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
-             + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+            (u.promptTokens * c.priceInputPerMTokensMicros
+             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
           ELSE 0 END
         ), 0) AS spendMicros
       FROM usage u
@@ -845,8 +911,10 @@ export function getUserUsageRowsForExport(
       SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens,
              k.label AS keyLabel,
              CASE WHEN c.access = 'paid' THEN
-               (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
-                + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+               (u.promptTokens * c.priceInputPerMTokensMicros
+             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
              ELSE 0 END AS spendMicros
       FROM usage u
       JOIN api_keys k ON k.id = u.apiKeyId
@@ -885,8 +953,10 @@ export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filte
   const spend = `
     COALESCE(SUM(
       CASE WHEN c.access = 'paid' THEN
-        (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
-         + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+        (u.promptTokens * c.priceInputPerMTokensMicros
+             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
       ELSE 0 END
     ), 0) AS spendMicros`;
 
@@ -972,8 +1042,10 @@ export function getUserSpendSeries(userId: string, days = 14): Array<{ day: stri
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(
           CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
-             + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+            (u.promptTokens * c.priceInputPerMTokensMicros
+             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
           ELSE 0 END
         ), 0) AS spendMicros
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
@@ -1112,8 +1184,10 @@ export function getUsageByKey(userId: string, sinceHours = 24 * 30): any[] {
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
         COALESCE(SUM(
           CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
-             + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+            (u.promptTokens * c.priceInputPerMTokensMicros
+             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
           ELSE 0 END
         ), 0) AS spendMicros
       FROM api_keys k
@@ -1150,8 +1224,10 @@ export function getKeyUsageDetail(userId: string, keyId: string, limit = 100): a
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
         COALESCE(SUM(
           CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * COALESCE(c.priceInputPerMTokensMicros, 0)
-             + u.completionTokens * COALESCE(c.priceOutputPerMTokensMicros, 0)) / 1000000.0
+            (u.promptTokens * c.priceInputPerMTokensMicros
+             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
           ELSE 0 END
         ), 0) AS spendMicros
       FROM usage u LEFT JOIN combo_catalog c ON c.comboName = u.combo

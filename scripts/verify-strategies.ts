@@ -19,6 +19,7 @@ import { executeRoundRobin } from "../src/strategies/roundRobin.js";
 import { executeWeighted, weightedOrder } from "../src/strategies/weighted.js";
 import { executeFusion } from "../src/strategies/fusion.js";
 import { testConnection, discoverModels } from "../src/services/connectionTest.js";
+import { conversationKey, preferAffine, rememberAffine, resetAffinity } from "../src/strategies/affinity.js";
 
 const served: string[] = [];
 
@@ -173,6 +174,39 @@ try {
   const fjson: any = await fr.response.json();
   check("fusion returns a merged answer", !!fjson.choices?.[0]?.message?.content, JSON.stringify(fjson).slice(0, 100));
   check("fusion queried the panel + judge", served.length >= 3, `${served.length} upstream calls`);
+
+  /**
+   * ── cache affinity ──
+   *
+   * A prompt cache lives on the upstream account, so a conversation that the
+   * balancer scatters across keys is rewritten at every move and never read
+   * back. `preferAffine` brings the previous turn's key to the front without
+   * changing anything else, and refuses a key that has failed since.
+   */
+  resetAffinity();
+  const fakeTarget = (id: string, failures = 0) =>
+    ({ provider: "groq", model: "m", connection: { id, stats: { consecutiveFailures: failures } }, proxy: null } as any);
+  const pool = [fakeTarget("a"), fakeTarget("b"), fakeTarget("c")];
+  const convo = { model: "m", messages: [{ role: "system", content: "sys" }, { role: "user", content: "hello" }] };
+  const key = conversationKey(convo, "groq/m");
+  check("a conversation has a stable key", !!key && key === conversationKey(convo, "groq/m"));
+  check(
+    "a different first turn is a different conversation",
+    conversationKey({ ...convo, messages: [{ role: "system", content: "sys" }, { role: "user", content: "other" }] }, "groq/m") !== key
+  );
+  check("an unknown conversation leaves the order alone", preferAffine(pool, key)[0].connection.id === "a");
+  rememberAffine(key, "c");
+  const affine = preferAffine(pool, key);
+  check("the previous turn's key is preferred next time", affine[0].connection.id === "c", affine.map((t) => t.connection.id).join(","));
+  check(
+    "and every other candidate is still behind it, in order",
+    affine.slice(1).map((t) => t.connection.id).join(",") === "a,b",
+    affine.map((t) => t.connection.id).join(",")
+  );
+  const flaky = [fakeTarget("a"), fakeTarget("c", 2)];
+  check("a key with recent failures is not preferred", preferAffine(flaky, key)[0].connection.id === "a");
+  check("a conversation with no stable head has no key", conversationKey({ model: "m", messages: [] }, "groq/m") === null);
+  resetAffinity();
 
   // ── usage rows accumulated across all of the above ──
   check("usage logged for combos", getUsageLogs(100).some((l) => l.combo === "rr2"), "");

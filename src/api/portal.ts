@@ -202,6 +202,12 @@ portal.get("/pricing", (c) => {
     access: e.access,
     priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
     priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
+    // Shown so a buyer can see what a cached turn costs: null means the
+    // upstream convention (a tenth of input), which the client displays as such.
+    priceCacheReadPerMTokensUsd:
+      e.priceCacheReadPerMTokensMicros === null ? null : microsToUsd(e.priceCacheReadPerMTokensMicros),
+    priceCacheWritePerMTokensUsd:
+      e.priceCacheWritePerMTokensMicros === null ? null : microsToUsd(e.priceCacheWritePerMTokensMicros),
   }));
   return c.json(entries);
 });
@@ -608,6 +614,10 @@ portal.get("/catalog", (c) => {
       access: e.access,
       priceInputPerMTokensUsd: microsToUsd(e.priceInputPerMTokensMicros),
       priceOutputPerMTokensUsd: microsToUsd(e.priceOutputPerMTokensMicros),
+      priceCacheReadPerMTokensUsd:
+        e.priceCacheReadPerMTokensMicros === null ? null : microsToUsd(e.priceCacheReadPerMTokensMicros),
+      priceCacheWritePerMTokensUsd:
+        e.priceCacheWritePerMTokensMicros === null ? null : microsToUsd(e.priceCacheWritePerMTokensMicros),
       status,
       /**
        * The recent-activity strip, exactly as the admin tab shows it: per-call
