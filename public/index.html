@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>brouter — LLM router</title>
+<title>lbrouter — LLM router</title>
 <link rel="stylesheet" href="/dashboard/style.css">
 <script>
   /*
@@ -25,7 +25,7 @@
 
 <div id="login" class="login-screen">
   <form class="login-card" id="loginForm">
-    <h1>brouter</h1>
+    <h1>lbrouter</h1>
     <p class="login-sub">Enter the admin password to continue.</p>
     <input type="password" id="loginPassword" placeholder="Admin password" autocomplete="current-password" autofocus>
     <div class="login-error" id="loginError"></div>
@@ -36,8 +36,8 @@
 <div id="app" class="app hidden">
   <header class="topbar">
     <div class="brand">
-      <span class="brand-mark">br</span>
-      <span class="brand-name">brouter</span>
+      <span class="brand-mark">lb</span>
+      <span class="brand-name">lbrouter</span>
     </div>
     <div class="topbar-stats" id="topbarStats"></div>
     <div class="topbar-actions">
@@ -66,7 +66,7 @@
       <div class="panel-head">
         <div>
           <h2>Connections</h2>
-          <p class="panel-sub">Each connection is one account or API key. Pick a provider to open its keys, and add several for one provider to have brouter balance across them.</p>
+          <p class="panel-sub">Each connection is one account or API key. Pick a provider to open its keys, and add several for one provider to have lbrouter balance across them.</p>
         </div>
         <div class="panel-actions">
           <input
@@ -92,7 +92,7 @@
       <div class="panel-head">
         <div>
           <h2>Combos</h2>
-          <p class="panel-sub">A combo is a virtual model. Call it as <code>@name</code> and brouter routes across the models inside it.</p>
+          <p class="panel-sub">A combo is a virtual model. Call it as <code>@name</code> and lbrouter routes across the models inside it.</p>
         </div>
         <div class="panel-actions">
           <button class="btn btn-primary" onclick="showAddCombo()">New combo</button>
@@ -105,7 +105,7 @@
       <div class="panel-head">
         <div>
           <h2>API Keys</h2>
-          <p class="panel-sub">Keys your own apps use to call brouter. They are stored hashed, so a key is shown only once.</p>
+          <p class="panel-sub">Keys your own apps use to call lbrouter. They are stored hashed, so a key is shown only once.</p>
         </div>
         <div class="panel-actions">
           <button class="btn btn-primary" onclick="showAddApiKey()">Create key</button>
@@ -185,7 +185,7 @@
       <div class="panel-head">
         <div>
           <h2>Usage</h2>
-          <p class="panel-sub">Requests routed through brouter, newest first.</p>
+          <p class="panel-sub">Requests routed through lbrouter, newest first.</p>
         </div>
         <div class="panel-actions">
           <label class="live-toggle" title="Reload this tab every few seconds while it is open">

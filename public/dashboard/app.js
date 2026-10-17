@@ -608,7 +608,7 @@ async function editEndpointForGroup(index) {
         name: "baseUrl",
         label: "Endpoint URL",
         value: head.baseUrl,
-        hint: "Where this server lives. brouter appends <span class='mono'>/chat/completions</span> for you.",
+        hint: "Where this server lives. lbrouter appends <span class='mono'>/chat/completions</span> for you.",
       },
       /**
        * Shown, but not editable. A combo stores `prefix/model-id` and so does
@@ -955,7 +955,7 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
           input.addEventListener("input", () => syncPrefixField());
         },
         hint: isCompatibleProvider(current?.id)
-          ? "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you."
+          ? "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. lbrouter appends <span class='mono'>/chat/completions</span> for you."
           : "This provider's endpoint carries your account's own address, so it has to be entered. Sim: <span class='mono'>https://www.sim.ai/w/&lt;workspaceId&gt;</span>, where the workspace id is in the URL when your workspace is open in Sim.",
       },
       {
@@ -1047,7 +1047,7 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
     // Verifying immediately is the fastest way to catch a typo'd key.
     const scan = await Modal.confirm(
       "Test it now?",
-      "brouter can send one tiny request to confirm the key works, then pull the list of models this account can use.",
+      "lbrouter can send one tiny request to confirm the key works, then pull the list of models this account can use.",
       { confirmLabel: "Test and scan models", cancelLabel: "Later" }
     );
     if (scan) {
@@ -1127,8 +1127,8 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
     if (endpointHint) {
       endpointHint.innerHTML = compatible
         ? providerId === "custom-anthropic"
-          ? "Your server's Anthropic-compatible base URL. brouter appends <span class='mono'>/messages</span> for you."
-          : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you."
+          ? "Your server's Anthropic-compatible base URL. lbrouter appends <span class='mono'>/messages</span> for you."
+          : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. lbrouter appends <span class='mono'>/chat/completions</span> for you."
         : "This provider's endpoint carries your account's own address, so it has to be entered. Sim: <span class='mono'>https://www.sim.ai/w/&lt;workspaceId&gt;</span>, where the workspace id is in the URL when your workspace is open in Sim.";
     }
   }
@@ -1176,10 +1176,10 @@ function syncPrefixField(root = document.querySelector(".modal-body") || documen
 function keyHint(provider) {
   if (!provider) return "";
   if (provider.id === "custom") {
-    return "Point brouter at any OpenAI-compatible server: Ollama, vLLM, LM Studio, llama.cpp or a gateway. Leave the key blank if your server does not check one.";
+    return "Point lbrouter at any OpenAI-compatible server: Ollama, vLLM, LM Studio, llama.cpp or a gateway. Leave the key blank if your server does not check one.";
   }
   if (provider.id === "custom-anthropic") {
-    return "Point brouter at a gateway or server implementing Anthropic's Messages API. brouter appends <span class='mono'>/messages</span> and sends <span class='mono'>x-api-key</span> plus <span class='mono'>anthropic-version</span>.";
+    return "Point lbrouter at a gateway or server implementing Anthropic's Messages API. lbrouter appends <span class='mono'>/messages</span> and sends <span class='mono'>x-api-key</span> plus <span class='mono'>anthropic-version</span>.";
   }
   const caveat = provider.note ? `<strong>Heads up:</strong> ${Modal.escape(provider.note)}<br>` : "";
   if (provider.apiKeyUrl) {
@@ -1197,7 +1197,7 @@ function loginHint(provider) {
   if (!provider) return "";
   if (provider.note) return `<strong>Heads up:</strong> ${Modal.escape(provider.note)}`;
   return provider.oauth?.flow === "device"
-    ? "You will get a short code to type into the provider's own site — no password passes through brouter."
+    ? "You will get a short code to type into the provider's own site — no password passes through lbrouter."
     : "The provider's sign-in page opens in a new tab, and sends you back here when you approve.";
 }
 
@@ -1627,7 +1627,7 @@ async function refreshModels(id, quiet) {
     } else if (!quiet) {
       await Modal.info(
         "Used the built-in list",
-        `<p>This provider did not return a usable model list, so brouter kept its built-in list of ${result.models.length} models.</p>` +
+        `<p>This provider did not return a usable model list, so lbrouter kept its built-in list of ${result.models.length} models.</p>` +
           (result.error ? `<div class="card-error">${Modal.escape(result.error)}</div>` : "")
       );
     }
@@ -1732,7 +1732,7 @@ async function showOAuthLogin(presetProvider) {
     [
       {
         type: "info",
-        html: "<p>Instead of an API key, sign in to an account you already pay for. brouter stores the tokens and refreshes them automatically.</p>",
+        html: "<p>Instead of an API key, sign in to an account you already pay for. lbrouter stores the tokens and refreshes them automatically.</p>",
       },
       {
         name: "provider",
@@ -2707,8 +2707,8 @@ async function showEndpointInfo() {
   const anthropicUrl = state.meta?.anthropicMessagesUrl || `${base}/messages`;
 
   await Modal.info(
-    "Connect an app to brouter",
-    `<p>brouter supports both OpenAI Chat Completions and Anthropic Messages clients.</p>
+    "Connect an app to lbrouter",
+    `<p>lbrouter supports both OpenAI Chat Completions and Anthropic Messages clients.</p>
      <h4>OpenAI-Compatible</h4>
      <div class="endpoint-row"><label>Base URL</label><code>${Modal.escape(base)}</code></div>
      <div class="endpoint-row"><label>API key</label><code>a key from the API Keys tab</code></div>
@@ -3022,7 +3022,7 @@ async function showAddProxy() {
     Toast.ok("Proxy added.");
     await refreshAll();
 
-    const test = await Modal.confirm("Test it now?", "brouter will check the proxy and report its egress IP.", {
+    const test = await Modal.confirm("Test it now?", "lbrouter will check the proxy and report its egress IP.", {
       confirmLabel: "Test",
       cancelLabel: "Later",
     });
@@ -3164,7 +3164,7 @@ async function loadUsage({ silent = false } = {}) {
       host.innerHTML = `
         <div class="empty">
           <h3>No requests yet</h3>
-          <p>Once an app calls brouter, every request shows up here with its provider, latency and tokens.</p>
+          <p>Once an app calls lbrouter, every request shows up here with its provider, latency and tokens.</p>
         </div>`;
       return;
     }

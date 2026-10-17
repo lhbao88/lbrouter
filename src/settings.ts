@@ -389,8 +389,8 @@ export const SETTING_DEFS: SettingDef[] = [
     label: "Brand name",
     help: "The product name shown in emails and on the portal.",
     type: "string",
-    default: "brouter",
-    placeholder: "brouter",
+    default: "lbrouter",
+    placeholder: "lbrouter",
     group: "Email (SMTP)",
   },
   {
@@ -707,7 +707,11 @@ export function requireEmailVerification(): boolean {
 
 /** The brand name shown in emails and on the portal. */
 export function brandName(): string {
-  return getSettings().brandName || "brouter";
+  const stored = getSettings().brandName?.trim();
+  // "brouter" was the default before the rebrand; treat it as unset so an
+  // install that never edited the setting shows the current name.
+  if (!stored || stored === "brouter") return "lbrouter";
+  return stored;
 }
 
 /**
