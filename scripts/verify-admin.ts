@@ -158,6 +158,21 @@ check(
   registry.every((p: any) => typeof p.canScanModels === "boolean") &&
     registry.find((p: any) => p.id === "openai")?.canScanModels === true
 );
+/**
+ * The Add-a-key form shows its endpoint field from this flag, so a provider
+ * whose address carries account data (Sim's workspace) has to come through with
+ * it — without it the form silently omits the one field the connection needs,
+ * and the connection is created only to fail every request.
+ */
+check(
+  "a provider that needs an endpoint says so",
+  registry.every((p: any) => typeof p.needsBaseUrl === "boolean") &&
+    registry.find((p: any) => p.id === "sim")?.needsBaseUrl === true &&
+    registry.find((p: any) => p.id === "custom")?.needsBaseUrl === true &&
+    // A provider with a fixed endpoint must not be offered one.
+    registry.find((p: any) => p.id === "openai")?.needsBaseUrl === false,
+  registry.filter((p: any) => p.needsBaseUrl).map((p: any) => p.id).join(" ")
+);
 // Never send a secret to the browser, even one baked into the registry.
 check(
   "the registry payload carries no credentials",

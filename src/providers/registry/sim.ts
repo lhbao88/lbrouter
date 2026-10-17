@@ -32,6 +32,11 @@ export default {
   },
   apiKeyUrl: "https://www.sim.ai",
   /**
+   * The workspace is part of the address, so this entry cannot name a fixed
+   * endpoint — the user's is asked for on the form.
+   */
+  needsBaseUrl: true,
+  /**
    * The workspace instruction is the whole of what a user has to get right, and
    * it is not discoverable from the API — so it is stated where they paste the key.
    */

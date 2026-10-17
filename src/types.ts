@@ -347,6 +347,16 @@ export interface RegistryEntry {
   /** Where the user creates an API key (shown in the dashboard). */
   apiKeyUrl?: string;
   /**
+   * This provider's endpoint is not fixed — the user has to say where it is.
+   *
+   * True for the compatible entries, whose whole point is that one entry serves
+   * any server, and for a provider whose account carries part of the address
+   * (Sim's workspace, which rides the Base URL). The dashboard reads it to show
+   * a Base URL field on the Add-a-key form, which is otherwise only offered to
+   * the compatible entries by name.
+   */
+  needsBaseUrl?: boolean;
+  /**
    * A caveat worth knowing before picking this provider, shown in the dashboard
    * and used as the hint when its credentials are rejected. For the handful of
    * providers whose access rules cannot be met by a router, this is the only

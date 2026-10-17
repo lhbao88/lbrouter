@@ -322,6 +322,14 @@ admin.get("/registry", (c) => {
     note: entry.note ?? null,
     tosWarning: entry.tosWarning ?? null,
     canScanModels: Boolean(entry.transport.modelsUrl),
+    /**
+     * Whether the Add-a-key form must ask for an endpoint. The compatible
+     * entries have always needed it; a provider whose address carries account
+     * data (Sim's workspace) needs it too, and declares it here rather than
+     * being special-cased in the dashboard.
+     */
+    needsBaseUrl:
+      entry.needsBaseUrl === true || entry.id === "custom" || entry.id === "custom-anthropic",
     models: entry.models,
     authTypes: [
       ...(entry.oauth ? ["oauth"] : []),

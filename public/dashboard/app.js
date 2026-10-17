@@ -673,6 +673,22 @@ function isCompatibleProvider(id) {
 }
 
 /**
+ * Whether this provider's endpoint has to be typed in.
+ *
+ * The compatible entries always did. A provider whose address carries account
+ * data — Sim's workspace id rides the Base URL — says so on its registry entry,
+ * and the server projects that as `needsBaseUrl`, so the form asks without the
+ * dashboard naming the provider.
+ *
+ * Kept apart from `isCompatibleProvider` on purpose: that one also decides the
+ * endpoint name, the model prefix and the "Edit endpoint" button, none of which
+ * a fixed provider like Sim should grow.
+ */
+function providerNeedsBaseUrl(provider) {
+  return provider?.needsBaseUrl === true || isCompatibleProvider(provider?.id);
+}
+
+/**
  * A model prefix derived from an endpoint's name, mirroring the server.
  *
  * Kept in step with `slugifyPrefix` so the value the form suggests is the value
@@ -924,13 +940,22 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
       {
         name: "baseUrl",
         label: "Endpoint URL",
-        placeholder: "http://localhost:11434/v1",
+        /**
+         * A provider that names its own endpoint gets the generic compatible
+         * hint; one that needs an address for its own reasons (Sim's workspace)
+         * says what it wants, since a localhost example would be misleading.
+         */
+        placeholder: isCompatibleProvider(current?.id)
+          ? "http://localhost:11434/v1"
+          : "https://www.sim.ai/w/<workspaceId>",
         value: presetEndpoint || "",
-        hidden: !isCompatibleProvider(current?.id) || presetSavedEndpoint,
+        hidden: !providerNeedsBaseUrl(current) || presetSavedEndpoint,
         onMount: (input) => {
           input.addEventListener("input", () => syncPrefixField());
         },
-        hint: "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.",
+        hint: isCompatibleProvider(current?.id)
+          ? "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you."
+          : "This provider's endpoint carries your account's own address, so it has to be entered. Sim: <span class='mono'>https://www.sim.ai/w/&lt;workspaceId&gt;</span>, where the workspace id is in the URL when your workspace is open in Sim.",
       },
       {
         name: "apiKey",
@@ -970,6 +995,12 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
           if (!/^https?:\/\//i.test(endpointUrl)) return "The endpoint must start with http:// or https://";
           return null;
         }
+        // A provider that asked for an address needs it before the key can be
+        // tried; without it the connection is created and then fails every
+        // request, which reads as a bad key.
+        if (providerNeedsBaseUrl(providerOf(v.provider)) && !v.baseUrl?.trim()) {
+          return "Enter this provider's endpoint URL.";
+        }
         if (!v.apiKey) return "Enter the API key.";
         return null;
       },
@@ -1000,7 +1031,12 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
             endpointName: values.endpointName || undefined,
             ...(creatingEndpoint ? { modelPrefix: values.modelPrefix || undefined } : {}),
           }
-        : {}),
+        : // A provider that asked for an address gets the URL alone: the endpoint
+          // name and model prefix are the compatible entries' way of telling
+          // several of the same shape apart, and a fixed provider has one.
+          providerNeedsBaseUrl(providerOf(values.provider))
+          ? { baseUrl: endpointUrl }
+          : {}),
       weight: values.weight,
     });
 
@@ -1041,6 +1077,14 @@ function savedEndpointOptions(providerId) {
 /** Keep endpoint fields in sync when the provider or saved endpoint changes. */
 function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
   const compatible = isCompatibleProvider(providerId);
+  /**
+   * The URL box is not only for the compatible entries: a provider whose address
+   * carries account data (Sim's workspace) declares `needsBaseUrl` and has to be
+   * offered it too. The *other* endpoint fields — the saved-endpoint picker, the
+   * endpoint name, the model prefix — stay the compatible entries' own, since a
+   * fixed provider has one endpoint and one address.
+   */
+  const needsBaseUrl = providerNeedsBaseUrl(providerOf(providerId));
   const savedField = root.querySelector('[data-field="savedEndpoint"]');
   const savedSelect = savedField?.querySelector("select");
   const endpoint = root.querySelector('[data-field="baseUrl"]');
@@ -1059,9 +1103,15 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
   if (nameField) nameField.style.display = compatible ? "" : "none";
   const useSavedEndpoint = compatible && Boolean(savedSelect?.value);
   if (endpoint) {
-    endpoint.style.display = compatible && !useSavedEndpoint ? "" : "none";
+    endpoint.style.display = needsBaseUrl && !useSavedEndpoint ? "" : "none";
     const input = endpoint.querySelector("input");
-    if (input) input.placeholder = providerId === "custom-anthropic" ? "https://gateway.example.com/v1" : "http://localhost:11434/v1";
+    if (input) {
+      input.placeholder = providerId === "custom-anthropic"
+        ? "https://gateway.example.com/v1"
+        : compatible
+          ? "http://localhost:11434/v1"
+          : "https://www.sim.ai/w/<workspaceId>";
+    }
     /**
      * Choosing "Enter a new endpoint" empties the URL box.
      *
@@ -1073,9 +1123,13 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
      */
     if (input && savedSelect && !useSavedEndpoint) input.value = "";
     const endpointHint = endpoint.querySelector(".field-hint");
-    if (endpointHint) endpointHint.innerHTML = providerId === "custom-anthropic"
-      ? "Your server's Anthropic-compatible base URL. brouter appends <span class='mono'>/messages</span> for you."
-      : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you.";
+    if (endpointHint) {
+      endpointHint.innerHTML = compatible
+        ? providerId === "custom-anthropic"
+          ? "Your server's Anthropic-compatible base URL. brouter appends <span class='mono'>/messages</span> for you."
+          : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. brouter appends <span class='mono'>/chat/completions</span> for you."
+        : "This provider's endpoint carries your account's own address, so it has to be entered. Sim: <span class='mono'>https://www.sim.ai/w/&lt;workspaceId&gt;</span>, where the workspace id is in the URL when your workspace is open in Sim.";
+    }
   }
 
   const keyLabel = root.querySelector('[data-field="apiKey"] label');
