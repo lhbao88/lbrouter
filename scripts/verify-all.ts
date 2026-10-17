@@ -28,6 +28,7 @@ const SCRIPTS = [
   "verify-responses",
   "verify-codex",
   "verify-copilot",
+  "verify-sim",
   "verify-geminicli",
   "verify-grokcli",
   "verify-fusion",

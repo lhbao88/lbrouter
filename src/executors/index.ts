@@ -10,6 +10,7 @@ import { ZcodeExecutor } from "./zcode.js";
 import { ClineExecutor } from "./cline.js";
 import { FactoryExecutor } from "./factory.js";
 import { CommandCodeExecutor } from "./commandcode.js";
+import { SimExecutor } from "./sim.js";
 import { PROVIDERS } from "../providers/index.js";
 
 /**
@@ -27,6 +28,7 @@ const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
   cline: ClineExecutor,
   factory: FactoryExecutor,
   commandcode: CommandCodeExecutor,
+  sim: SimExecutor,
 };
 
 const cache = new Map<string, BaseExecutor>();
@@ -58,4 +60,5 @@ export { ZcodeExecutor } from "./zcode.js";
 export { ClineExecutor } from "./cline.js";
 export { FactoryExecutor } from "./factory.js";
 export { CommandCodeExecutor } from "./commandcode.js";
+export { SimExecutor } from "./sim.js";
 
