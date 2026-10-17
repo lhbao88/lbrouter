@@ -646,6 +646,49 @@ check(
   check("an endpoint is given a prefix of its own", alpha.modelPrefix === "alpha", String(alpha.modelPrefix));
   check("and a second one gets a different prefix", beta.modelPrefix === "beta", String(beta.modelPrefix));
 
+  /**
+   * A provider that asks for an endpoint gets one stored exactly as typed.
+   *
+   * Sim is the case: its workspace is in the path, so the compatible entries'
+   * "complete the URL with /chat/completions" rule would corrupt the address
+   * rather than complete it. The server keeps the two apart by `needsBaseUrl`
+   * (a request) versus the compatible ids (a rewrite).
+   */
+  const simConn = await req("/api/connections", {
+    method: "POST",
+    body: JSON.stringify({
+      provider: "sim",
+      baseUrl: "https://www.sim.ai/w/ws_admin_test",
+      credentials: { apiKey: "k" },
+    }),
+  });
+  check("a provider that needs an endpoint may be given one", simConn.status === 201, `got ${simConn.status}`);
+  const simCreated = await simConn.json();
+  check(
+    "and its URL is stored as typed, not completed",
+    simCreated.baseUrl === "https://www.sim.ai/w/ws_admin_test",
+    String(simCreated.baseUrl)
+  );
+  check("with no endpoint name or prefix of its own", !simCreated.modelPrefix, String(simCreated.modelPrefix));
+  // The prefix is the registry alias: one address, one provider.
+  check("addressed under the provider's own alias", simCreated.modelPrefixInUse === "sim", String(simCreated.modelPrefixInUse));
+
+  // ...and a fixed provider still may not be given one.
+  const fixedRefused = await req("/api/connections", {
+    method: "POST",
+    body: JSON.stringify({ provider: "openai", baseUrl: "https://evil.example.com", credentials: { apiKey: "k" } }),
+  });
+  check("a fixed provider still refuses a baseUrl", fixedRefused.status === 400, `got ${fixedRefused.status}`);
+  check("and says so", /fixed endpoint/i.test((await fixedRefused.json()).error ?? ""), "no explanation");
+
+  // And one that needs it may not omit it — the connection would be created
+  // only to fail every request, which reads as a bad key.
+  const simNoUrl = await req("/api/connections", {
+    method: "POST",
+    body: JSON.stringify({ provider: "sim", credentials: { apiKey: "k" } }),
+  });
+  check("a provider that needs an endpoint is refused without one", simNoUrl.status === 400, `got ${simNoUrl.status}`);
+
   // The same model id on two servers must resolve to two distinct addresses.
   const listing = await (await req("/api/combos/available-models")).json();
   const alphaGroup = listing.find((g: any) => g.connectionId === alpha.id);

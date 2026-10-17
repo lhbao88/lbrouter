@@ -411,18 +411,27 @@ admin.post("/connections", async (c) => {
     // and rejected everywhere else — a stray override would silently redirect a
     // real provider's traffic.
     const wantsCustomEndpoint = entry.id === "custom" || entry.id === "custom-anthropic";
+    /**
+     * A provider can ask for an endpoint without being a compatible entry, and
+     * the two are not the same thing: the compatible entries take *any* server,
+     * so their URL is completed with a protocol path, while a provider with a
+     * fixed API but an account-specific address (Sim's workspace) wants exactly
+     * what the user typed. `needsBaseUrl` is that request; `wantsCustomEndpoint`
+     * stays what decides whether the URL is rewritten.
+     */
+    const needsBaseUrl = entry.needsBaseUrl === true || wantsCustomEndpoint;
     let baseUrl = "";
-    if (wantsCustomEndpoint) {
+    if (needsBaseUrl) {
       if (!data.baseUrl) {
         return c.json(
           { error: `An endpoint URL is required for an ${entry.display.name} connection` },
           400
         );
       }
-      const normalised = normaliseEndpointUrl(
-        String(data.baseUrl),
-        entry.transport.format === "claude" ? "claude" : "openai"
-      );
+      const raw = String(data.baseUrl);
+      const normalised = wantsCustomEndpoint
+        ? normaliseEndpointUrl(raw, entry.transport.format === "claude" ? "claude" : "openai")
+        : validEndpointUrl(raw);
       if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
       baseUrl = normalised;
     } else if (data.baseUrl) {
@@ -1033,6 +1042,28 @@ function inferProxyType(url: string): Proxy["type"] {
  * ("…/v1") far more often than the full chat path, so complete it for them
  * rather than failing with a 404 on the first real request.
  */
+/**
+ * Check an endpoint URL without completing it with a path.
+ *
+ * For a provider whose API the registry already knows and whose URL carries
+ * account data — Sim's workspace is in the path — appending `/chat/completions`
+ * would corrupt the address rather than complete it. Only the shape is checked
+ * here, and the URL is kept exactly as given.
+ */
+function validEndpointUrl(input: string): string | { error: string } {
+  const raw = input.trim();
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { error: `"${raw}" is not a valid URL.` };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { error: `Endpoint must use http or https, not "${url.protocol.replace(":", "")}".` };
+  }
+  return raw;
+}
+
 function normaliseEndpointUrl(input: string, format: "openai" | "claude" = "openai"): string | { error: string } {
   const raw = input.trim();
   let url: URL;
