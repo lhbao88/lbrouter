@@ -686,8 +686,9 @@ export type CreditTxType = "topup" | "debit" | "adjustment" | "signup_grant";
 
 /**
  * One immutable entry in the credit ledger — the audit trail every balance change
- * flows through, and the seam a future payment gateway plugs into (a Stripe
- * webhook inserts a `topup` row and adjusts the wallet; nothing else changes).
+ * flows through. Online top-ups post the same kind of row a manual one does
+ * (see `creditPaymentOrder` in `userRepos.ts`); the only difference is the
+ * `ref`, which names the provider and the payment order.
  */
 export interface CreditTransaction {
   id: string;

@@ -185,6 +185,7 @@ function activateTab(name) {
   if (name === "catalog") loadCatalog();
   if (name === "users") loadUsers();
   if (name === "requests") loadTopupRequests();
+  if (name === "payments") loadPayments();
 
   // The usage poll runs only while its tab is on screen, so every tab change
   // re-checks it — including the one that left Usage behind; see the function.
@@ -3689,6 +3690,98 @@ async function resolveTopup(id, approve) {
     Modal.alert("Could not resolve", error.message);
   }
 }
+
+// ── Online payments (PayPal / Stripe / Waffo) ────────────────────────────────
+
+/**
+ * Each provider (live or not, and where its webhook must point), every checkout
+ * with what was promised, charged, credited and refunded, and the recent
+ * webhook deliveries with what each one did.
+ *
+ * The setup cards exist because a provider that is not configured is invisible
+ * everywhere else — the portal simply has one button fewer — and the delivery
+ * log because "I paid and nothing arrived" is answered by what the webhook did.
+ */
+async function loadPayments() {
+  const setupHost = document.getElementById("paymentSetup");
+  const listHost = document.getElementById("paymentsList");
+  let data;
+  try {
+    data = await apiGet("/payment-orders");
+  } catch (error) {
+    listHost.innerHTML = `<div class="empty-state">Could not load payments: ${Modal.escape(error.message)}</div>`;
+    return;
+  }
+
+  setupHost.innerHTML = data.providers.map((p) => `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h3>${Modal.escape(p.label)} ${p.configured
+            ? `<span class="badge badge-ok">Live</span>${p.mode === "test" ? ' <span class="badge badge-warn">Test mode</span>' : ""}`
+            : '<span class="badge">Not configured</span>'}</h3>
+          <div class="muted">Webhook URL: <span class="mono">${Modal.escape(p.webhookUrl)}</span></div>
+        </div>
+        <div class="card-actions">
+          <button class="btn btn-secondary btn-sm" onclick="copyText('${Modal.escape(p.webhookUrl)}', 'Webhook URL copied.')">Copy URL</button>
+        </div>
+      </div>
+      ${p.configured ? "" : `<p class="muted" style="font-size:12.5px">${Modal.escape(p.setupHint)} Credentials go in Settings → Payments.</p>`}
+    </div>`).join("");
+
+  const usd = (n) => `$${Number(n).toFixed(2)}`;
+  const badge = (o) => {
+    if (o.status === "paid") return '<span class="badge badge-ok">Paid</span>';
+    if (o.status === "refunded") {
+      return o.refundedUsd < o.creditedUsd
+        ? `<span class="badge badge-warn">Partly refunded</span>`
+        : '<span class="badge">Refunded</span>';
+    }
+    if (o.status === "failed") return '<span class="badge badge-err">Failed</span>';
+    if (o.status === "canceled") return '<span class="badge">Cancelled</span>';
+    // Past a day an open checkout was abandoned — the same rule the portal uses.
+    if (Date.now() - new Date(o.createdAt).getTime() > 86_400_000) return '<span class="badge">Not completed</span>';
+    if (o.status === "pending") return '<span class="badge badge-warn">Awaiting payment</span>';
+    return '<span class="badge">Started</span>';
+  };
+  const orders = data.orders.length
+    ? `<div class="table-wrap"><table class="log">
+        <thead><tr><th>When</th><th>User</th><th>Method</th><th>Credit</th><th>Charged</th><th>Credited</th><th>Refunded</th><th>Status</th></tr></thead>
+        <tbody>
+          ${data.orders.map((o) => `
+            <tr>
+              <td>${new Date(o.createdAt).toLocaleString()}</td>
+              <td>${Modal.escape(o.userEmail || o.userName || "—")}</td>
+              <td>${Modal.escape(o.provider)}${o.mode === "test" ? ' <span class="badge badge-warn">test</span>' : ""}</td>
+              <td>${usd(o.amountUsd)}</td>
+              <td>${o.charged ? `${Number(o.charged.amount).toFixed(2)} ${Modal.escape(o.charged.currency)}` : "—"}</td>
+              <td>${o.creditedUsd ? usd(o.creditedUsd) : "—"}</td>
+              <td>${o.refundedUsd ? usd(o.refundedUsd) : "—"}</td>
+              <td>${badge(o)}${o.error ? `<div class="muted" style="font-size:12px">${Modal.escape(o.error)}</div>` : ""}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table></div>`
+    : `<div class="empty-state"><h3>No online payments yet</h3><p>Checkouts started from the portal show up here, including ones that were abandoned or failed.</p></div>`;
+
+  const events = data.events.length
+    ? `<h3 style="margin:1.4rem 0 .6rem">Recent webhook deliveries</h3>
+      <div class="table-wrap"><table class="log">
+        <thead><tr><th>Received</th><th>Provider</th><th>Event</th><th>Outcome</th></tr></thead>
+        <tbody>
+          ${data.events.map((e) => `
+            <tr>
+              <td>${new Date(e.receivedAt).toLocaleString()}</td>
+              <td>${Modal.escape(e.provider)}${e.mode === "test" ? ' <span class="badge badge-warn">test</span>' : ""}</td>
+              <td class="mono">${Modal.escape(e.eventType)}</td>
+              <td>${Modal.escape(e.outcome || "—")}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table></div>`
+    : "";
+
+  listHost.innerHTML = orders + events;
+}
+window.loadPayments = loadPayments;
 
 // ── Boot ───────────────────────────────────────────────────────────────────
 

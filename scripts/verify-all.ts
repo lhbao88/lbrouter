@@ -37,6 +37,7 @@ const SCRIPTS = [
   "verify-admin",
   "verify-portal",
   "verify-smtp",
+  "verify-payments",
 ];
 
 /** Counts bare PASS/FAIL tokens, not whole lines: some scripts print "label: PASS". */

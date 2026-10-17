@@ -10,6 +10,7 @@ import { getSettings } from "./settings.js";
 import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
 import portal from "./api/portal.js";
+import payments from "./api/payments.js";
 import { pruneReplayState } from "./store/replayStore.js";
 import { installBilling } from "./store/userRepos.js";
 import { pruneEmailTokens, setLowBalanceMailHook } from "./store/userRepos.js";
@@ -46,6 +47,15 @@ app.get("/health", (c) => c.json({ status: "ok", version: "0.1.0" }));
 // instead of the admin bearer.
 app.route("/api/portal", portal);
 app.route("/v1", v1);
+
+/**
+ * Online payments, mounted before the admin router so that everything under
+ * /api/payments is answered here and never reaches the admin bearer check:
+ * webhooks authenticate with the provider's signature, the buyer routes with a
+ * portal session. The admin's own view of payments is /api/payment-orders.
+ */
+app.route("/api/payments", payments);
+
 app.route("/api", admin);
 
 /**

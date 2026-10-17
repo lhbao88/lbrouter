@@ -10,8 +10,8 @@
  *
  * All money is micro-USD integers (1 USD = 1_000_000). Every balance change goes
  * through {@link adjustWallet}, which writes a `credit_transactions` row in the
- * same transaction — so the ledger is always the sum of truth and a payment
- * gateway added later only inserts a `topup` row.
+ * same transaction — so the ledger is always the sum of truth, and the online
+ * top-up path (`creditPaymentOrder`) is just another caller of it.
  */
 import { randomBytes } from "node:crypto";
 import { getDb } from "./db.js";
@@ -1338,4 +1338,311 @@ export function resolveTopupRequest(
   });
   run();
   return getTopupRequest(id);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Online top-ups (payment provider checkouts)
+// ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Where a checkout stands. `created` → `pending` once the provider handed back a
+ * checkout URL; then `paid` (credited), `failed`/`canceled` (no money moved), or
+ * `refunded` (credited, then some or all of it taken back — `refundedMicros`
+ * says how much).
+ */
+export type PaymentStatus = "created" | "pending" | "paid" | "failed" | "canceled" | "refunded";
+
+export interface PaymentOrder {
+  id: string;
+  userId: string;
+  provider: string;
+  mode: "test" | "live";
+  /** Credit the buyer was promised at checkout, micro-USD. */
+  amountMicros: number;
+  currency: string;
+  status: PaymentStatus;
+  /** What the provider says was charged, in `chargedCurrency` (×1e6). Tax may make it exceed the credit. */
+  chargedMicros: number;
+  chargedCurrency: string | null;
+  /** Credit that reached the wallet. */
+  creditedMicros: number;
+  /** Credit taken back by refunds and reversals so far. */
+  refundedMicros: number;
+  sessionId: string | null;
+  checkoutUrl: string | null;
+  /** The provider's id for the payment: Stripe PaymentIntent, PayPal capture, Waffo order. */
+  extOrderId: string | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  paidAt: string | null;
+}
+
+function rowToPaymentOrder(row: any): PaymentOrder {
+  return {
+    id: row.id,
+    userId: row.userId,
+    provider: row.provider,
+    mode: row.mode === "test" ? "test" : "live",
+    amountMicros: row.amountMicros,
+    currency: row.currency,
+    status: row.status,
+    chargedMicros: row.chargedMicros ?? 0,
+    chargedCurrency: row.chargedCurrency ?? null,
+    creditedMicros: row.creditedMicros ?? 0,
+    refundedMicros: row.refundedMicros ?? 0,
+    sessionId: row.sessionId ?? null,
+    checkoutUrl: row.checkoutUrl ?? null,
+    extOrderId: row.extOrderId ?? null,
+    error: row.error ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    paidAt: row.paidAt ?? null,
+  };
+}
+
+/**
+ * Record a checkout before the provider is called.
+ *
+ * The row exists first so that whatever comes back — a checkout URL, an error,
+ * or a webhook that arrives faster than the HTTPS response — has something to
+ * attach to. A failure marks it `failed` with the reason rather than deleting
+ * it, because "we asked and it broke" is exactly what someone reconciling a
+ * payment wants to see.
+ */
+export function createPaymentOrder(input: {
+  userId: string;
+  provider: string;
+  mode: "test" | "live";
+  amountMicros: number;
+  currency: string;
+}): PaymentOrder {
+  const id = randomBytes(10).toString("hex");
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(`
+      INSERT INTO payment_orders (id, userId, provider, mode, amountMicros, currency, status, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, 'created', ?, ?)
+    `)
+    .run(id, input.userId, input.provider, input.mode, Math.round(input.amountMicros), input.currency, now, now);
+  return getPaymentOrder(id)!;
+}
+
+export function getPaymentOrder(id: string): PaymentOrder | null {
+  const row = getDb().prepare("SELECT * FROM payment_orders WHERE id = ?").get(id);
+  return row ? rowToPaymentOrder(row) : null;
+}
+
+/**
+ * The order a provider-side reference points at: its checkout session id, or
+ * its payment id (`extOrderId`). Refund events in particular often name only
+ * the payment, never anything of ours.
+ */
+export function findPaymentOrderByProviderRef(provider: string, ref: string): PaymentOrder | null {
+  const row = getDb()
+    .prepare(`
+      SELECT * FROM payment_orders
+       WHERE provider = ? AND (extOrderId = ? OR sessionId = ?)
+       ORDER BY createdAt DESC LIMIT 1
+    `)
+    .get(provider, ref, ref);
+  return row ? rowToPaymentOrder(row) : null;
+}
+
+export function getPaymentOrdersByUser(userId: string, limit = 50): PaymentOrder[] {
+  return (
+    getDb()
+      .prepare("SELECT * FROM payment_orders WHERE userId = ? ORDER BY createdAt DESC LIMIT ?")
+      .all(userId, limit) as any[]
+  ).map(rowToPaymentOrder);
+}
+
+/** Every order, newest first, for the admin payments view. */
+export function getAllPaymentOrders(limit = 200): PaymentOrder[] {
+  return (
+    getDb().prepare("SELECT * FROM payment_orders ORDER BY createdAt DESC LIMIT ?").all(limit) as any[]
+  ).map(rowToPaymentOrder);
+}
+
+/** How many checkouts a user has opened since a moment — the checkout rate limit reads it. */
+export function countPaymentOrdersSince(userId: string, sinceIso: string): number {
+  const row = getDb()
+    .prepare("SELECT COUNT(*) AS n FROM payment_orders WHERE userId = ? AND createdAt >= ?")
+    .get(userId, sinceIso) as any;
+  return row?.n ?? 0;
+}
+
+/** Attach the provider's checkout session to a row, or record why opening one failed. */
+export function markPaymentOrderSession(
+  id: string,
+  session: { sessionId: string; checkoutUrl: string; extOrderId?: string | null } | { error: string }
+): void {
+  const now = new Date().toISOString();
+  const db = getDb();
+  if ("error" in session) {
+    db.prepare(
+      "UPDATE payment_orders SET status = 'failed', error = ?, updatedAt = ? WHERE id = ? AND status = 'created'"
+    ).run(session.error.slice(0, 500), now, id);
+    return;
+  }
+  db.prepare(`
+    UPDATE payment_orders
+       SET sessionId = ?, checkoutUrl = ?, extOrderId = COALESCE(?, extOrderId), status = 'pending', updatedAt = ?
+     WHERE id = ? AND status = 'created'
+  `).run(session.sessionId, session.checkoutUrl, session.extOrderId ?? null, now, id);
+}
+
+/**
+ * Run `fn` in one SQLite transaction.
+ *
+ * Webhook handling records the delivery and applies it together: if applying
+ * throws, the record rolls back with it, so the provider's retry is processed
+ * rather than dropped as a duplicate.
+ */
+export function runInTransaction<T>(fn: () => T): T {
+  return getDb().transaction(fn)();
+}
+
+/**
+ * Remember one webhook delivery, once.
+ *
+ * Returns false when this `(provider, eventId)` was already stored — the caller
+ * then answers 200 without reprocessing, which is what makes provider retries
+ * harmless.
+ */
+export function recordPaymentEvent(
+  provider: string,
+  eventId: string,
+  eventType: string,
+  mode: string,
+  payload: string
+): boolean {
+  const changes = getDb()
+    .prepare(`
+      INSERT INTO payment_events (provider, eventId, eventType, mode, payload, receivedAt)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (provider, eventId) DO NOTHING
+    `)
+    .run(provider, eventId, eventType, mode, payload.slice(0, 20_000), new Date().toISOString()).changes;
+  return changes === 1;
+}
+
+/** Note what a recorded delivery did, for the admin's view of webhook traffic. */
+export function setPaymentEventOutcome(provider: string, eventId: string, orderId: string | null, outcome: string): void {
+  getDb()
+    .prepare("UPDATE payment_events SET orderId = ?, outcome = ? WHERE provider = ? AND eventId = ?")
+    .run(orderId, outcome.slice(0, 300), provider, eventId);
+}
+
+export interface PaymentEventSummary {
+  provider: string;
+  eventId: string;
+  eventType: string;
+  mode: string;
+  orderId: string | null;
+  outcome: string | null;
+  receivedAt: string;
+}
+
+/** Recent deliveries, newest first (payloads omitted — the admin view does not need them). */
+export function getRecentPaymentEvents(limit = 50): PaymentEventSummary[] {
+  return getDb()
+    .prepare(`
+      SELECT provider, eventId, eventType, mode, orderId, outcome, receivedAt
+        FROM payment_events ORDER BY receivedAt DESC LIMIT ?
+    `)
+    .all(limit) as PaymentEventSummary[];
+}
+
+/**
+ * Credit a payment exactly once.
+ *
+ * The state transition is an UPDATE whose `changes` count says whether *this*
+ * call won, and the wallet write happens in the same transaction only when it
+ * did — so two different confirmations of one payment (PayPal's capture
+ * response and its webhook; Stripe's intent and session events) credit once.
+ * `failed`/`canceled` may still turn into `paid`: a provider can confirm a
+ * payment after an earlier event made it look abandoned, and real money must
+ * not be ignored because of the order the events arrived in.
+ */
+export function creditPaymentOrder(
+  orderId: string,
+  payment: {
+    creditMicros: number;
+    chargedMicros: number;
+    chargedCurrency: string;
+    extOrderId: string | null;
+    paidAt: string;
+  }
+): boolean {
+  const db = getDb();
+  return db.transaction(() => {
+    const order = getPaymentOrder(orderId);
+    // Zero is allowed: a payment the operator discounted to nothing at the
+    // provider is still a completed payment, just one that buys no credit.
+    if (!order || payment.creditMicros < 0) return false;
+    const changed = db
+      .prepare(`
+        UPDATE payment_orders
+           SET status = 'paid', paidAt = ?, extOrderId = COALESCE(?, extOrderId),
+               creditedMicros = ?, chargedMicros = ?, chargedCurrency = ?, error = NULL, updatedAt = ?
+         WHERE id = ? AND status IN ('created', 'pending', 'failed', 'canceled')
+      `)
+      .run(
+        payment.paidAt,
+        payment.extOrderId,
+        Math.round(payment.creditMicros),
+        Math.round(payment.chargedMicros),
+        payment.chargedCurrency,
+        new Date().toISOString(),
+        orderId
+      ).changes;
+    if (changed !== 1) return false;
+    adjustWallet(order.userId, Math.round(payment.creditMicros), "topup", `payment:${order.provider}:${order.id}`);
+    return true;
+  })();
+}
+
+/**
+ * A checkout that ended without money moving. Only an open checkout can end
+ * this way; a provider repeating it about a paid order changes nothing.
+ */
+export function markPaymentOrderFailed(orderId: string, status: "failed" | "canceled", reason: string): boolean {
+  return (
+    getDb()
+      .prepare(`
+        UPDATE payment_orders SET status = ?, error = ?, updatedAt = ?
+         WHERE id = ? AND status IN ('created', 'pending')
+      `)
+      .run(status, reason.slice(0, 500), new Date().toISOString(), orderId).changes === 1
+  );
+}
+
+/**
+ * Take refunded credit back out of the wallet, up to a running total.
+ *
+ * `targetRefundedMicros` is how much of this order's credit should have been
+ * reversed *in total* once this refund is applied; only the difference from
+ * what was already reversed is debited, so a provider that reports refunds
+ * cumulatively (Stripe) and one that reports each refund (PayPal, Waffo) both
+ * reduce to the same call. Returns the micro-USD actually debited.
+ *
+ * The debit clamps at zero like every other one: credit the user already spent
+ * cannot be recovered from the wallet, and the ledger row names the refund so
+ * the shortfall is visible in the books rather than silently absorbed.
+ */
+export function refundPaymentOrder(orderId: string, targetRefundedMicros: number, ref: string): number {
+  const db = getDb();
+  return db.transaction(() => {
+    const order = getPaymentOrder(orderId);
+    if (!order || (order.status !== "paid" && order.status !== "refunded")) return 0;
+    const target = Math.min(Math.round(targetRefundedMicros), order.creditedMicros);
+    const delta = target - order.refundedMicros;
+    if (delta <= 0) return 0;
+    db.prepare(
+      "UPDATE payment_orders SET status = 'refunded', refundedMicros = ?, updatedAt = ? WHERE id = ?"
+    ).run(target, new Date().toISOString(), orderId);
+    adjustWallet(order.userId, -delta, "adjustment", ref);
+    return delta;
+  })();
 }

@@ -216,6 +216,118 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
 
+  // ── Payments ──────────────────────────────────────────────────────────────
+  // Each provider is switched on by its credentials alone, and every change
+  // applies on the next request. Secrets are write-only (the form gets the mask
+  // back). The admin Payments tab shows each provider's webhook URL and status.
+  {
+    key: "paymentCreditPacks",
+    label: "Credit packs",
+    help: "The amounts users can buy, in USD, comma-separated ($1–$10,000, up to eight). Each becomes a button in the portal's Add funds dialog; the wallet receives the full amount.",
+    type: "string",
+    default: "10,25,50,100,250",
+    placeholder: "10,25,50,100,250",
+    group: "Payments",
+  },
+  {
+    key: "waffoMerchantId",
+    label: "Waffo merchant ID",
+    help: "From pancake.waffo.ai. With the private key and product ID below, this turns on Waffo checkout (cards, Apple Pay, Google Pay), with Waffo as merchant of record.",
+    type: "string",
+    default: "",
+    placeholder: "MER_…",
+    group: "Payments",
+  },
+  {
+    key: "waffoPrivateKey",
+    label: "Waffo private key",
+    help: "The RSA private key (PEM) registered with Waffo; every request is signed with it. Paste it whole — line breaks may be lost and are restored.",
+    type: "string",
+    default: "",
+    placeholder: "-----BEGIN PRIVATE KEY-----",
+    secret: true,
+    group: "Payments",
+  },
+  {
+    key: "waffoProductId",
+    label: "Waffo product ID",
+    help: "One one-time product created in the Waffo dashboard (e.g. \"API credit\"). Each checkout sells it at the chosen pack's price, so its own price does not matter.",
+    type: "string",
+    default: "",
+    placeholder: "PROD_…",
+    group: "Payments",
+  },
+  {
+    key: "waffoEnvironment",
+    label: "Waffo environment",
+    help: "The environment the key above belongs to. Test charges nothing; a test payment is never credited to a live order.",
+    type: "select",
+    default: "live",
+    options: [
+      { value: "live", label: "Live" },
+      { value: "test", label: "Test" },
+    ],
+    group: "Payments",
+  },
+  {
+    key: "paypalClientId",
+    label: "PayPal client ID",
+    help: "developer.paypal.com → Apps & Credentials → your REST app's client ID. With the secret below, this turns on PayPal checkout.",
+    type: "string",
+    default: "",
+    placeholder: "A…",
+    group: "Payments",
+  },
+  {
+    key: "paypalClientSecret",
+    label: "PayPal client secret",
+    help: "The REST app's secret.",
+    type: "string",
+    default: "",
+    secret: true,
+    group: "Payments",
+  },
+  {
+    key: "paypalMode",
+    label: "PayPal mode",
+    help: "Sandbox takes the credentials of a sandbox app and moves no real money.",
+    type: "select",
+    default: "live",
+    options: [
+      { value: "live", label: "Live" },
+      { value: "sandbox", label: "Sandbox" },
+    ],
+    group: "Payments",
+  },
+  {
+    key: "paypalWebhookId",
+    label: "PayPal webhook ID",
+    help: "The ID PayPal shows for the webhook you add to the app (URL on the admin Payments tab). Needed to verify PayPal's notifications: without it, refunds are not taken back and a buyer who never returns from PayPal is not charged.",
+    type: "string",
+    default: "",
+    placeholder: "WH-…",
+    group: "Payments",
+  },
+  {
+    key: "stripeSecretKey",
+    label: "Stripe secret key",
+    help: "dashboard.stripe.com → Developers → API keys. sk_test_… moves no real money; sk_live_… does. Turns on Stripe checkout.",
+    type: "string",
+    default: "",
+    placeholder: "sk_live_…",
+    secret: true,
+    group: "Payments",
+  },
+  {
+    key: "stripeWebhookSecret",
+    label: "Stripe webhook secret",
+    help: "The signing secret (whsec_…) of the webhook endpoint you add in Stripe (URL on the admin Payments tab). Without it no Stripe payment is credited.",
+    type: "string",
+    default: "",
+    placeholder: "whsec_…",
+    secret: true,
+    group: "Payments",
+  },
   // ── Email (SMTP) ────────────────────────────────────────────────────────────
   {
     key: "smtpHost",
@@ -290,6 +402,7 @@ export const SETTING_DEFS: SettingDef[] = [
     placeholder: "support@example.com",
     group: "Email (SMTP)",
   },
+
 ];
 
 const DEFS_BY_KEY = new Map(SETTING_DEFS.map((def) => [def.key, def]));
@@ -322,6 +435,23 @@ export interface Settings {
   smtpFrom: string;
   brandName: string;
   supportEmail: string;
+  /**
+   * Payment provider credentials. These live here rather than in the
+   * environment because they are the one setting an operator must be able to
+   * add *and test* without taking the server down: a wrong key simply leaves
+   * that provider switched off until it is fixed.
+   */
+  waffoMerchantId: string;
+  waffoPrivateKey: string;
+  waffoEnvironment: string;
+  waffoProductId: string;
+  paypalClientId: string;
+  paypalClientSecret: string;
+  paypalWebhookId: string;
+  paypalMode: string;
+  stripeSecretKey: string;
+  stripeWebhookSecret: string;
+  paymentCreditPacks: string;
 }
 
 /**
@@ -441,6 +571,20 @@ export function getSettings(): Settings {
     smtpFrom: readString("smtpFrom"),
     brandName: readString("brandName"),
     supportEmail: readString("supportEmail"),
+    // A stored setting wins; an unset one falls back to the environment, so an
+    // install that configures payments from `.env` (and never opens the form)
+    // keeps working exactly as documented.
+    waffoMerchantId: readString("waffoMerchantId", process.env.WAFFO_MERCHANT_ID),
+    waffoPrivateKey: readString("waffoPrivateKey", process.env.WAFFO_PRIVATE_KEY),
+    waffoEnvironment: readSelect("waffoEnvironment", process.env.WAFFO_ENVIRONMENT === "test" ? "test" : "live"),
+    waffoProductId: readString("waffoProductId", process.env.WAFFO_PRODUCT_ID),
+    paypalClientId: readString("paypalClientId", process.env.PAYPAL_CLIENT_ID),
+    paypalClientSecret: readString("paypalClientSecret", process.env.PAYPAL_CLIENT_SECRET),
+    paypalWebhookId: readString("paypalWebhookId", process.env.PAYPAL_WEBHOOK_ID),
+    paypalMode: readSelect("paypalMode", process.env.PAYPAL_MODE === "sandbox" ? "sandbox" : "live"),
+    stripeSecretKey: readString("stripeSecretKey", process.env.STRIPE_SECRET_KEY),
+    stripeWebhookSecret: readString("stripeWebhookSecret", process.env.STRIPE_WEBHOOK_SECRET),
+    paymentCreditPacks: readString("paymentCreditPacks", process.env.PAYMENT_CREDIT_PACKS),
   };
 
   cache = { value, at: Date.now() };
@@ -452,9 +596,9 @@ export function getSettings(): Settings {
  * one of the declared options — the same defensive stance `readNumber` takes
  * for a range that shrank under a value written before it.
  */
-function readSelect(key: keyof Settings): string {
+function readSelect(key: keyof Settings, env: string = ""): string {
   const def = DEFS_BY_KEY.get(key)!;
-  const fallback = def.default as string;
+  const fallback = env && (def.options ?? []).some((o) => o.value === env) ? env : (def.default as string);
   const stored = getSetting<unknown>(key, fallback);
   return (def.options ?? []).some((o) => o.value === stored)
     ? (stored as string)
@@ -465,9 +609,9 @@ function readSelect(key: keyof Settings): string {
  * Read one string setting, falling back to the default when nothing (or a
  * non-string) is stored.
  */
-function readString(key: keyof Settings): string {
+function readString(key: keyof Settings, env: string | undefined = ""): string {
   const def = DEFS_BY_KEY.get(key)!;
-  const fallback = def.default as string;
+  const fallback = (env ?? "").trim() || (def.default as string);
   const stored = getSetting<unknown>(key, fallback);
   return typeof stored === "string" ? stored : fallback;
 }

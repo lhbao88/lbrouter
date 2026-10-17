@@ -68,6 +68,73 @@ DATA_DIR=/opt/brouter/data
   restarts and deploys too — a container with an ephemeral `DATA_DIR` will fail
   every agent's second turn.
 
+### 3b. Online top-ups (optional)
+
+Portal users can buy credit through Waffo, PayPal or Stripe. Enter the
+credentials in the dashboard's **Settings → Payments**: each provider is switched
+on by its own fields and applies on the next request, with no restart. A
+provider with no credentials does not appear in the portal, and the "ask the
+operator for credit" flow stays available either way.
+
+The dashboard's **Payments** tab shows each provider's status and the exact
+webhook URL to register with it (`https://<PUBLIC_URL>/api/payments/<provider>/webhook`).
+Subscribe each webhook to these events:
+
+| Provider | Events |
+| --- | --- |
+| Waffo | `order.completed`, `refund.succeeded` |
+| PayPal | `CHECKOUT.ORDER.APPROVED`, `PAYMENT.CAPTURE.COMPLETED`, `PAYMENT.CAPTURE.DENIED`, `PAYMENT.CAPTURE.REFUNDED`, `PAYMENT.CAPTURE.REVERSED` |
+| Stripe | `checkout.session.completed`, `checkout.session.expired`, `payment_intent.succeeded`, `charge.refunded` |
+
+Per provider:
+
+- **Waffo** (merchant of record — Waffo handles sales tax and compliance): create
+  a store and **one** one-time product such as "API credit" at
+  pancake.waffo.ai. Its price does not matter: every checkout sets the amount of
+  the pack the buyer chose. Enter the merchant ID, the RSA private key and that
+  product ID, and set the environment to the one the key belongs to.
+- **PayPal**: a REST app's client ID and secret (sandbox app + "Sandbox" mode to
+  test). The webhook ID is needed to verify PayPal's notifications; without it,
+  payments are still credited when the buyer returns to the portal, but refunds
+  are not taken back.
+- **Stripe**: the secret key (`sk_test_…` to test) and the webhook's signing
+  secret (`whsec_…`) — without the latter no Stripe payment is credited.
+
+The same fields can come from `.env` instead (a value saved in Settings wins):
+
+```
+WAFFO_MERCHANT_ID=MER_...
+WAFFO_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
+WAFFO_PRODUCT_ID=PROD_...
+WAFFO_ENVIRONMENT=live                # or test
+PAYPAL_CLIENT_ID=...
+PAYPAL_CLIENT_SECRET=...
+PAYPAL_WEBHOOK_ID=WH-...
+PAYPAL_MODE=live                      # or sandbox
+STRIPE_SECRET_KEY=sk_live_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+PAYMENT_CREDIT_PACKS=10,25,50,100,250 # amounts offered, USD
+```
+
+How the money moves:
+
+- The buyer picks a pack; the server opens the checkout at the pack's price
+  (the browser only names the pack) and records the order **before** calling
+  the provider.
+- Credit moves only on the provider's word: a webhook whose signature checks
+  out (Waffo: RSA, Stripe: HMAC, PayPal: PayPal's verification API), or PayPal's
+  own answer to a capture. Coming back from the checkout page proves nothing.
+- Each delivery is recorded and applied in one transaction, so retries and
+  duplicates change nothing, while a delivery that failed half-way is processed
+  again on the provider's retry. One payment cannot credit twice.
+- The wallet receives the pack amount; tax a provider adds is not credit. A
+  refund takes back the matching share of the credit (half the charge, half the
+  credit), clamped at what the user has left.
+- `PUBLIC_URL` must be the public **https** origin: it is where buyers are sent
+  back to, and Waffo refuses a non-https return address.
+- PayPal and Stripe sell your prepaid credit as you, so your own terms, refund
+  policy and tax obligations apply; Waffo sells as merchant of record.
+
 ### 4. Start under PM2
 
 ```bash

@@ -128,7 +128,80 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 17");
   }
 
+  if (version < 18) {
+    console.log("Running migration 018...");
+    migration018(db);
+    db.pragma("user_version = 18");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
+}
+
+/**
+ * Online top-ups: one row per checkout a payment provider was asked to open,
+ * and one row per webhook delivery a provider sent.
+ *
+ * `payment_orders` is written *before* the provider is called, so a payment can
+ * never arrive for a checkout this server has no record of. It carries what the
+ * buyer was promised (`amountMicros` of credit), what the provider says was
+ * charged (`chargedMicros` in `chargedCurrency` — tax may make it larger), what
+ * reached the wallet (`creditedMicros`) and what has since been taken back
+ * (`refundedMicros`, which partial refunds accumulate). `extOrderId` is the
+ * provider's id for the payment (Stripe PaymentIntent, PayPal capture, Waffo
+ * order); refunds often name only that id, and the unique index keeps one
+ * provider payment from ever being booked to two orders.
+ *
+ * `payment_events` records every verified delivery by the provider's own event
+ * id, in the same transaction that applies it — so a retry of an event that was
+ * applied is a no-op, and a retry of one whose processing failed is processed
+ * again. `outcome` says what the delivery did ("credited …", "no order
+ * matched …"), which is the first thing an operator needs when a buyer says
+ * they paid and nothing arrived.
+ *
+ * `provider` is free text so a provider can be added without a migration;
+ * `mode` ("test"/"live") is captured per row because a test-mode event must
+ * never be credited to a live order.
+ */
+function migration018(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS payment_orders (
+      id TEXT PRIMARY KEY,
+      userId TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'live',
+      amountMicros INTEGER NOT NULL,
+      currency TEXT NOT NULL DEFAULT 'USD',
+      status TEXT NOT NULL DEFAULT 'created',
+      chargedMicros INTEGER NOT NULL DEFAULT 0,
+      chargedCurrency TEXT,
+      creditedMicros INTEGER NOT NULL DEFAULT 0,
+      refundedMicros INTEGER NOT NULL DEFAULT 0,
+      sessionId TEXT,
+      checkoutUrl TEXT,
+      extOrderId TEXT,
+      error TEXT,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL,
+      paidAt TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_payment_orders_user ON payment_orders(userId, createdAt);
+    CREATE INDEX IF NOT EXISTS idx_payment_orders_session ON payment_orders(provider, sessionId);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_orders_ext ON payment_orders(provider, extOrderId)
+      WHERE extOrderId IS NOT NULL AND extOrderId <> '';
+
+    CREATE TABLE IF NOT EXISTS payment_events (
+      provider TEXT NOT NULL,
+      eventId TEXT NOT NULL,
+      eventType TEXT NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'live',
+      orderId TEXT,
+      outcome TEXT,
+      payload TEXT NOT NULL,
+      receivedAt TEXT NOT NULL,
+      PRIMARY KEY (provider, eventId)
+    );
+    CREATE INDEX IF NOT EXISTS idx_payment_events_received ON payment_events(receivedAt);
+  `);
 }
 
 /**

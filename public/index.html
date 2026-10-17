@@ -56,6 +56,7 @@
     <button class="tab" data-tab="catalog">Catalog</button>
     <button class="tab" data-tab="users">Users</button>
     <button class="tab" data-tab="requests">Requests</button>
+    <button class="tab" data-tab="payments">Payments</button>
     <button class="tab" data-tab="proxies">Proxies</button>
     <button class="tab" data-tab="usage">Usage</button>
   </nav>
@@ -151,6 +152,20 @@
         </div>
       </div>
       <div id="requestsList" class="cards"></div>
+    </section>
+
+    <section id="tab-payments" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Online payments</h2>
+          <p class="panel-sub">Checkouts opened through PayPal, Stripe and Waffo, and what happened to each. Credit moves only when the provider confirms the payment; nothing here can change a wallet.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-sm" onclick="loadPayments()">Refresh</button>
+        </div>
+      </div>
+      <div id="paymentSetup" class="cards"></div>
+      <div id="paymentsList" class="cards" style="margin-top:1rem"></div>
     </section>
 
     <section id="tab-proxies" class="panel">

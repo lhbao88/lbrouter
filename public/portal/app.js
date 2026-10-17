@@ -97,6 +97,8 @@ const state = {
   authMode: "login", // "login" | "register"
   // A referral code captured from the /#ref= link, replayed at register.
   pendingReferral: "",
+  // Online top-up options (GET /payments/providers); null until loaded.
+  payments: null,
 };
 
 // ── API ──────────────────────────────────────────────────────────────────
@@ -1032,6 +1034,7 @@ window.addEventListener("hashchange", () => {
 
 async function bootApp() {
   await loadMeta();
+  await loadPaymentOptions();
   try {
     state.me = await api("GET", "/me");
   } catch (err) {
@@ -1964,6 +1967,7 @@ async function renderWallet(target) {
       })}
     </div>
 
+    <div class="panel" id="paymentsPanel"></div>
     <div class="panel" id="topupPanel"></div>
 
     <div class="panel">
@@ -1974,6 +1978,7 @@ async function renderWallet(target) {
       </table>
     </div>
   `;
+  renderPaymentOrders();
   renderTopupRequests();
 }
 
@@ -2034,6 +2039,16 @@ async function renderTopupRequests() {
 }
 
 window.openTopupRequest = function () {
+  // Online payment is the primary path when this install can take one; the
+  // "ask the operator" form stays one click away inside it (and is the only
+  // path otherwise), because some buyers have no card and some operators run
+  // on bank transfer.
+  if (state.payments?.enabled) openCheckoutDialog();
+  else openOperatorRequest();
+};
+
+/** Ask the operator for credit: a request they approve or decline by hand. */
+function openOperatorRequest() {
   // Amounts offered relative to what this account actually spends, so the
   // default is a sensible number of days rather than a round figure that may be
   // a week or a year of usage.
@@ -2065,7 +2080,207 @@ window.openTopupRequest = function () {
       renderView("wallet");
     },
   });
-};
+}
+
+// ── Online payment ───────────────────────────────────────────────────────
+
+/**
+ * A call to the payment routes, which live beside the portal API rather than
+ * under it (`/api/payments`, not `/api/portal`). Resolves to `{ ok, data }`.
+ */
+async function paymentApi(method, path, body) {
+  const headers = {};
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch(`/api/payments${path}`, {
+    method,
+    headers,
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
+}
+
+/**
+ * What this install can take money with, loaded at boot. An install with no
+ * provider configured answers `{ enabled: false }`, and the portal behaves
+ * exactly as it did before online payments existed.
+ */
+async function loadPaymentOptions() {
+  try {
+    const { ok, data } = await paymentApi("GET", "/providers");
+    state.payments = ok && data ? data : { enabled: false };
+  } catch {
+    state.payments = { enabled: false };
+  }
+}
+
+/**
+ * Choose an amount and a provider, then leave for the provider's checkout.
+ *
+ * Only `{ provider, packId }` is sent; the server prices the checkout from its
+ * own pack list, so nothing in this form can change what is charged or what is
+ * credited.
+ */
+function openCheckoutDialog() {
+  // A pack no live provider can take (under every minimum) is not offered.
+  const packs = (state.payments?.packs || []).filter((p) => p.providers.some((x) => !x.unavailableReason));
+  const chosen = packs.find((p) => p.recommended) || packs[0];
+  if (!chosen) {
+    openOperatorRequest();
+    return;
+  }
+
+  const methodsFor = (packId) => {
+    const pack = packs.find((p) => p.id === packId);
+    const first = pack?.providers.find((p) => !p.unavailableReason);
+    return (pack?.providers || []).map((p) => `
+      <label class="pay-method${p.unavailableReason ? " disabled" : ""}">
+        <input type="radio" name="mProvider" value="${esc(p.id)}" ${p.unavailableReason ? "disabled" : ""} ${p === first ? "checked" : ""}>
+        <span>${esc(p.label)}</span>
+        ${p.unavailableReason ? `<span class="muted">${esc(p.unavailableReason)}</span>` : ""}
+      </label>`).join("");
+  };
+
+  modal({
+    title: "Add funds",
+    sub: "Pay online and the credit lands on your wallet as soon as the payment provider confirms it — usually within seconds.",
+    fields: `
+      <div class="field">
+        <span>Credit to buy (USD)</span>
+        <div class="topup-presets" id="mPacks">
+          ${packs.map((p) => `<button type="button" class="btn btn-sm pack-btn${p === chosen ? " active" : ""}" data-pack="${esc(p.id)}">${esc(p.label)}</button>`).join("")}
+        </div>
+        <div class="field-note muted">Any tax the provider adds is shown on its page; your wallet receives the full amount chosen.</div>
+      </div>
+      <div class="field"><span>Pay with</span><div id="mMethods">${methodsFor(chosen.id)}</div></div>
+      <p class="pay-alt">Can't pay online? <button type="button" class="pay-alt-link" id="mAskOperator">Ask the operator for credit</button></p>`,
+    confirmLabel: "Continue to payment",
+    onConfirm: async () => {
+      const provider = document.querySelector('input[name="mProvider"]:checked')?.value;
+      const packId = document.querySelector("#mPacks .pack-btn.active")?.dataset.pack;
+      if (!provider || !packId) throw new Error("Choose an amount and a payment method.");
+      const { ok, data } = await paymentApi("POST", "/checkout", { provider, packId });
+      if (!ok || !data?.checkoutUrl) throw new Error(data?.error || "Could not start the payment.");
+      closeModal();
+      location.href = data.checkoutUrl;
+    },
+  });
+
+  for (const button of document.querySelectorAll("#mPacks .pack-btn")) {
+    button.addEventListener("click", () => {
+      document.querySelectorAll("#mPacks .pack-btn").forEach((b) => b.classList.remove("active"));
+      button.classList.add("active");
+      $("#mMethods").innerHTML = methodsFor(button.dataset.pack);
+    });
+  }
+
+  // Asking the operator stays one click away for buyers who cannot pay online.
+  $("#mAskOperator").addEventListener("click", () => {
+    closeModal();
+    openOperatorRequest();
+  });
+}
+
+/**
+ * Read — and remove — the `?payment=` a provider sent the buyer back with,
+ * pointing the portal at the wallet tab before it paints.
+ */
+function takePaymentReturn() {
+  const params = new URLSearchParams(location.search);
+  const outcome = params.get("payment");
+  if (!outcome) return null;
+  history.replaceState(null, "", `${location.pathname}#wallet`);
+  return { outcome, orderId: params.get("order") || "" };
+}
+
+/**
+ * Report how a checkout ended.
+ *
+ * Coming back proves nothing, so nothing is concluded from it: the server is
+ * asked what the order's state is, and asked again for a while, because the
+ * provider's confirmation may still be on its way. A PayPal order has moved no
+ * money until it is captured, so for one of those the server is asked to
+ * capture first — which it does only with PayPal's confirmation.
+ */
+async function reportPaymentReturn({ outcome, orderId }) {
+  if (outcome === "cancel") {
+    toast("Payment cancelled — nothing was charged.");
+    return;
+  }
+  if (!orderId) return;
+
+  let { ok, data } = await paymentApi("GET", `/orders/${encodeURIComponent(orderId)}`);
+  if (!ok || !data) return;
+  if (data.provider === "paypal" && data.status === "pending") {
+    toast("Confirming your PayPal payment…");
+    const captured = await paymentApi("POST", `/paypal/${encodeURIComponent(orderId)}/capture`);
+    if (!captured.ok && captured.data?.error) toast(captured.data.error, true);
+    if (captured.data?.status) data = captured.data;
+  } else if (data.status === "pending" || data.status === "created") {
+    toast("Waiting for the payment provider to confirm…");
+  }
+
+  // About forty seconds: a card confirms almost at once, and a slow webhook
+  // gets the benefit of the doubt.
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (data.status === "paid" || data.status === "refunded") {
+      toast(`${usd(data.creditedUsd)} added to your balance.`);
+      refreshRailSummary();
+      if (currentView === "wallet") renderView("wallet");
+      return;
+    }
+    if (data.status === "failed" || data.status === "canceled") {
+      toast("The payment did not go through — nothing was charged.", true);
+      if (currentView === "wallet") renderView("wallet");
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    ({ ok, data } = await paymentApi("GET", `/orders/${encodeURIComponent(orderId)}`));
+    if (!ok || !data) return;
+  }
+  toast("Still waiting on the payment provider — the credit will appear here as soon as they confirm it.", true);
+}
+
+/** The buyer's own checkouts, above the top-up requests on the Wallet tab. */
+async function renderPaymentOrders() {
+  const panel = $("#paymentsPanel");
+  if (!panel) return;
+  const { ok, data: orders } = await paymentApi("GET", "/orders").catch(() => ({ ok: false }));
+  if (!ok || !Array.isArray(orders) || !orders.length) {
+    panel.remove();
+    return;
+  }
+
+  const DAY = 86_400_000;
+  // The health pill's look with the payment's own words; `statusPill` would
+  // label a paid order "Healthy".
+  const pill = (cls, label) => `<span class="status status-${cls}"><span class="status-dot"></span>${esc(label)}</span>`;
+  const describe = (o) => {
+    if (o.status === "paid") return pill("ok", "Paid");
+    if (o.status === "refunded") {
+      return pill("idle", o.refundedUsd < o.creditedUsd ? `Partly refunded (${usd(o.refundedUsd)})` : "Refunded");
+    }
+    if (o.status === "failed") return pill("err", "Failed");
+    if (o.status === "canceled") return pill("idle", "Cancelled");
+    // A checkout left open past a day was abandoned, whatever the provider's
+    // own expiry says; calling it "awaiting payment" forever would be wrong.
+    if (Date.now() - new Date(o.createdAt).getTime() > DAY) return pill("idle", "Not completed");
+    return pill("warn", "Awaiting payment");
+  };
+  const providerLabel = (id) => ({ waffo: "Card (Waffo)", paypal: "PayPal", stripe: "Card (Stripe)" }[id] || id);
+
+  panel.innerHTML = `
+    <div class="panel-title">Online payments</div>
+    <table class="tbl"><thead><tr><th>When</th><th>Method</th><th class="num">Credit</th><th>Status</th></tr></thead><tbody>
+      ${orders.map((o) => `
+        <tr>
+          <td>${relTime(o.createdAt)}</td>
+          <td>${esc(providerLabel(o.provider))}</td>
+          <td class="num">${usd(o.amountUsd)}</td>
+          <td>${describe(o)}</td>
+        </tr>`).join("")}
+    </tbody></table>`;
+}
 
 // ── Settings (account) ─────────────────────────────────────────────────────
 
@@ -2288,6 +2503,10 @@ window.closeModal = closeModal;
     return;
   }
 
+  // A payment provider sending the buyer back lands on /?payment=…; take that
+  // off the URL now, so a reload cannot report the same checkout twice.
+  const paymentReturn = takePaymentReturn();
+
   // A referral link is /#ref=<code>: capture it, switch to the register view,
   // and replay it when the account is created. Stored before auth so it survives
   // even if the visitor already has a session (they may register a second time).
@@ -2322,7 +2541,13 @@ window.closeModal = closeModal;
     $("#landing").classList.add("hidden");
     $("#auth").classList.add("hidden");
     $("#app").classList.remove("hidden");
-    bootApp();
+    await bootApp();
+    if (paymentReturn) await reportPaymentReturn(paymentReturn);
+  } else if (paymentReturn) {
+    // Signed out while at the provider (or returned in another browser): the
+    // order is waiting on the Wallet tab after sign-in.
+    showAuth("login");
+    toast("Sign in to see whether your payment went through.");
   } else if (state.pendingReferral && state.meta?.referralEnabled) {
     // An invite link jumps straight to sign-up rather than the landing.
     showAuth("register");

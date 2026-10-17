@@ -66,11 +66,15 @@ import {
   getTopupRequest,
   resolveTopupRequest,
   countPendingTopups,
+  getAllPaymentOrders,
+  getRecentPaymentEvents,
   getReferralStats,
   usdToMicros,
   microsToUsd,
 } from "../store/userRepos.js";
 import { sendTest, sendTopupResolved, sendBroadcast } from "../services/mailer.js";
+import { allPaymentProviders } from "../payments/index.js";
+import { webhookUrl } from "../payments/http.js";
 
 const admin = new Hono();
 
@@ -1812,8 +1816,8 @@ admin.patch("/users/:id", async (c) => {
  * Manual credit top-up or adjustment (phase-1 billing).
  *
  * `amountUsd` may be negative to claw back credit. Every change flows through the
- * ledger, so a future payment gateway posting a `topup` row is the same operation
- * with a different `type`.
+ * ledger, so a gateway-posted top-up (see `creditPaymentOrder`) is the same
+ * operation with a different `ref`.
  */
 admin.post("/users/:id/credit", async (c) => {
   const id = c.req.param("id");
@@ -1887,6 +1891,52 @@ admin.post("/topup-requests/:id/resolve", async (c) => {
   }
 
   return c.json(topupView(resolved));
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Online payments (PayPal / Stripe / Waffo checkouts)
+// ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What the operator needs to set up and reconcile online payments: each
+ * provider with whether it is live and where its webhook must point, every
+ * checkout with what was promised, charged, credited and refunded, and the
+ * recent webhook deliveries with what each one did. Read-only — nothing here
+ * moves credit; the user's ledger stays the single place that does.
+ */
+admin.get("/payment-orders", (c) => {
+  return c.json({
+    providers: allPaymentProviders().map((p) => ({
+      id: p.info.id,
+      label: p.info.label,
+      configured: p.isConfigured(),
+      mode: p.mode(),
+      webhookUrl: webhookUrl(p.info.id),
+      setupHint: p.info.setupHint,
+    })),
+    orders: getAllPaymentOrders(200).map((o) => {
+      const user = getUserById(o.userId);
+      return {
+        id: o.id,
+        provider: o.provider,
+        mode: o.mode,
+        status: o.status,
+        userEmail: user?.email ?? null,
+        userName: user?.displayName ?? null,
+        amountUsd: microsToUsd(o.amountMicros),
+        // In the currency the provider charged, which tax or conversion may make
+        // differ from the credit.
+        charged: o.chargedCurrency ? { amount: o.chargedMicros / 1_000_000, currency: o.chargedCurrency } : null,
+        creditedUsd: microsToUsd(o.creditedMicros),
+        refundedUsd: microsToUsd(o.refundedMicros),
+        extOrderId: o.extOrderId,
+        error: o.error,
+        createdAt: o.createdAt,
+        paidAt: o.paidAt,
+      };
+    }),
+    events: getRecentPaymentEvents(50),
+  });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────
