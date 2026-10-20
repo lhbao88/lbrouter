@@ -683,12 +683,22 @@ table.log td.num { text-align: right; font-variant-numeric: tabular-nums; white-
    row is the signature of a miss and is muted, so the two read apart at a
    glance without a legend. */
 table.log td.cache-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A pill, not a trailing word: with only a 3px margin and the cell's own
+   colour, `237,952read` read as one run of text rather than a count and its
+   label. The tag also has to override the cell colour — a hit is green, and
+   inherited it made the label look like part of the number. */
 table.log td.cache-cell .cache-tag {
-  margin-left: 3px;
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--border);
+  color: var(--text-dim);
   font-size: 9.5px;
+  font-weight: 600;
+  line-height: 15px;
   text-transform: uppercase;
   letter-spacing: 0.3px;
-  color: var(--text-faint);
 }
 table.log td.cache-hit { color: var(--ok, #3fb950); }
 table.log td.cache-miss { color: var(--warn, #d29922); }
