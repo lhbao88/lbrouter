@@ -3137,16 +3137,28 @@ async function loadUsage({ silent = false } = {}) {
     ]);
 
     const t = summary.totals;
-    // Cache reads are prompt tokens the upstream served from its prompt cache —
-    // billed at a fraction of a fresh read — so they are the visible saving, and
-    // shown apart from the fresh token total rather than folded into it.
+    /**
+     * The token cards break the total down the way the bill does: fresh input,
+     * cache read, cache write, output. A single "tokens" figure hid the only
+     * number that shows whether caching is working — the share of input that
+     * came from the cache — so the hit rate is computed here and shown as its
+     * own card.
+     */
     const cacheRead = t.cacheReadTokens || 0;
+    const cacheWrite = t.cacheWriteTokens || 0;
+    const freshIn = t.promptTokens || 0;
+    const outTokens = t.completionTokens || 0;
+    const inputTotal = freshIn + cacheRead;
+    const hitRate = inputTotal > 0 ? Math.round((cacheRead / inputTotal) * 100) : 0;
     document.getElementById("usageSummary").innerHTML = `
       <div class="usage-stat"><b>${t.requests}</b><span>requests</span></div>
       <div class="usage-stat"><b>${t.requests ? Math.round((t.successes / t.requests) * 100) : 0}%</b><span>success rate</span></div>
       <div class="usage-stat"><b>${t.avgLatencyMs}ms</b><span>avg latency</span></div>
-      <div class="usage-stat"><b>${(t.promptTokens + t.completionTokens).toLocaleString()}</b><span>tokens</span></div>
-      <div class="usage-stat" title="Prompt tokens served from the upstream's prompt cache — billed far cheaper than a fresh read."><b>${cacheRead.toLocaleString()}</b><span>cached tokens</span></div>
+      <div class="usage-stat" title="Input tokens billed at the full rate — everything the upstream did not serve from its cache."><b>${freshIn.toLocaleString()}</b><span>input tokens</span></div>
+      <div class="usage-stat" title="Input tokens served from the upstream's prompt cache, billed far cheaper than a fresh read."><b>${cacheRead.toLocaleString()}</b><span>cache read</span></div>
+      <div class="usage-stat" title="Tokens written into the prompt cache on a miss. Anthropic charges a premium for these; most other providers do not report them."><b>${cacheWrite.toLocaleString()}</b><span>cache write</span></div>
+      <div class="usage-stat" title="Share of all input tokens that came from the cache. Rising across a conversation is healthy; flat at 0% means the prefix is being rewritten every turn."><b>${hitRate}%</b><span>cache hit rate</span></div>
+      <div class="usage-stat" title="Tokens the model generated"><b>${outTokens.toLocaleString()}</b><span>output tokens</span></div>
       <div class="usage-stat"><b>${t.failures}</b><span>failures</span></div>
     `;
 
@@ -3172,7 +3184,11 @@ async function loadUsage({ silent = false } = {}) {
     host.innerHTML = `
       <div class="table-wrap"><table class="log">
         <thead><tr>
-          <th>Time</th><th>Model</th><th>Combo</th><th>Key</th><th>Status</th><th>Latency</th><th>Tokens</th><th>Error</th>
+          <th>Time</th><th>Model</th><th>Combo</th><th>Key</th><th>Status</th><th>Latency</th>
+          <th title="Input tokens the upstream charged at the full rate (cache hits excluded)">In</th>
+          <th title="Input tokens served from the upstream's prompt cache, and tokens written into it">Cache</th>
+          <th title="Output tokens">Out</th>
+          <th>Error</th>
         </tr></thead>
         <tbody>
           ${logs
@@ -3185,7 +3201,9 @@ async function loadUsage({ silent = false } = {}) {
               <td>${log.keyLabel ? Modal.escape(log.keyLabel) : log.apiKeyId ? "(deleted key)" : "—"}</td>
               <td>${statusBadge(log.status)}</td>
               <td>${log.latencyMs}ms</td>
-              <td${log.cacheReadTokens ? ` title="${log.cacheReadTokens.toLocaleString()} of these were cache reads"` : ""}>${log.promptTokens + log.completionTokens || "—"}${log.cacheReadTokens ? ` <span class="cache-hit">⚡</span>` : ""}</td>
+              <td class="num">${log.promptTokens ? log.promptTokens.toLocaleString() : "—"}</td>
+              ${tokenCacheCell(log)}
+              <td class="num">${log.completionTokens ? log.completionTokens.toLocaleString() : "—"}</td>
               <td title="${log.error ? Modal.escape(String(log.error)) : ""}">${log.error ? Modal.escape(String(log.error).slice(0, 120)) : "—"}</td>
             </tr>`
             )
@@ -3211,6 +3229,44 @@ async function loadUsage({ silent = false } = {}) {
     }
     Toast.err(error.message);
   }
+}
+
+/**
+ * The cache column of one usage row: `read ▸write`, with the split spelled out.
+ *
+ * This column used to be a ⚡ on the combined total, which said "some of this
+ * was cached" and nothing about how much — the one number an operator needs to
+ * tell a healthy cache from a conversation that is rewriting its prefix on
+ * every turn. A read and a write are different events with different prices, so
+ * they are shown apart:
+ *
+ *   - `12,340` alone: reads only (the normal, healthy case).
+ *   - `12,340 ▸ 900`: reads plus 900 tokens newly written (first turn, or the
+ *     prefix grew).
+ *   - `▸ 900` alone: a write with no read — the signature of a cache miss.
+ *
+ * The tooltip names each count, so the row is readable without a legend.
+ */
+function tokenCacheCell(log) {
+  const read = Number(log.cacheReadTokens) || 0;
+  const written = Number(log.cacheWriteTokens) || 0;
+  if (!read && !written) return `<td class="num cache-none" title="No prompt cache used on this request">—</td>`;
+
+  const parts = [];
+  if (read) parts.push(`${read.toLocaleString()}<span class="cache-tag">read</span>`);
+  if (written) parts.push(`${written.toLocaleString()}<span class="cache-tag">write</span>`);
+
+  // A read at or above the fresh input is what a healthy, warm prefix looks
+  // like; mark it so a column of plain numbers can be scanned quickly.
+  const hit = read > 0;
+  const title = [
+    read ? `${read.toLocaleString()} tokens served from the cache (billed at the cached rate)` : "",
+    written ? `${written.toLocaleString()} tokens written into the cache (billed at the write rate)` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return `<td class="num cache-cell${hit ? " cache-hit" : " cache-miss"}" title="${Modal.escape(title)}">${parts.join(" ")}</td>`;
 }
 
 /**

@@ -676,6 +676,23 @@ table.log td {
 }
 table.log tr:last-child td { border-bottom: none; }
 table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--text); }
+/* Token columns: right-aligned so digits line up down the column. */
+table.log td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The cache column. A read is the healthy case and is coloured; a write-only
+   row is the signature of a miss and is muted, so the two read apart at a
+   glance without a legend. */
+table.log td.cache-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.log td.cache-cell .cache-tag {
+  margin-left: 3px;
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  color: var(--text-faint);
+}
+table.log td.cache-hit { color: var(--ok, #3fb950); }
+table.log td.cache-miss { color: var(--warn, #d29922); }
+table.log td.cache-none { color: var(--text-faint); }
 .table-wrap { overflow-x: auto; }
 
 /* ── Toasts ────────────────────────────────────────────────────────────── */
