@@ -197,12 +197,19 @@ export function readUsage(usage: any): TokenUsage {
    * Prompt-cache hits. OpenAI nests the read count under
    * `prompt_tokens_details.cached_tokens`; an Anthropic-shaped relay forwarding
    * an OpenAI-labelled stream sends the flat `cache_read_input_tokens` instead,
-   * and only Anthropic reports a separate cache *write* on a miss. Reading all
-   * three spellings keeps the accounting right whichever backend a compatible
-   * gateway wraps.
+   * and only Anthropic reports a separate cache *write* on a miss.
+   *
+   * `input_tokens_details.cached_tokens` is the **Responses** spelling, and it
+   * is read here because the stream transformers all funnel through this
+   * function — the Codex backend answers in the Responses dialect, so without
+   * it every streamed Codex turn logged a zero cache read while the same
+   * non-streamed reply (which goes through `parseResponsesUsage`) logged the
+   * real count. That asymmetry is what made a working cache look absent only
+   * for Codex traffic.
    */
   const cacheRead =
     usage.prompt_tokens_details?.cached_tokens ??
+    usage.input_tokens_details?.cached_tokens ??
     usage.cache_read_input_tokens ??
     usage.cached_tokens;
   const cacheWrite = usage.cache_creation_input_tokens;
@@ -229,7 +236,9 @@ export function readUsage(usage: any): TokenUsage {
   const read = typeof cacheRead === "number" ? cacheRead : 0;
   const written = typeof cacheWrite === "number" ? cacheWrite : 0;
   const breakDown =
-    usage.prompt_tokens_details?.cached_tokens !== undefined || usage.cached_tokens !== undefined;
+    usage.prompt_tokens_details?.cached_tokens !== undefined ||
+    usage.input_tokens_details?.cached_tokens !== undefined ||
+    usage.cached_tokens !== undefined;
 
   return {
     promptTokens: Math.max(0, promptTotal - (breakDown ? Math.max(0, read) : 0)),

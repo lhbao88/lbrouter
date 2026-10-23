@@ -7,7 +7,7 @@
  * could not work at all.
  */
 import { createServer } from "node:http";
-import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, transformOpenAIToResponsesStream, passOpenAIStream, assembleCompletion } from "../src/translate/stream.js";
+import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, transformOpenAIToResponsesStream, transformResponsesStream, passOpenAIStream, assembleCompletion } from "../src/translate/stream.js";
 import { getExecutor } from "../src/executors/index.js";
 
 let pass = 0;
@@ -307,6 +307,34 @@ const trailing = await collect(transformOpenAIToClaudeStream(
   (u) => (trailingUsage = u)
 ));
 const trailingWire = trailing.join("");
+/**
+ * The Responses dialect's own cache spelling.
+ *
+ * Codex answers in Responses shape, where the cached count is
+ * `input_tokens_details.cached_tokens`. The stream transformers read usage with
+ * `readUsage`, which only knew the chat-completions and Anthropic spellings, so
+ * every streamed Codex turn logged zero cache while the same reply read
+ * non-streamed logged the real count — a working cache that looked absent.
+ */
+let responsesCacheUsage: any = null;
+await collect(transformResponsesStream(
+  sse(
+    'data: {"type":"response.output_text.delta","delta":"Hi"}\n\n' +
+    'data: {"type":"response.completed","response":{"id":"r1","model":"m","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}],"usage":{"input_tokens":240542,"output_tokens":9,"total_tokens":240551,"input_tokens_details":{"cached_tokens":237952}}}}\n\n'
+  ),
+  (u) => (responsesCacheUsage = u)
+));
+check(
+  "a Responses stream reports its cached tokens",
+  responsesCacheUsage?.cacheReadTokens === 237952,
+  JSON.stringify(responsesCacheUsage)
+);
+check(
+  "and the cached prefix is not counted as fresh input",
+  responsesCacheUsage?.promptTokens === 240542 - 237952,
+  JSON.stringify(responsesCacheUsage)
+);
+
 check(
   "usage after the finish reason still reaches the sink",
   trailingUsage?.promptTokens === 20 && trailingUsage?.completionTokens === 7 && trailingUsage?.cacheReadTokens === 80,
