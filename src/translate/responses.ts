@@ -623,8 +623,8 @@ export function fromResponses(response: any): any {
       total_tokens: usage.total_tokens ?? (usage.input_tokens ?? 0) + (usage.output_tokens ?? 0),
       // `input_tokens` includes the cached prefix here too; the details field
       // is the breakdown a Claude client is answered from.
-      ...(usage.input_tokens_details?.cached_tokens
-        ? { prompt_tokens_details: { cached_tokens: usage.input_tokens_details.cached_tokens } }
+      ...((usage.input_tokens_details?.cached_tokens ?? usage.cached_input_tokens)
+        ? { prompt_tokens_details: { cached_tokens: usage.input_tokens_details?.cached_tokens ?? usage.cached_input_tokens } }
         : {}),
     },
   };
@@ -661,7 +661,12 @@ export function parseResponsesUsage(response: any): {
   // `input_tokens` includes the cached prefix on this surface; the usage row
   // wants fresh input only, or the cached share is billed at full rate twice.
   const promptTotal = payload?.usage?.input_tokens || 0;
-  const cached = payload?.usage?.input_tokens_details?.cached_tokens || 0;
+  // Two spellings — see `readUsage`. The Codex backend sends
+  // `cached_input_tokens`, not the documented nested detail.
+  const cached =
+    payload?.usage?.input_tokens_details?.cached_tokens ??
+    payload?.usage?.cached_input_tokens ??
+    0;
   return {
     promptTokens: Math.max(0, promptTotal - cached),
     completionTokens: payload?.usage?.output_tokens || 0,

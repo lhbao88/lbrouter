@@ -1118,6 +1118,39 @@ check(
     .promptTokens === 40
 );
 
+/**
+ * The Codex backend's own spelling.
+ *
+ * Taken from the Codex client's session log for a real turn — the count is
+ * `cached_input_tokens` at the top level, not OpenAI's documented
+ * `input_tokens_details.cached_tokens`. Both parsers have to read it, or a
+ * perfectly cached conversation reports no cache at all.
+ */
+const codexTurnUsage = {
+  input_tokens: 24191,
+  cached_input_tokens: 13184,
+  cache_write_input_tokens: 0,
+  output_tokens: 410,
+  reasoning_output_tokens: 0,
+  total_tokens: 24601,
+};
+check(
+  "codex usage: cached_input_tokens read by the stream parser",
+  (() => {
+    const u = parseUsage({ usage: codexTurnUsage }, "openai-responses");
+    return u.cacheReadTokens === 13184 && u.promptTokens === 24191 - 13184 && u.completionTokens === 410;
+  })(),
+  JSON.stringify(parseUsage({ usage: codexTurnUsage }, "openai-responses"))
+);
+check(
+  "codex usage: and by the chat parser the stream path uses",
+  (() => {
+    const u = parseUsage({ usage: codexTurnUsage }, "openai");
+    return u.cacheReadTokens === 13184 && u.promptTokens === 24191 - 13184;
+  })(),
+  JSON.stringify(parseUsage({ usage: codexTurnUsage }, "openai"))
+);
+
 // ── Automatic cache breakpoints (OpenAI client → Anthropic upstream) ────────
 const autoBody = {
   model: "claude-sonnet-4-20250514",

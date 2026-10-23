@@ -199,17 +199,25 @@ export function readUsage(usage: any): TokenUsage {
    * an OpenAI-labelled stream sends the flat `cache_read_input_tokens` instead,
    * and only Anthropic reports a separate cache *write* on a miss.
    *
-   * `input_tokens_details.cached_tokens` is the **Responses** spelling, and it
-   * is read here because the stream transformers all funnel through this
-   * function — the Codex backend answers in the Responses dialect, so without
-   * it every streamed Codex turn logged a zero cache read while the same
-   * non-streamed reply (which goes through `parseResponsesUsage`) logged the
-   * real count. That asymmetry is what made a working cache look absent only
-   * for Codex traffic.
+   * The Responses surface has **two** spellings, and they are not
+   * interchangeable across backends:
+   *
+   *  - `input_tokens_details.cached_tokens` is OpenAI's documented one.
+   *  - `cached_input_tokens` is what the ChatGPT Codex backend actually sends,
+   *    and what the Codex client reads back — its own session log records
+   *    `{"input_tokens":24191,"cached_input_tokens":13184,...}` for a turn. A
+   *    reader that only knows the documented field sees a perfectly cached
+   *    conversation as having no cache at all, which is exactly how Codex
+   *    traffic looked until this was found.
+   *
+   * All are read here because the stream transformers funnel through this one
+   * function; missing any of them loses the count on the streamed path while
+   * the non-streamed path, which has its own parser, reports it.
    */
   const cacheRead =
     usage.prompt_tokens_details?.cached_tokens ??
     usage.input_tokens_details?.cached_tokens ??
+    usage.cached_input_tokens ??
     usage.cache_read_input_tokens ??
     usage.cached_tokens;
   const cacheWrite = usage.cache_creation_input_tokens;
@@ -238,6 +246,7 @@ export function readUsage(usage: any): TokenUsage {
   const breakDown =
     usage.prompt_tokens_details?.cached_tokens !== undefined ||
     usage.input_tokens_details?.cached_tokens !== undefined ||
+    usage.cached_input_tokens !== undefined ||
     usage.cached_tokens !== undefined;
 
   return {
