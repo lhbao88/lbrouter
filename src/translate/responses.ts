@@ -69,6 +69,20 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
   const messages: CanonicalMessage[] = [];
   const input = typeof body?.input === "string" ? [{ type: "message", role: "user", content: body.input }] : body?.input;
 
+  /**
+   * Reasoning items seen since the last turn boundary, waiting for the
+   * assistant turn they belong to.
+   *
+   * A Responses conversation interleaves them in the *input*: a reasoning item,
+   * then the call it produced, then the call's result. Keeping them at that
+   * position is not cosmetic — the backend hashes the whole input as the prompt
+   * prefix, so dropping them (which is what happened before) changed the prefix
+   * every turn and made the prompt cache miss on a conversation that had not
+   * actually changed. They are folded onto the assistant message that follows,
+   * and `toResponses` puts them back in front of its calls.
+   */
+  let pendingReasoning: unknown[] = [];
+
   for (const item of Array.isArray(input) ? input : []) {
     if (!item) continue;
 
@@ -106,7 +120,7 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
       continue;
     }
     if (kind === "function_call") {
-      messages.push({
+      const call: CanonicalMessage = {
         role: "assistant",
         content: "",
         toolCalls: [{
@@ -121,7 +135,10 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
             arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
           },
         }],
-      });
+        ...(pendingReasoning.length > 0 ? { reasoningItem: pendingReasoning } : {}),
+      };
+      messages.push(call);
+      pendingReasoning = [];
       continue;
     }
 
@@ -147,6 +164,14 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
      */
     if (kind === "custom_tool_call") {
       const rawInput = typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "");
+      /**
+       * The reasoning that led to this call travels *with* it.
+       *
+       * Codex orders them reasoning → call → result, and a call's assistant
+       * message is where its reasoning belongs. Attaching it to whatever
+       * assistant message happened to come later put every blob at the end of
+       * the conversation, which is a different (and uncacheable) input.
+       */
       messages.push({
         role: "assistant",
         content: "",
@@ -158,9 +183,26 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
             arguments: JSON.stringify({ input: rawInput }),
           },
         }],
+        ...(pendingReasoning.length > 0 ? { reasoningItem: pendingReasoning } : {}),
       });
+      pendingReasoning = [];
       continue;
     }
+    /**
+     * The model's own reasoning for the turn about to be replayed.
+     *
+     * Codex sends one of these per step — 249 of them in a single grown
+     * conversation — each carrying an `encrypted_content` blob. They are not
+     * text for display; they are state the backend needs to continue, and they
+     * are part of the cached prefix.
+     */
+    if (kind === "reasoning") {
+      if (item && (typeof item.encrypted_content === "string" || Array.isArray(item.summary) || item.content)) {
+        pendingReasoning.push(item);
+      }
+      continue;
+    }
+
     if (kind !== "message") continue;
 
     const role = item.role === "assistant" ? "assistant" : item.role === "system" ? "system" : "user";
@@ -173,7 +215,24 @@ export function fromResponsesRequest(body: any): CanonicalRequest {
         parts.push({ type: "image_url", image_url: { url: part.image_url, detail: part.detail } });
       }
     }
-    messages.push({ role, content: parts.length === 1 && parts[0].type === "text" ? parts[0].text || "" : parts });
+    const message: CanonicalMessage = {
+      role,
+      content: parts.length === 1 && parts[0].type === "text" ? parts[0].text || "" : parts,
+    };
+    /**
+     * Attach the reasoning that led to this assistant turn, then start afresh.
+     *
+     * The backend's own ordering is reasoning → call → result, so a reasoning
+     * item is folded onto the first assistant message after it. A reasoning run
+     * with no assistant turn after it (the last turn, whose answer the client
+     * is about to send) has nothing to attach to and is dropped — nothing
+     * follows it to replay.
+     */
+    if (pendingReasoning.length > 0 && role !== "user") {
+      message.reasoningItem = pendingReasoning;
+      pendingReasoning = [];
+    }
+    messages.push(message);
   }
 
   /**
@@ -358,6 +417,22 @@ export function toResponses(canonical: CanonicalRequest, defaultReasoningEffort?
     const content = toInputContent(msg);
     if (content.length > 0) {
       input.push({ type: "message", role: msg.role, content });
+    }
+
+    /**
+     * The turn's reasoning, ahead of its own calls — the order the backend
+     * produced them in, and the order it expects back.
+     *
+     * These items are state, not text: the backend continues from the
+     * encrypted blob rather than from the visible summary. Leaving them out
+     * (the behaviour this replaces) both lost that state and changed the hash
+     * of the input on every turn, which is what stopped the prompt cache from
+     * matching — a conversation that had not changed was billed from scratch.
+     */
+    if (Array.isArray(msg.reasoningItem)) {
+      for (const item of msg.reasoningItem) {
+        if (item && typeof item === "object") input.push(item);
+      }
     }
 
     /**

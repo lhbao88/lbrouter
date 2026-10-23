@@ -212,7 +212,12 @@ export async function executeFallback(
         // An OpenAI-format caller cannot express a cache breakpoint, so a
         // Claude upstream would re-bill its whole prefix at full price every
         // turn. The translator marks one for it — see applyAutoCacheBreakpoints.
-        { autoCache: cacheOptions.autoCache }
+        {
+          autoCache: cacheOptions.autoCache,
+          // A Reasoning item is only understood by a Responses upstream, and a
+          // strict chat-completions one answers it with a 400.
+          carryReasoning: outboundFormat === "openai-responses",
+        }
       );
 
       let response = await paced(connection.id, pacing, () =>
@@ -240,7 +245,10 @@ export async function executeFallback(
             outboundFormat,
             executor.defaultReasoningEffort(),
             // Same marking on the retry: it is the body that actually ships.
-            { autoCache: cacheOptions.autoCache }
+            {
+              autoCache: cacheOptions.autoCache,
+              carryReasoning: outboundFormat === "openai-responses",
+            }
           );
           response = await paced(connection.id, pacing, () =>
             executor.execute(

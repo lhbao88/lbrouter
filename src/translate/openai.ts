@@ -67,6 +67,24 @@ export function fromOpenAI(body: any): CanonicalRequest {
       name: m.name,
     };
 
+    /**
+     * A turn's reasoning item, handed back unchanged.
+     *
+     * `/responses` translates its public body to chat completions at the edge
+     * and back again on the way out, so a reason item folded onto the
+     * assistant turn by `fromResponsesRequest` passes through here. Dropping
+     * it would lose the state the backend continues from *and* change the
+     * input on every turn, which is what kept the prompt cache from matching.
+     * No OpenAI-dialect client ever sets this field, so the copy is inert for
+     * every other route.
+     */
+    if (m.reasoning_item !== undefined) msg.reasoningItem = m.reasoning_item;
+
+    // Tool calls
+    if (m.tool_calls) {
+      msg.toolCalls = m.tool_calls;
+    }
+
     // Tool calls
     if (m.tool_calls) {
       msg.toolCalls = m.tool_calls;
@@ -116,7 +134,20 @@ export function contentToText(content: unknown): string {
  * some hosts is the maximum. Only sent for a request that did not already
  * carry one, so a caller's own choice is never overridden.
  */
-export function toOpenAI(canonical: CanonicalRequest, defaultReasoningEffort?: string): any {
+export function toOpenAI(
+  canonical: CanonicalRequest,
+  defaultReasoningEffort?: string,
+  /**
+   * Emit `reasoning_item` on the assistant messages that carry one.
+   *
+   * Off by default, and that default is the safety rule, not an optimisation:
+   * an OpenAI-compatible upstream that validates its body answers an unknown
+   * field with a 400, so a value that only a Responses round trip understands
+   * must never travel to one. The `/responses` route, whose own input came in
+   * that shape, turns it on for the one leg where the value will be read back.
+   */
+  options: { carryReasoning?: boolean } = {}
+): any {
   const messages: any[] = [];
 
   // Add system message first
@@ -136,6 +167,11 @@ export function toOpenAI(canonical: CanonicalRequest, defaultReasoningEffort?: s
 
     if (msg.name) openaiMsg.name = msg.name;
     if (msg.toolCalls) openaiMsg.tool_calls = msg.toolCalls;
+    // Out-of-band on An OpenAI message: it is not a chat-completions field, and
+    // only the Responses output reads it back.
+    if (options.carryReasoning && msg.reasoningItem !== undefined) {
+      openaiMsg.reasoning_item = msg.reasoningItem;
+    }
 
     // Tool result
     if (msg.toolCallId) {

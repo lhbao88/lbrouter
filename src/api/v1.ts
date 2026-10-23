@@ -436,7 +436,17 @@ v1.post("/responses", async (c) => {
   // translate the public Responses request at the edge, then translate the
   // normalised result back to Responses before returning it to the caller.
   const canonical = fromResponsesRequest(body);
-  const request = toOpenAI(canonical);
+  /**
+   * The reasoning items stay on the body as it crosses the edge.
+   *
+   * They came in as Responses items and go back out as Responses items on the
+   * way to the upstream; the chat-completions shape in the middle is this
+   * router's internal one, so `reasoning_item` rides along there as an
+   * unknown-to-OpenAI field that every other layer treats as opaque. Without
+   * this the edge dropped them, and a Codex conversation lost the state the
+   * backend continues from — and the cached prefix changed every turn.
+   */
+  const request = toOpenAI(canonical, undefined, { carryReasoning: true });
   /**
    * How each tool was declared, which the reply has to be shaped by: a freeform
    * tool answers with a raw string, a namespaced one with its namespace restored.

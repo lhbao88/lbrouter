@@ -28,6 +28,16 @@ export interface CanonicalMessage {
    * up to ~90% on the cached prefix) and is invisible to every other dialect.
    */
   cacheControl?: unknown;
+  /**
+   * A Responses `reasoning` item this assistant turn produced, carried so the
+   * Responses output can replay it where the backend expects it.
+   *
+   * Out-of-band for the same reason as `cacheControl`: `toOpenAI`/`toGemini`
+   * copy `content` verbatim and neither dialect has a place for it. Only the
+   * Responses surface reads it back, and only the backend that produced it can
+   * use it — the blob is encrypted against that account and model.
+   */
+  reasoningItem?: unknown;
 }
 
 export interface CanonicalContentPart {

@@ -1136,6 +1136,75 @@ try {
   await new Promise<void>((resolve) => upstream.close(() => resolve()));
 }
 
+/**
+ * ── reasoning items are replayed ──
+ *
+ * A Codex conversation interleaves `reasoning` items with the calls they
+ * produced. They are state, not text: the backend continues from the encrypted
+ * blob, and — because the input is hashed as the prompt prefix — dropping them
+ * changed the input every turn and stopped the prompt cache from matching. All
+ * three legs have to carry them: the `/responses` edge, the canonical shape,
+ * and the Responses output.
+ */
+{
+  const reason = (n: number) => ({
+    type: "reasoning",
+    id: `rs_${n}`,
+    summary: [],
+    content: null,
+    encrypted_content: `BLOB-${n}`,
+  });
+  const codexBody = {
+    model: "gpt-6.1-sol",
+    instructions: "You are terse.",
+    input: [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "do it" }] },
+      reason(1),
+      { type: "custom_tool_call", call_id: "c1", name: "exec", input: "ls" },
+      { type: "custom_tool_call_output", call_id: "c1", output: "a.txt" },
+      reason(2),
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "next" }] },
+    ],
+  };
+
+  const canonical = fromResponsesRequest(codexBody);
+  const attached = canonical.messages.reduce(
+    (n, m) => n + (Array.isArray(m.reasoningItem) ? m.reasoningItem.length : 0),
+    0
+  );
+  check("every reasoning item survives into the canonical request", attached === 2, String(attached));
+
+  /** The edge leg: `/responses` → chat completions, which the strategies read. */
+  const edge = toOpenAI(canonical, undefined, { carryReasoning: true });
+  check(
+    "the edge keeps the items on the body it hands to the strategies",
+    JSON.stringify(edge).includes("BLOB-1") && JSON.stringify(edge).includes("BLOB-2")
+  );
+
+  const outbound = translateRequest(edge, "openai", "openai-responses", undefined, {
+    carryReasoning: true,
+  });
+  const kinds = outbound.input.map((i: any) => i.type);
+  const blobs = outbound.input
+    .filter((i: any) => i.type === "reasoning")
+    .map((i: any) => i.encrypted_content);
+  check("both blobs reach the Responses upstream", blobs.join(",") === "BLOB-1,BLOB-2", blobs.join(","));
+  check(
+    "and each sits right before the call it produced",
+    kinds.indexOf("reasoning") < kinds.indexOf("function_call") &&
+      kinds.lastIndexOf("reasoning") > kinds.indexOf("function_call_output"),
+    kinds.join(" -> ")
+  );
+
+  /**
+   * The safety rule: a strict chat-completions upstream rejects unknown
+   * fields, so the value must never be sent to one.
+   */
+  const strict = translateRequest(edge, "openai", "openai", undefined, { carryReasoning: false });
+  check("a chat-completions upstream is never sent the blob", !JSON.stringify(strict).includes("BLOB-1"));
+}
+
 console.log("");
 console.log(`${pass} passing, ${fail} failing`);
 process.exitCode = fail > 0 ? 1 : 0;

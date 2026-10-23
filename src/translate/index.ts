@@ -29,7 +29,7 @@ export function translateRequest(
    * a replay — is not rewritten; the strategy layer passes the operator's
    * setting.
    */
-  options: { autoCache?: boolean } = {}
+  options: { autoCache?: boolean; carryReasoning?: boolean } = {}
 ): any {
   // Step 1: inbound → canonical
   // Public clients use chat completions or Anthropic Messages; the rest are
@@ -38,7 +38,9 @@ export function translateRequest(
 
   // Step 2: canonical → outbound
   if (outboundFormat === "openai") {
-    return toOpenAI(canonical, defaultReasoningEffort);
+    return toOpenAI(canonical, defaultReasoningEffort, {
+      carryReasoning: options.carryReasoning,
+    });
   } else if (outboundFormat === "openai-responses") {
     /**
      * Not an alias for "openai".
