@@ -19,7 +19,7 @@ import {
 import { updateConnection, logUsage, recordConnectionResult, getConnectionById } from "../store/repos.js";
 import { ensureFreshConnection, OAuthRefreshError } from "../oauth/refresh.js";
 import { getSettings } from "../settings.js";
-import { conversationKey, preferAffine, rememberAffine } from "./affinity.js";
+import { conversationKey, preferAffine, rememberAffine, forgetAffine } from "./affinity.js";
 
 export interface FallbackResult {
   response: Response;
@@ -287,6 +287,14 @@ export async function executeFallback(
         });
         errors.push(`${targetLabel(target)}: ${errorText}`);
 
+        /**
+         * This key just failed on this conversation, so it is not the one to
+         * bring back next turn. Without this the saved affinity outlived the
+         * failure and `preferAffine` put a broken key first on the retry — while
+         * the streamed path, which records only on success, kept working.
+         */
+        forgetAffine(affinityKey, connection.id);
+
         if (classification.shouldFallback && i < ordered.length - 1) {
           console.warn(
             `[fallback] Target ${i + 1}/${ordered.length} failed (${response.status}), trying next...`
@@ -407,6 +415,9 @@ export async function executeFallback(
 
           record(200, Date.now() - startTime, null, usage);
 
+          rememberAffine(affinityKey, target.connection.id);
+
+  
           return {
             response: new Response(JSON.stringify(assembled), {
               status: 200,
@@ -528,7 +539,7 @@ export async function executeFallback(
             controller.close();
             record(200, Date.now() - startTime, null, streamUsage);
             rememberAffine(affinityKey, target.connection.id);
-            logged = true;
+                logged = true;
           } catch (error: any) {
             // Enqueueing into a cancelled stream throws, so check for the
             // client-disconnect case before blaming the upstream.
@@ -543,6 +554,7 @@ export async function executeFallback(
               return;
             }
             controller.error(error);
+            forgetAffine(affinityKey, target.connection.id);
             if (!logged) {
               record(0, Date.now() - startTime, `stream: ${error.message}`);
             }
@@ -574,6 +586,7 @@ export async function executeFallback(
       const latencyMs = Date.now() - startTime;
       const message = error?.name === "TimeoutError" ? "Request timed out" : error.message;
       errors.push(`${targetLabel(target)}: ${message}`);
+      forgetAffine(affinityKey, target.connection.id);
 
       /**
        * A lower layer may have already parked this connection for a reason it

@@ -548,8 +548,22 @@ export function applyAutoCacheBreakpoints(result: any): void {
     }
   };
 
-  if (Array.isArray(result.tools) && result.tools.length > 0) {
-    mark(result.tools[result.tools.length - 1]);
+  /**
+   * Message first, then system, then tools — the order Anthropic's own guidance
+   * uses, and the order that decides which mark survives if a caller appends
+   * one later: Anthropic allows four breakpoints, so these three leave exactly
+   * one slot, and the slot nearest the end of the conversation is the one worth
+   * keeping for the caller's own `ttl: "1h"` mark.
+   */
+  const lastMessage = result.messages[result.messages.length - 1];
+  if (lastMessage) {
+    if (typeof lastMessage.content === "string") {
+      if (lastMessage.content) lastMessage.content = [{ type: "text", text: lastMessage.content }];
+    }
+    if (Array.isArray(lastMessage.content) && lastMessage.content.length > 0) {
+      const last = lastMessage.content[lastMessage.content.length - 1];
+      if (last && (last.type !== "text" || last.text)) mark(last);
+    }
   }
 
   if (typeof result.system === "string" && result.system.trim()) {
@@ -561,14 +575,8 @@ export function applyAutoCacheBreakpoints(result: any): void {
     if (last && (last.text === undefined || last.text)) mark(last);
   }
 
-  const lastMessage = result.messages[result.messages.length - 1];
-  if (!lastMessage) return;
-  if (typeof lastMessage.content === "string") {
-    if (lastMessage.content) lastMessage.content = [{ type: "text", text: lastMessage.content }];
-  }
-  if (Array.isArray(lastMessage.content) && lastMessage.content.length > 0) {
-    const last = lastMessage.content[lastMessage.content.length - 1];
-    if (last && (last.type !== "text" || last.text)) mark(last);
+  if (Array.isArray(result.tools) && result.tools.length > 0) {
+    mark(result.tools[result.tools.length - 1]);
   }
 }
 

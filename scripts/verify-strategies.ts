@@ -19,7 +19,7 @@ import { executeRoundRobin } from "../src/strategies/roundRobin.js";
 import { executeWeighted, weightedOrder } from "../src/strategies/weighted.js";
 import { executeFusion } from "../src/strategies/fusion.js";
 import { testConnection, discoverModels } from "../src/services/connectionTest.js";
-import { conversationKey, preferAffine, rememberAffine, resetAffinity } from "../src/strategies/affinity.js";
+import { conversationKey, preferAffine, rememberAffine, forgetAffine, resetAffinity } from "../src/strategies/affinity.js";
 
 const served: string[] = [];
 
@@ -206,6 +206,19 @@ try {
   const flaky = [fakeTarget("a"), fakeTarget("c", 2)];
   check("a key with recent failures is not preferred", preferAffine(flaky, key)[0].connection.id === "a");
   check("a conversation with no stable head has no key", conversationKey({ model: "m", messages: [] }, "groq/m") === null);
+
+  /**
+   * A failed turn breaks the pin on the connection that failed, and only on
+   * that one: the conversation is still remembered against a key that did
+   * answer, so failing over does not also throw away the good affinity.
+   */
+  resetAffinity();
+  rememberAffine(key, "c");
+  forgetAffine(key, "a");
+  check("failing on another key does not drop the pin", preferAffine(pool, key)[0].connection.id === "c");
+  forgetAffine(key, "c");
+  check("failing on the pinned key drops it", preferAffine(pool, key)[0].connection.id === "a");
+  resetAffinity();
   resetAffinity();
 
   // ── usage rows accumulated across all of the above ──

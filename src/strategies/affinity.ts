@@ -158,6 +158,20 @@ export function rememberAffine(key: string | null, connectionId: string): void {
   }
 }
 
+/**
+ * Drop a conversation's affinity when that connection failed on it.
+ *
+ * A pin is a bet that the prefix is still cached *there*. A failed request says
+ * the opposite — the account is cooling down, rate limited, or gone — and a pin
+ * that survives it would put the broken key first on the next turn, ahead of
+ * the healthy ones the balancer chose. Only the matching connection is dropped:
+ * a conversation that fails over to a good key keeps that key's affinity.
+ */
+export function forgetAffine(key: string | null, connectionId: string): void {
+  if (!key) return;
+  if (affinities.get(key)?.connectionId === connectionId) affinities.delete(key);
+}
+
 /** Drop every affinity. Exported for tests, and for a config reset. */
 export function resetAffinity(): void {
   affinities.clear();

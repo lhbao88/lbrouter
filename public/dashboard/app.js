@@ -3163,7 +3163,10 @@ async function loadUsage({ silent = false } = {}) {
     `;
 
     document.getElementById("usageBreakdown").innerHTML = [
-      breakdownCard("By provider", summary.byProvider, (r) => r.provider),
+      // The provider row is the one that can show the cache: it is the level at
+      // which a cache actually exists (per upstream), and the summary already
+      // carries the counts.
+      breakdownCard("By provider", summary.byProvider, (r) => r.provider, true),
       breakdownCard("By model", summary.byModel, (r) => r.model),
       // Answers "which of my apps is spending this", which the log alone cannot.
       breakdownCard("By key", summary.byKey, (r) => r.keyLabel || "(no key)"),
@@ -3275,7 +3278,40 @@ function tokenCacheCell(log) {
  * three groupings; nothing displayed them, so the tab showed 200 raw log lines
  * and no way to see where the traffic actually went.
  */
-function breakdownCard(title, rows, labelOf) {
+/**
+ * The cache line under a breakdown row, or "" when the row has no token data.
+ *
+ * The hit rate alone does not say whether a miss is a problem: a provider that
+ * never caches (most OpenAI-compatible gateways) and a provider whose cache is
+ * being defeated look identical at 0%. What separates them is the write count —
+ * something that only ever writes is paying the premium and never collecting
+ * the discount, which is the signature of a conversation moving between keys or
+ * a prefix that changes every turn.
+ */
+function cacheLine(row) {
+  const read = Number(row.cacheReadTokens) || 0;
+  const written = Number(row.cacheWriteTokens) || 0;
+  const fresh = Number(row.promptTokens) || 0;
+  if (!read && !written && !fresh) return "";
+
+  const inputTotal = fresh + read;
+  const rate = inputTotal > 0 ? Math.round((read / inputTotal) * 100) : 0;
+  const tone = read > 0 ? "ok" : written > 0 ? "warn" : "muted";
+  const detail =
+    read || written
+      ? `cache ${rate}% · ${read.toLocaleString()} read / ${written.toLocaleString()} write`
+      : `cache ${rate}% · no cache reported`;
+  const hint =
+    read > 0
+      ? "Share of input served from the prompt cache. Healthy once a conversation is a few turns old."
+      : written > 0
+        ? "Writes but never reads: the prefix is being rewritten instead of reused. Check that one conversation is not spread across accounts, and that the provider really caches."
+        : "This provider reported no cache activity at all. Most OpenAI-compatible gateways do not cache; Anthropic, OpenAI and Gemini do.";
+
+  return `<div class="breakdown-cache ${tone}" title="${Modal.escape(hint)}">${detail}</div>`;
+}
+
+function breakdownCard(title, rows, labelOf, showCache = false) {
   if (!Array.isArray(rows) || rows.length === 0) {
     return `<div class="breakdown"><h4>${title}</h4><div class="breakdown-empty">No data yet</div></div>`;
   }
@@ -3300,6 +3336,7 @@ function breakdownCard(title, rows, labelOf) {
             <i style="width:${(width - failWidth).toFixed(1)}%"></i>
             <i class="fail" style="width:${failWidth.toFixed(1)}%"></i>
           </div>
+          ${showCache ? cacheLine(row) : ""}
         </div>`;
     })
     .join("");

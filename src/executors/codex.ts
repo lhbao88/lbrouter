@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
@@ -52,6 +53,21 @@ export class CodexExecutor extends BaseExecutor {
     transformed.store = false;
 
     for (const field of REJECTED) delete transformed[field];
+
+    /**
+     * The conversation key the backend groups a prompt cache by.
+     *
+     * The backend accepts `prompt_cache_key` but nothing was sending one, so
+     * every turn of a conversation arrived anonymous: the backend still caches
+     * automatically, but it has no stated hint that these requests belong
+     * together, and an account carrying several conversations at once gives it
+     * no way to tell them apart. Derived from the stable head of the
+     * conversation, so all its turns agree and no server-side state is invented
+     * here — the same reasoning as the Grok CLI entry above.
+     */
+    if (typeof transformed.prompt_cache_key !== "string" || !transformed.prompt_cache_key) {
+      transformed.prompt_cache_key = conversationKey(transformed);
+    }
 
     return transformed;
   }
@@ -163,6 +179,29 @@ function resetTime(resetsAt: unknown): string | null {
   if (Number.isNaN(at.getTime())) return null;
 
   return `${at.toISOString().replace("T", " ").slice(0, 16)} UTC`;
+}
+
+/**
+ * A conversation id derived from the part of the request that does not change
+ * between its turns: the instructions and the first input item.
+ *
+ * Hashed so the instructions — which can hold the user's own text — never form
+ * the key itself, and truncated so it is a plain token the backend can index.
+ */
+function conversationKey(body: any): string {
+  const instructions = typeof body?.instructions === "string" ? body.instructions.slice(0, 4096) : "";
+  const input = Array.isArray(body?.input) ? body.input : [];
+  const first = input[0];
+  const head =
+    typeof first === "string"
+      ? first
+      : JSON.stringify(first?.content ?? first?.text ?? "").slice(0, 4096);
+  return createHash("sha256")
+    .update(instructions)
+    .update("\u0000")
+    .update(head)
+    .digest("hex")
+    .slice(0, 32);
 }
 
 /**

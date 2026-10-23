@@ -1153,6 +1153,21 @@ check(
   (JSON.stringify(autoClaude).match(/"cache_control"/g) ?? []).length <= 4
 );
 check(
+  "the message mark is placed before the system and tool marks",
+  (() => {
+    // Anthropic allows four breakpoints. Ordering the auto marks message-first
+    // leaves the newest region marked if a caller later adds its own ttl mark,
+    // and drops a tool mark rather than the message one.
+    const out = translateRequest(autoBody, "openai", "claude", undefined, { autoCache: true });
+    const positions = JSON.stringify(out).match(/"cache_control"/g) ?? [];
+    const msg = out.messages.at(-1);
+    const msgMarked = Array.isArray(msg.content) && !!msg.content.at(-1)?.cache_control;
+    const sysMarked = Array.isArray(out.system) && !!out.system.at(-1)?.cache_control;
+    const toolMarked = !!out.tools?.at(-1)?.cache_control;
+    return msgMarked && sysMarked && toolMarked && positions.length === 3;
+  })()
+);
+check(
   "auto-cache is off by default",
   !JSON.stringify(translateRequest(autoBody, "openai", "claude")).includes("cache_control")
 );

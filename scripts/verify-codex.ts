@@ -170,6 +170,69 @@ const unsupportedModel = await codex.parseError(
 check("an unsupported model says where the real ids come from", /rescan/i.test(unsupportedModel), unsupportedModel);
 check("and does not read as a credentials problem", !/sign in|api key/i.test(unsupportedModel));
 
+/**
+ * The conversation key the backend groups a prompt cache by.
+ *
+ * Nothing sent one before, so every turn of a conversation arrived anonymous.
+ * It has to be derived from the part of the request that does not change
+ * between turns, so all of a conversation's turns agree — and it must never
+ * override one the caller chose.
+ */
+const turn = (extra: any[] = []) =>
+  codex.transformRequest(
+    "gpt-5.6",
+    {
+      model: "gpt-5.6",
+      instructions: "You are terse.",
+      input: [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "First question" }] },
+        ...extra,
+      ],
+      store: false,
+      stream: true,
+    },
+    true,
+    { apiKey: "k" } as any
+  );
+const turnOne = turn();
+const turnTwo = turn([
+  { type: "message", role: "assistant", content: [{ type: "output_text", text: "An answer" }] },
+  { type: "message", role: "user", content: [{ type: "input_text", text: "Follow-up" }] },
+]);
+check(
+  "a codex request carries a prompt cache key",
+  typeof turnOne.prompt_cache_key === "string" && turnOne.prompt_cache_key.length > 0,
+  String(turnOne.prompt_cache_key)
+);
+check(
+  "and the key is the same for every turn of one conversation",
+  turnOne.prompt_cache_key === turnTwo.prompt_cache_key,
+  `${turnOne.prompt_cache_key} / ${turnTwo.prompt_cache_key}`
+);
+const otherConversation = codex.transformRequest(
+  "gpt-5.6",
+  {
+    model: "gpt-5.6",
+    instructions: "You are terse.",
+    input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "A different question" }] }],
+    store: false,
+    stream: true,
+  },
+  true,
+  { apiKey: "k" } as any
+);
+check("a different conversation gets a different key", otherConversation.prompt_cache_key !== turnOne.prompt_cache_key);
+check(
+  "a caller's own key is left alone",
+  codex.transformRequest(
+    "gpt-5.6",
+    { model: "gpt-5.6", instructions: "", input: [], prompt_cache_key: "caller-chosen", store: false },
+    true,
+    { apiKey: "k" } as any
+  ).prompt_cache_key === "caller-chosen"
+);
+check("store is still pinned to false", turnOne.store === false);
+
 const unsupportedParam = await codex.parseError(reply("Unsupported parameter: metadata"));
 check("an unsupported parameter is named as a field, not a fault", /fixed set of fields/i.test(unsupportedParam), unsupportedParam);
 
