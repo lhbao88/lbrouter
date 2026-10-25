@@ -1500,6 +1500,41 @@ a, .linklike {
   font-size: 12.5px; color: var(--text-dim);
 }
 .price-row b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+/*
+ * The model id, as a labelled, copyable value.
+ *
+ * Routing resolves against this string rather than the display title, so it has
+ * to be reachable — but as a bare line under the heading it read as an internal
+ * field that had leaked into the page. Framing it as "Model id" makes the same
+ * string read as documentation instead.
+ */
+.model-call { display: flex; align-items: center; gap: 0.55rem; margin-top: 0.7rem; font-size: 12.5px; }
+.model-call-label { color: var(--text-faint); flex: 0 0 auto; }
+.model-call-id {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  background: var(--ink-900);
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  padding: 0.22rem 0.5rem;
+  cursor: pointer;
+  color: var(--text-dim);
+  font: inherit;
+  min-width: 0;
+}
+.model-call-id code {
+  font-family: var(--font-mono); font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.model-call-id svg {
+  flex: 0 0 auto; width: 12px; height: 12px;
+  fill: none; stroke: currentColor; stroke-width: 1.3;
+  stroke-linecap: round; stroke-linejoin: round;
+  opacity: 0.7;
+}
+.model-call-id:hover { border-color: var(--line); color: var(--text); }
+.model-call-id:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.model-call-id:hover svg { opacity: 1; }
 .status {
   display: inline-flex; align-items: center; gap: 0.4rem;
   font-size: 12px; color: var(--text-dim);
@@ -1812,3 +1847,7 @@ body { background:
 [data-theme="light"] .seg button.active { color: #04201f; }
 
 [data-theme="light"] .sparkline:hover .bar { background: var(--ink-600); }
+
+/* The id chip sits on the card, so on paper it reads as inset rather than as
+ * another card. */
+[data-theme="light"] .model-call-id { background: #f2f4fa; }

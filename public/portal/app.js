@@ -1156,7 +1156,7 @@ async function renderOverview(target) {
           <tbody>${logs.logs.map((r) => `
             <tr>
               <td>${relTime(r.ts)}</td>
-              <td class="mono">${esc(r.combo ? "@" + r.combo : r.model)}</td>
+              <td>${r.combo ? esc(catalogTitle(r.combo)) : `<span class="mono">${esc(r.model)}</span>`}</td>
               <td>${statusCell(r.status)}</td>
               <td class="num">${num((r.promptTokens || 0) + (r.completionTokens || 0))}</td>
             </tr>`).join("")}</tbody>
@@ -1303,7 +1303,7 @@ window.openKeyDetail = async function (id) {
     ? d.logs.map((l) => `
         <tr>
           <td class="muted">${relTime(l.ts)}</td>
-          <td>${l.combo ? `<span class="mono">@${esc(l.combo)}</span>` : esc(l.model)}</td>
+          <td>${l.combo ? esc(catalogTitle(l.combo)) : `<span class="mono">${esc(l.model)}</span>`}</td>
           <td>${statusPill(l.status)}</td>
           <td class="num">${num(l.promptTokens + l.completionTokens)}</td>
           <td class="num">${num(l.latencyMs)}ms</td>
@@ -1501,7 +1501,6 @@ async function renderCatalog(target) {
           <h3>${esc(c.title || c.comboName)}</h3>
           <span class="pill ${c.access}">${c.access}</span>
         </div>
-        <div class="mono muted" style="font-size:12px">@${esc(c.comboName)}</div>
         ${c.description ? `<p class="muted" style="margin:.6rem 0 0">${esc(c.description)}</p>` : ""}
 
         <!-- Price split by direction: input and output tokens are billed at
@@ -1514,6 +1513,22 @@ async function renderCatalog(target) {
               : `<span>No charge for this model</span>`
           }
         </div>
+
+        <!--
+          The id appears only when it differs from the title, and only as a
+          labelled value in the block that tells you how to call the model —
+          routing resolves against the id, not the title, so a user who copied
+          the heading would get a 404. Shown on its own line it read as an
+          internal field leaking into the UI.
+        -->
+        ${hasHiddenId(c.comboName) ? `
+          <div class="model-call">
+            <span class="model-call-label">Model id</span>
+            <button class="model-call-id" onclick="copyModelId(this, '${esc(c.comboName)}')" title="Copy the id to use in a request">
+              <code>@${esc(c.comboName)}</code>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.6a1.6 1.6 0 0 0-1.6-1.6H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6h1.9"/></svg>
+            </button>
+          </div>` : ""}
 
         <div class="catalog-foot">
           ${statusPill(c.status)}
@@ -1539,6 +1554,19 @@ async function renderCatalog(target) {
  * belongs there rather than making them switch tabs and find it again in a
  * dropdown.
  */
+/** Copy a model id, since it is the string a client actually sends. */
+window.copyModelId = async function (btn, comboName) {
+  const id = `@${comboName}`;
+  try {
+    await navigator.clipboard.writeText(id);
+    toast(`Copied ${id}`);
+  } catch {
+    // Clipboard access is denied in some contexts; telling the user what to
+    // copy is better than a silent failure.
+    toast(`Copy this id: ${id}`);
+  }
+};
+
 window.tryModel = function (comboName) {
   state.pendingModel = comboName;
   if (currentView === "playground") renderView("playground");
@@ -1821,7 +1849,7 @@ async function renderUsage(target) {
     ? data.logs.map((r) => `
       <tr>
         <td class="muted">${relTime(r.ts)}</td>
-        <td class="mono">${esc(r.combo ? "@" + r.combo : r.model)}</td>
+        <td>${r.combo ? esc(catalogTitle(r.combo)) : `<span class="mono">${esc(r.model)}</span>`}</td>
         <td class="muted">${esc(r.keyLabel || "—")}</td>
         <td>${statusCell(r.status)}</td>
         <td class="num">${num((r.promptTokens || 0) + (r.completionTokens || 0))}</td>
@@ -1834,7 +1862,7 @@ async function renderUsage(target) {
 
   const comboOptions = [
     `<option value="">All models</option>`,
-    ...data.facets.combos.map((c) => `<option value="${esc(c)}"${usageState.combo === c ? " selected" : ""}>@${esc(catalogTitle(c))}</option>`),
+    ...data.facets.combos.map((c) => `<option value="${esc(c)}"${usageState.combo === c ? " selected" : ""}>${esc(catalogTitle(c))}</option>`),
   ].join("");
   const keyOptions = [
     `<option value="">All keys</option>`,
@@ -2452,10 +2480,31 @@ window.copyReferral = async function () {
   }
 };
 
-/** The display title for a combo name, from the loaded catalog; falls back to @name. */
+/**
+ * The display name for a combo, from the loaded catalog.
+ *
+ * Every user-facing surface uses this rather than the stored name: the title is
+ * the published, human label ("Deepseek-v4.1-flash"), and the combo name is an
+ * internal id ("trolygv_deepseek") that happens to leak operator shorthand. A
+ * dashboard that shows the internal id next to every model looks unfinished
+ * even where the id is accurate.
+ *
+ * The id is *not* useless, though — routing resolves a request against the combo
+ * name, not the title, so it is the string a client must send. It is therefore
+ * surfaced as a labelled "model id" where the user is being told how to call the
+ * model, and nowhere else.
+ */
 function catalogTitle(comboName) {
   const entry = state.catalog.find((c) => c.comboName === comboName);
-  return entry ? entry.title || entry.comboName : `@${comboName}`;
+  // A combo in a log row may have since been unpublished; fall back to the id
+  // rather than showing nothing, since that is still what the request used.
+  return entry ? entry.title || entry.comboName : comboName;
+}
+
+/** True when a combo's stored name differs from its published title. */
+function hasHiddenId(comboName) {
+  const entry = state.catalog.find((c) => c.comboName === comboName);
+  return Boolean(entry && entry.title && entry.title !== entry.comboName);
 }
 
 // ── Modal helpers ──────────────────────────────────────────────────────────
