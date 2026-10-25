@@ -485,16 +485,44 @@ portal.get("/usage/export.csv", (c) => {
   const from = (filter.from ?? "").slice(0, 10);
   const to = (filter.to ?? new Date().toISOString()).slice(0, 10);
 
+  /**
+   * The export is labelled the way the page is.
+   *
+   * Two things must not reach the file that the table already hides: the
+   * upstream `model` (a provider-qualified id naming the operator's routing
+   * infrastructure) and the stored combo name (operator shorthand, where the
+   * published title is what users see). A spreadsheet is as much a user-facing
+   * surface as the page, and arguably more likely to be forwarded.
+   */
+  const labelFor = (r: { combo?: string | null; model?: string }) => {
+    if (r.combo) return getCatalogEntry(r.combo)?.title || r.combo;
+    // A direct call has no combo; the model id is what the caller asked for.
+    return r.model || "";
+  };
+
   const body = toCsv(
-    ["timestamp", "model", "combo", "key", "status", "prompt_tokens", "completion_tokens", "latency_ms", "cost_usd"],
+    [
+      "timestamp", "model", "combo", "key", "status",
+      "prompt_tokens", "completion_tokens",
+      // Cached tokens are broken out as their own columns: they are billed at
+      // their own rates, so a spreadsheet that has only the two prompt columns
+      // cannot reproduce the cost column — or show anyone the cache saving.
+      "cache_read_tokens", "cache_write_tokens",
+      "latency_ms", "cost_usd",
+    ],
     rows.map((r) => [
       r.ts,
-      r.model,
+      // "model" is the display label (the combo's title, or the model id for a
+      // direct call); "combo" keeps the id, since a spreadsheet pivoting by
+      // combo needs a stable key that survives a title change.
+      labelFor(r),
       r.combo ?? "",
       r.keyLabel ?? "",
       r.status,
       r.promptTokens ?? 0,
       r.completionTokens ?? 0,
+      r.cacheReadTokens ?? 0,
+      r.cacheWriteTokens ?? 0,
       r.latencyMs ?? 0,
       // Six decimals: a single cheap call rounds to 0.00 at two, and a column of
       // zeros does not add up to the spend shown on screen.

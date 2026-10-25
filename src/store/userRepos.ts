@@ -726,6 +726,17 @@ export interface UserUsage {
   failures: number;
   promptTokens: number;
   completionTokens: number;
+  /**
+   * Prompt tokens the upstream served from (and wrote to) its prompt cache.
+   *
+   * Reported apart from `promptTokens` because they are billed at their own
+   * rates, and because the saving is the point: a cached turn costs a fraction
+   * of a fresh one, and a total that folded them together would hide that. On
+   * OpenAI-shaped rows the write count is always zero, which is correct — that
+   * API has no separate cache write.
+   */
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
   /** Micro-USD spent on paid combos in the window. */
   spendMicros: number;
 }
@@ -762,6 +773,8 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
         COALESCE(SUM(
           CASE WHEN c.access = 'paid' THEN
             (u.promptTokens * c.priceInputPerMTokensMicros
@@ -782,6 +795,8 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
     failures: row?.failures ?? 0,
     promptTokens: row?.promptTokens ?? 0,
     completionTokens: row?.completionTokens ?? 0,
+    cacheReadTokens: row?.cacheReadTokens ?? 0,
+    cacheWriteTokens: row?.cacheWriteTokens ?? 0,
     spendMicros: Math.round(row?.spendMicros ?? 0),
   };
 }
@@ -792,7 +807,7 @@ export function getUserUsageLogs(userId: string, limit = 100): any[] {
   const safe = Number.isFinite(limit) && limit > 0 ? Math.min(1000, Math.floor(limit)) : 100;
   return db
     .prepare(`
-      SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens, k.label AS keyLabel
+      SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens, u.cacheReadTokens, u.cacheWriteTokens, k.label AS keyLabel
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
       WHERE k.userId = ?
       ORDER BY u.ts DESC LIMIT ?
@@ -881,6 +896,7 @@ export function getUserUsageLogsPaged(
   const rows = db
     .prepare(`
       SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens,
+             u.cacheReadTokens, u.cacheWriteTokens,
              u.apiKeyId, k.label AS keyLabel
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
       WHERE ${sql}
@@ -909,6 +925,7 @@ export function getUserUsageRowsForExport(
   const rows = db
     .prepare(`
       SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens,
+             u.cacheReadTokens, u.cacheWriteTokens,
              k.label AS keyLabel,
              CASE WHEN c.access = 'paid' THEN
                (u.promptTokens * c.priceInputPerMTokensMicros
@@ -984,15 +1001,30 @@ export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filte
     `)
     .all(...params) as any[];
 
+  /**
+   * Grouped by the combo a request entered through, not by the upstream model
+   * id it landed on.
+   *
+   * The stored `model` is the provider-qualified id (`workbuddyai/deepseek-…`),
+   * which names the operator's infrastructure — which provider serves a combo,
+   * and how the routing was wired. A portal user calls combos; the provider
+   * behind one is not theirs to see, and grouping on it also split a single
+   * combo across several rows as its routing moved.
+   *
+   * A direct (non-combo) call has no combo, and there the model id *is* the
+   * thing the user named, so it is the honest label.
+   */
   const byModel = db
     .prepare(`
-      SELECT u.model AS name, COUNT(*) AS requests,
+      SELECT COALESCE(NULLIF(u.combo, ''), u.model) AS name,
+        COUNT(*) AS requests,
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(AVG(u.latencyMs), 0) AS avgLatencyMs, ${spend}
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
       LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE ${sql}
-      GROUP BY u.model ORDER BY spendMicros DESC, requests DESC LIMIT 20
+      GROUP BY COALESCE(NULLIF(u.combo, ''), u.model)
+      ORDER BY spendMicros DESC, requests DESC LIMIT 20
     `)
     .all(...params) as any[];
 

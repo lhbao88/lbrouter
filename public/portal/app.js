@@ -196,6 +196,43 @@ function esc(s) {
 function usd(n) {
   return `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
+
+/**
+ * A per-million-token price, with enough precision to be truthful.
+ *
+ * A cache-read rate is routinely a fraction of a cent — $0.005/M against an
+ * input price of $0.05/M — and `usd()`'s two decimals round that to $0.01, which
+ * is double what the user is actually charged. Money totals keep the fixed two
+ * decimals; unit rates get as many as they need, capped so the row stays even.
+ */
+/**
+ * A spend total, which may legitimately be a fraction of a cent.
+ *
+ * `usd()` rounds to two decimals, and a period whose real spend is $0.000091
+ * renders as "$0.00" — technically rounded, but it tells the user nothing was
+ * charged when something was. Below a cent, the leading digits are shown
+ * instead, with a "<$0.01" floor only when the amount is too small to print.
+ */
+function spendUsd(n) {
+  const v = Number(n || 0);
+  if (v === 0) return "$0.00";
+  if (v >= 0.01) return usd(v);
+  const s = v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  return s === "0.00" ? "<$0.01" : `$${s}`;
+}
+
+function priceUsd(n) {
+  const v = Number(n || 0);
+  if (v === 0) return "$0";
+  /**
+   * Two decimals at minimum — a cent is the smallest unit a reader expects to
+   * see — and up to six, so a sub-cent cache rate is shown as the amount
+   * actually charged ($0.0625) instead of a rounded one ($0.063). Capping at
+   * three digits was itself a bug: it rounded a real rate and made the card
+   * disagree with the bill.
+   */
+  return `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+}
 function num(n) {
   return Number(n || 0).toLocaleString();
 }
@@ -454,7 +491,7 @@ async function loadPricing() {
       ${c.description ? `<p class="muted">${esc(c.description)}</p>` : ""}
       <div class="price-amount">${
         c.access === "paid"
-          ? `${usd(c.priceInputPerMTokensUsd)} <span class="muted" style="font-size:12px">/ M in</span> · ${usd(c.priceOutputPerMTokensUsd)} <span class="muted" style="font-size:12px">/ M out</span>`
+          ? `${priceUsd(c.priceInputPerMTokensUsd)} <span class="muted" style="font-size:12px">/ M in</span> · ${priceUsd(c.priceOutputPerMTokensUsd)} <span class="muted" style="font-size:12px">/ M out</span>`
           : "Free"
       }</div>
     </div>`).join("");
@@ -1142,7 +1179,6 @@ async function renderOverview(target) {
   const u = m.usage.last24;
   const prev = summary.last24.previous;
   const series = summary.series;
-  const tokens = u.promptTokens + u.completionTokens;
   // The previous period's token count is not returned (only requests and spend
   // are), so the token metric shows the split instead of a delta it cannot
   // compute honestly.
@@ -1158,7 +1194,7 @@ async function renderOverview(target) {
               <td>${relTime(r.ts)}</td>
               <td>${r.combo ? esc(catalogTitle(r.combo)) : `<span class="mono">${esc(r.model)}</span>`}</td>
               <td>${statusCell(r.status)}</td>
-              <td class="num">${num((r.promptTokens || 0) + (r.completionTokens || 0))}</td>
+              <td class="num">${tokenCell(r)}</td>
             </tr>`).join("")}</tbody>
         </table>
       </div>`
@@ -1200,9 +1236,9 @@ async function renderOverview(target) {
       })}
       ${metric({
         label: "Tokens",
-        value: num(tokens),
+        value: num(tokenTotal(u)),
         period: metricPeriod(u.period.hours),
-        sub: `${num(u.promptTokens)} in · ${num(u.completionTokens)} out`,
+        sub: tokenSummary(u),
         delta: prevTokens,
         spark: sparkline(series, { amountOf: (p) => p.requests, failOf: () => 0, label: "Traffic volume, last 14 days" }),
       })}
@@ -1370,7 +1406,7 @@ function comboChecklist(catalog, attached) {
         <input type="checkbox" value="${esc(c.comboName)}" ${attached.has(c.comboName) ? "checked" : ""}>
         <div style="flex:1">
           <div>${esc(c.title || c.comboName)} <span class="pill ${c.access}">${c.access}</span></div>
-          <div class="muted mono">${c.access === "paid" ? `${usd(c.priceInputPerMTokensUsd)}/${usd(c.priceOutputPerMTokensUsd)} per M in/out` : "Free"}</div>
+          <div class="muted mono">${c.access === "paid" ? `${priceUsd(c.priceInputPerMTokensUsd)}/${priceUsd(c.priceOutputPerMTokensUsd)} per M in/out` : "Free"}</div>
         </div>
       </label>`)
     .join("")}</div>`;
@@ -1447,6 +1483,57 @@ function statusPill(status) {
 }
 
 /**
+ * The token total with its breakdown for a summary figure.
+ *
+ * The headline stays a single number; the line under it names every kind that
+ * was billed. Cache tokens are called out because they are the difference
+ * between an expensive period and a cheap one, and a line reading only
+ * "31 in · 105 out" leaves a user unable to account for what they were charged.
+ */
+function tokenSummary(u) {
+  const read = u.cacheReadTokens || 0;
+  const write = u.cacheWriteTokens || 0;
+  const parts = [`${num(u.promptTokens)} in`, `${num(u.completionTokens)} out`];
+  if (read) parts.push(`${num(read)} cache read`);
+  if (write) parts.push(`${num(write)} cache write`);
+  return parts.join(" · ");
+}
+
+/** Total tokens billed for a summary: fresh prompt, completion, and both cache sides. */
+function tokenTotal(u) {
+  return (u.promptTokens || 0) + (u.completionTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0);
+}
+
+function tokenSplit(r) {
+  const input = r.promptTokens || 0;
+  const output = r.completionTokens || 0;
+  const read = r.cacheReadTokens || 0;
+  const write = r.cacheWriteTokens || 0;
+  return { input, output, read, write, total: input + output + read + write };
+}
+
+/**
+ * A request's tokens, split by the kind that was billed.
+ *
+ * A bare total says nothing about why one call cost more than another: a turn
+ * whose prompt was served from cache is charged a fraction of a fresh one, and
+ * folding the cache count into "tokens" hides exactly the number that explains
+ * the bill. The total stays visible; the split sits under it.
+ */
+function tokenCell(r) {
+  const t = tokenSplit(r);
+  if (!t.total) return `<span class="muted">—</span>`;
+  // Same grouping as the total above, so "2,400 cached" does not sit under a
+  // "3,286" it visually disagrees with.
+  const parts = [`${num(t.input)} in`, `${num(t.output)} out`];
+  if (t.read) parts.push(`${num(t.read)} cached`);
+  if (t.write) parts.push(`${num(t.write)} written`);
+  return `
+    <span class="tok-total">${num(t.total)}</span>
+    <span class="tok-split">${parts.join(" · ")}</span>`;
+}
+
+/**
  * An HTTP status code as a short coloured label.
  *
  * `statusPill` above is for a combo's *health*; this is for a single request's
@@ -1503,16 +1590,25 @@ async function renderCatalog(target) {
         </div>
         ${c.description ? `<p class="muted" style="margin:.6rem 0 0">${esc(c.description)}</p>` : ""}
 
-        <!-- Price split by direction: input and output tokens are billed at
-             different rates, and a single "per M" figure hides which is which. -->
+        <!--
+          Price split by token kind, because they are billed at different rates:
+          input, output, and the two cache rates. A single "per M" figure — or
+          omitting the cache rates — leaves a buyer unable to work out what a
+          cached turn costs, which is exactly the number that matters on a long
+          conversation.
+        -->
         <div class="price-row">
           ${
             c.access === "paid"
-              ? `<span>Input <b>${usd(c.priceInputPerMTokensUsd)}</b> / M</span>
-                 <span>Output <b>${usd(c.priceOutputPerMTokensUsd)}</b> / M</span>`
+              ? `<span>Input <b>${priceUsd(c.priceInputPerMTokensUsd)}</b> / M</span>
+                 <span>Output <b>${priceUsd(c.priceOutputPerMTokensUsd)}</b> / M</span>
+                 ${cachePriceHtml(c)}`
               : `<span>No charge for this model</span>`
           }
         </div>
+        ${c.access === "paid" && (c.priceCacheReadPerMTokensUsd == null || c.priceCacheWritePerMTokensUsd == null)
+          ? `<p class="price-footnote">* Billing default — the operator has not set this cache price.</p>`
+          : ""}
 
         <!--
           The id appears only when it differs from the title, and only as a
@@ -1835,10 +1931,21 @@ async function renderUsage(target) {
   listQuery.set("limit", String(usageState.limit));
   listQuery.set("page", String(usageState.page));
 
-  const [data, groups] = await Promise.all([
+  /**
+   * The catalogue is fetched here as well as on the other tabs.
+   *
+   * `catalogTitle()` maps a stored combo name to its published title, and it
+   * reads from `state.catalog`. On a page reached directly (a reload, a shared
+   * link) nothing had populated it, so the log and the model filter fell back to
+   * the internal name — the operator's shorthand leaked on exactly the tab a
+   * user is most likely to bookmark.
+   */
+  const [data, groups, catalog] = await Promise.all([
     api("GET", `/usage?${listQuery.toString()}`),
     api("GET", `/usage/breakdown?${q.toString()}`),
+    state.catalog.length ? Promise.resolve(state.catalog) : api("GET", "/catalog"),
   ]);
+  state.catalog = catalog;
 
   const s = data.summary;
   const period = data.period;
@@ -1852,7 +1959,7 @@ async function renderUsage(target) {
         <td>${r.combo ? esc(catalogTitle(r.combo)) : `<span class="mono">${esc(r.model)}</span>`}</td>
         <td class="muted">${esc(r.keyLabel || "—")}</td>
         <td>${statusCell(r.status)}</td>
-        <td class="num">${num((r.promptTokens || 0) + (r.completionTokens || 0))}</td>
+        <td class="num">${tokenCell(r)}</td>
         <td class="num">${num(r.latencyMs)}ms</td>
       </tr>`).join("")
     : `<tr><td colspan="6" class="muted" style="text-align:center;padding:2rem">No activity in this period. Widen the date range or clear the filters.</td></tr>`;
@@ -1881,11 +1988,11 @@ async function renderUsage(target) {
         sub: `${num(s.failures)} failed`,
       })}
       ${metric({
-        label: "Tokens", value: num(s.promptTokens + s.completionTokens), period: metricPeriod(hours),
-        sub: `${num(s.promptTokens)} in · ${num(s.completionTokens)} out`,
+        label: "Tokens", value: num(tokenTotal(s)), period: metricPeriod(hours),
+        sub: tokenSummary(s),
       })}
       ${metric({
-        label: "Spend", value: usd(s.spendMicros / 1e6), period: metricPeriod(hours),
+        label: "Spend", value: spendUsd(s.spendMicros / 1e6), period: metricPeriod(hours),
         sub: "Paid models only",
       })}
     </div>
@@ -1919,7 +2026,14 @@ async function renderUsage(target) {
     </div>
 
     <div class="grid grid-3" style="margin-top:1.4rem">
-      ${breakdown("Spend by model", groups.byModel, { format: (v) => usd(v / 1e6), amountOf: (r) => r.spendMicros })}
+      ${breakdown("Spend by model", groups.byModel, {
+        // The server groups on the combo name; show its published title. A
+        // direct call comes back as the model id, which `catalogTitle` passes
+        // through unchanged because no combo matches it.
+        labelOf: (r) => (state.catalog.some((c) => c.comboName === r.name) ? catalogTitle(r.name) : r.name),
+        format: (v) => usd(v / 1e6),
+        amountOf: (r) => r.spendMicros,
+      })}
       ${breakdown("Spend by key", groups.byKey, { format: (v) => usd(v / 1e6), amountOf: (r) => r.spendMicros })}
       ${breakdown("Per day", groups.daily, { labelOf: (r) => r.day, format: (v) => num(v) })}
     </div>
@@ -1984,7 +2098,7 @@ async function renderWallet(target) {
     ${lowNote}
 
     <div class="grid grid-3">
-      ${metric({ label: "Spend", value: usd(w.spend7Usd), period: "7d", sub: `${usd(w.spend30Usd)} over 30 days` })}
+      ${metric({ label: "Spend", value: spendUsd(w.spend7Usd), period: "7d", sub: `${spendUsd(w.spend30Usd)} over 30 days` })}
       ${metric({ label: "Added", value: usd(w.toppedUpUsd), period: "all-time", sub: `${usd(w.grantUsd)} in grants and welcome credit` })}
       ${metric({
         label: "Billed", value: usd(w.debitedUsd), period: "all-time",
@@ -2505,6 +2619,38 @@ function catalogTitle(comboName) {
 function hasHiddenId(comboName) {
   const entry = state.catalog.find((c) => c.comboName === comboName);
   return Boolean(entry && entry.title && entry.title !== entry.comboName);
+}
+
+/**
+ * The cache prices for a model, as the catalog shows them.
+ *
+ * A cache read is billed per million cached input tokens, and a cache write on
+ * top of the input rate, so neither can be inferred from the headline input
+ * price by the reader.
+ *
+ * When the operator has not set a cache price, billing does *not* charge zero:
+ * `costMicros` falls back to a tenth of input for a read and input × 1.25 for a
+ * write. Showing "—" in that case would understate what a cached turn actually
+ * costs, so the effective figure is shown and marked as the default. The
+ * arithmetic mirrors `costMicros` in src/store/userRepos.ts — if that ratio ever
+ * changes, this must change with it.
+ */
+function cachePriceHtml(model) {
+  const input = Number(model.priceInputPerMTokensUsd) || 0;
+  const readSet = model.priceCacheReadPerMTokensUsd != null;
+  const writeSet = model.priceCacheWritePerMTokensUsd != null;
+  const read = readSet ? Number(model.priceCacheReadPerMTokensUsd) : input / 10;
+  const write = writeSet ? Number(model.priceCacheWritePerMTokensUsd) : input * 1.25;
+
+  // A free-write upstream (OpenAI-shaped logs carry no write count) charges
+  // nothing for the write side, so say that rather than "$0.00 / M".
+  const writeLabel = write > 0
+    ? `<span${writeSet ? "" : ' class="price-default" title="Operator has not set a cache-write price; this is the billing default (input × 1.25)."'}>Cache write <b>${priceUsd(write)}</b> / M${writeSet ? "" : " *"}</span>`
+    : "";
+
+  return `
+    <span${readSet ? "" : ' class="price-default" title="Operator has not set a cache-read price; this is the billing default (input ÷ 10)."'}>Cache read <b>${priceUsd(read)}</b> / M${readSet ? "" : " *"}</span>
+    ${writeLabel}`;
 }
 
 // ── Modal helpers ──────────────────────────────────────────────────────────

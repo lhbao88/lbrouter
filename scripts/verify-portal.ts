@@ -642,7 +642,21 @@ let meterKeyId = "";
   const nastyCsv = await (await app.request(`/api/portal/usage/export.csv?t=${dl2}&hours=1`)).text();
   check("a comma and quote in a key label survive as one field", nastyCsv.includes('"a,""b"" =1+1"'), nastyCsv.split("\r\n")[1]?.slice(0, 80));
   check("a formula-looking label is neutralised", nastyCsv.includes("'=1+1") || !nastyCsv.includes(',=1+1'), "leading = not prefixed");
-  check("...and the row still has the right column count", (nastyCsv.trim().split("\r\n")[1].match(/","/g) || []).length === 8, "column count wrong");
+  // Derived from the header rather than a literal: the column set grows as the
+  // export gains fields (cache counts most recently), and a hardcoded count
+  // turns every such addition into a false failure.
+  {
+    const [headerLine, ...dataLines] = nastyCsv.trim().split("\r\n");
+    const columns = (headerLine.match(/","/g) || []).length + 1;
+    // Every data row must split into the same number of quoted fields as the
+    // header, which is what catches an unescaped comma inside a value.
+    const rowsMatch = dataLines.every((line) => (line.match(/","/g) || []).length + 1 === columns);
+    check(
+      "...and every row has as many columns as the header",
+      columns === 11 && rowsMatch,
+      `header ${columns} columns, rows ${rowsMatch ? "match" : "differ"}`
+    );
+  }
 
   await portalReq(`/keys/${nastyKey.apiKey.id}`, { method: "DELETE" }, userToken);
 }

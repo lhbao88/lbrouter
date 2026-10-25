@@ -1500,6 +1500,22 @@ a, .linklike {
   font-size: 12.5px; color: var(--text-dim);
 }
 .price-row b { color: var(--text); font-variant-numeric: tabular-nums; }
+/* A rate the operator did not set, so it is the billing default rather than a
+ * published choice. Dotted-underlined so the asterisk has something to point at. */
+.price-default { text-decoration: underline dotted 1px; text-underline-offset: 3px; cursor: help; }
+.price-footnote { color: var(--text-faint); font-size: 11.5px; margin: 0.45rem 0 0; }
+
+/* A token total with its billed split underneath, so a cached call reads as
+ * cheap rather than as an unexplained smaller number. */
+.tok-total { display: block; font-variant-numeric: tabular-nums; }
+.tok-split {
+  display: block;
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 /*
  * The model id, as a labelled, copyable value.
