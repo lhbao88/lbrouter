@@ -111,9 +111,38 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "General",
   },
   {
+    key: "promptCacheFirstTurn",
+    label: "Cache static prefix on first turn",
+    help: "Cache stable tools and system prompts from the first turn when automatic prompt caching is enabled. Useful for repeated agent sessions; cache writes may cost extra on one-shot traffic.",
+    type: "boolean",
+    default: false,
+    group: "General",
+  },
+  {
+    key: "cacheAffinityTtlSeconds",
+    label: "Cache affinity lifetime",
+    help: "Keep conversations on their previous account for this many seconds after a successful turn. Match this to the upstream cache lifetime. This does not change the upstream cache TTL.",
+    type: "number",
+    default: 300,
+    min: 1,
+    max: 86400,
+    unit: "seconds",
+    group: "General",
+  },
+  {
+    key: "cacheAffinityMaxEntries",
+    label: "Cache affinity capacity",
+    help: "Maximum remembered conversation/model pairs. Oldest successful turns are evicted when full.",
+    type: "number",
+    default: 4096,
+    min: 1,
+    max: 100000,
+    group: "General",
+  },
+  {
     key: "promptCacheAuto",
     label: "Automatic prompt caching",
-    help: "When a client that cannot mark prompt-cache breakpoints (any OpenAI-format client) is routed to an Anthropic upstream, place up to three breakpoints itself: the last tool, the last system block, and the last message. The prefix is then billed at the cached rate on every later turn instead of the full input price. Clients that do send their own breakpoints are never touched. Turn this off if you pay Anthropic directly and prefer to manage caching yourself.",
+    help: "Add cache breakpoints on stable tools/system and a growing conversation for Anthropic upstreams. Long tool turns can use a fourth breakpoint on prior history. Existing client breakpoints are preserved. Cache hits depend on upstream token thresholds, TTL and exact prefix matching.",
     type: "boolean",
     default: true,
     group: "General",
@@ -425,6 +454,9 @@ export interface Settings {
   maxFailurePenalty: number;
   usageRetentionDays: number;
   promptCacheAuto: boolean;
+  promptCacheFirstTurn: boolean;
+  cacheAffinityTtlSeconds: number;
+  cacheAffinityMaxEntries: number;
   signupGrantUsd: number;
   referralEnabled: boolean;
   referralRefereeRewardUsd: number;
@@ -562,6 +594,9 @@ export function getSettings(): Settings {
     maxFailurePenalty: readNumber("maxFailurePenalty"),
     usageRetentionDays: readNumber("usageRetentionDays"),
     promptCacheAuto: readBoolean("promptCacheAuto"),
+    promptCacheFirstTurn: readBoolean("promptCacheFirstTurn"),
+    cacheAffinityTtlSeconds: readNumber("cacheAffinityTtlSeconds"),
+    cacheAffinityMaxEntries: readNumber("cacheAffinityMaxEntries"),
     signupGrantUsd: readNumber("signupGrantUsd"),
     referralEnabled: readBoolean("referralEnabled"),
     referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),

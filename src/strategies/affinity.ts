@@ -2,36 +2,17 @@ import { createHash } from "node:crypto";
 import type { ResolvedTarget } from "../types.js";
 
 /**
- * Conversation affinity, for prompt-cache locality.
- *
- * A prompt cache is a property of the upstream *account*: Anthropic, OpenAI and
- * Gemini all keep the prefix per credential, and nothing one key cached can be
- * read by another. The router's balancing modes, though, deliberately spread
- * consecutive requests across accounts — round-robin rotates every request, and
- * weighted picks at random — so a multi-turn agent conversation that is
- * byte-identical up to the last turn was billed as a cache *write* (1.25x the
- * input price) on every key it touched, and never as a *read* (0.1x).
- *
- * This table pairs a conversation with the connection that served its previous
- * turn, and `preferAffine` moves that connection to the front of the list. It is
- * a preference, not a pin: every other target stays behind it in the order the
- * balancer chose, so a failover is still one attempt away, and a connection
- * that is unhealthy never appears in the list to begin with.
- *
- * The key is the stable head of the conversation — the system prompt and the
- * first user turn — not the whole body. Two conversations of one agent share
- * their prefix but differ later, and the prefix is exactly what the cache is
- * keyed on upstream.
+ * Keep repeated conversation prefixes on the account that last served them.
+ * Cache isolation varies by provider; account affinity also avoids crossing
+ * upstream routing pools. This is a preference: unhealthy accounts and missing
+ * candidates never prevent normal fallback.
  */
 
 /** How long a conversation keeps its affinity. Longer than a cache's own TTL is pointless. */
 const AFFINITY_TTL_MS = 5 * 60_000;
 
 /** Bound on the table: an agent churns conversations, and this runs per request. */
-const MAX_ENTRIES = 512;
-
-/** Only the head of a turn is hashed; a long tool result adds nothing but cost. */
-const HASH_CHARS = 4096;
+const MAX_ENTRIES = 4096;
 
 interface AffinityEntry {
   connectionId: string;
@@ -39,21 +20,6 @@ interface AffinityEntry {
 }
 
 const affinities = new Map<string, AffinityEntry>();
-
-/** Pull the text out of a message whose content may be a string or a block array. */
-function contentHead(content: unknown): string {
-  if (typeof content === "string") return content.slice(0, HASH_CHARS);
-  if (Array.isArray(content)) {
-    const text = content
-      .map((part: any) =>
-        typeof part === "string" ? part : part?.text ?? part?.content ?? ""
-      )
-      .filter((t) => typeof t === "string" && t)
-      .join("");
-    return text.slice(0, HASH_CHARS);
-  }
-  return "";
-}
 
 /**
  * The stable head of the conversation, as an opaque key, or null when the body
@@ -66,13 +32,9 @@ function contentHead(content: unknown): string {
  */
 export function conversationKey(body: any, scope: string): string | null {
   if (!body || typeof body !== "object") return null;
-
-  const system =
-    typeof body.system === "string"
-      ? body.system
-      : Array.isArray(body.system)
-        ? contentHead(body.system)
-        : "";
+  if (typeof body.prompt_cache_key === "string" && body.prompt_cache_key) {
+    return createHash("sha256").update(JSON.stringify([scope, "explicit", body.prompt_cache_key])).digest("hex");
+  }
 
   const messages = Array.isArray(body.messages)
     ? body.messages
@@ -88,17 +50,14 @@ export function conversationKey(body: any, scope: string): string | null {
    * prompt the same conversation — and pinned all of them to whichever account
    * happened to serve the last one.
    */
-  const first = messages.find((m: any) => m && m.role !== "system") ?? null;
-  const head = first ? contentHead(first.content ?? first.text ?? "") : "";
+  const first = messages.find((m: any) => m?.role === "user") ?? null;
+  const head = typeof body.input === "string" ? body.input : first?.content ?? first?.text ?? "";
+  const instructions = messages.filter((m: any) => m?.role === "system" || m?.role === "developer");
   // A one-shot request with no conversation head has no cache to keep warm.
-  if (!system && !head) return null;
+  if (!body.system && !head && !body.instructions && instructions.length === 0) return null;
 
   return createHash("sha256")
-    .update(scope)
-    .update("\u0000")
-    .update(system)
-    .update("\u0000")
-    .update(head)
+    .update(JSON.stringify([scope, "prefix", body.system ?? "", body.instructions ?? "", instructions, head]))
     .digest("hex");
 }
 
@@ -111,13 +70,14 @@ export function conversationKey(body: any, scope: string): string | null {
  */
 export function preferAffine(
   targets: ResolvedTarget[],
-  key: string | null
+  key: string | null,
+  ttlMs = AFFINITY_TTL_MS
 ): ResolvedTarget[] {
   if (!key || targets.length < 2) return targets;
 
   const entry = affinities.get(key);
   if (!entry) return targets;
-  if (Date.now() - entry.at > AFFINITY_TTL_MS) {
+  if (Date.now() - entry.at >= ttlMs) {
     affinities.delete(key);
     return targets;
   }
@@ -137,7 +97,7 @@ export function preferAffine(
 }
 
 /** Remember which connection served this conversation, for its next turn. */
-export function rememberAffine(key: string | null, connectionId: string): void {
+export function rememberAffine(key: string | null, connectionId: string, ttlMs = AFFINITY_TTL_MS, maxEntries = MAX_ENTRIES): void {
   if (!key) return;
 
   // Delete first so the re-insertion lands at the end of the Map's insertion
@@ -145,13 +105,13 @@ export function rememberAffine(key: string | null, connectionId: string): void {
   affinities.delete(key);
   affinities.set(key, { connectionId, at: Date.now() });
 
-  if (affinities.size <= MAX_ENTRIES) return;
+  if (affinities.size <= maxEntries) return;
   const now = Date.now();
   for (const [k, v] of affinities) {
-    if (now - v.at > AFFINITY_TTL_MS) affinities.delete(k);
+    if (now - v.at >= ttlMs) affinities.delete(k);
   }
   // Still over the cap (every entry is fresh): drop the oldest insertions.
-  while (affinities.size > MAX_ENTRIES) {
+  while (affinities.size > maxEntries) {
     const oldest = affinities.keys().next();
     if (oldest.done) break;
     affinities.delete(oldest.value);
@@ -175,4 +135,30 @@ export function forgetAffine(key: string | null, connectionId: string): void {
 /** Drop every affinity. Exported for tests, and for a config reset. */
 export function resetAffinity(): void {
   affinities.clear();
+}
+
+/** Reorder accounts within their existing model slots, preserving model order. */
+export function preferAffineGroups(
+  targets: ResolvedTarget[],
+  keyFor: (target: ResolvedTarget) => string | null,
+  ttlMs = AFFINITY_TTL_MS
+): ResolvedTarget[] {
+  const groups = new Map<string, ResolvedTarget[]>();
+  const groupFor = (t: ResolvedTarget) => JSON.stringify([t.provider, t.model, t.address ?? null]);
+  for (const target of targets) {
+    const id = groupFor(target);
+    const group = groups.get(id) ?? [];
+    group.push(target);
+    groups.set(id, group);
+  }
+  for (const [id, group] of groups) {
+    groups.set(id, preferAffine(group, keyFor(group[0]), ttlMs));
+  }
+  const positions = new Map<string, number>();
+  return targets.map((target) => {
+    const id = groupFor(target);
+    const position = positions.get(id) ?? 0;
+    positions.set(id, position + 1);
+    return groups.get(id)![position];
+  });
 }

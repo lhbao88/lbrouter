@@ -19,7 +19,7 @@ import {
 import { updateConnection, logUsage, recordConnectionResult, getConnectionById } from "../store/repos.js";
 import { ensureFreshConnection, OAuthRefreshError } from "../oauth/refresh.js";
 import { getSettings } from "../settings.js";
-import { conversationKey, preferAffine, rememberAffine, forgetAffine } from "./affinity.js";
+import { conversationKey, preferAffineGroups, rememberAffine, forgetAffine } from "./affinity.js";
 
 export interface FallbackResult {
   response: Response;
@@ -122,26 +122,22 @@ export async function executeFallback(
    * Applies only to a Claude outbound body; every other format ignores it. See
    * `applyAutoCacheBreakpoints` for why an OpenAI caller needs it done for it.
    */
-  const cacheOptions = { autoCache: getSettings().promptCacheAuto };
-  /**
-   * The conversation this request belongs to, for cache affinity.
-   *
-   * Prompt caches live on the upstream *account*, so a conversation that moves
-   * between keys pays the write premium on every move and never collects the
-   * read discount. Pinning a conversation's first target to the connection that
-   * served its previous turn keeps the prefix warm without changing the order
-   * of fallbacks behind it.
-   *
-   * Only for targets that are the same model behind several keys. A combo of
-   * different models must keep the order its strategy chose — moving a member
-   * forward there would change *which model* answers, not just which account,
-   * and a cache hit is never worth answering with a different model.
-   */
-  const affinityKey = scope === "same-model" ? conversationKey(body, combo ?? targets[0].address ?? targets[0].model) : null;
-  const ordered = targets.length > 1 ? preferAffine(targets, affinityKey) : targets;
+  const settings = getSettings();
+  const cacheOptions = { autoCache: settings.promptCacheAuto, cacheFirstTurn: settings.promptCacheFirstTurn };
+  const affinityTtl = settings.cacheAffinityTtlSeconds * 1000;
+  // Reorder accounts only inside slots for the same upstream model. Model
+  // selection and the strategy's fallback ladder remain unchanged.
+  const keys = new Map<string, string | null>();
+  const keyFor = (target: ResolvedTarget) => {
+    const scope = JSON.stringify([apiKeyId, combo, target.provider, target.model, target.address ?? null]);
+    if (!keys.has(scope)) keys.set(scope, conversationKey(body, scope));
+    return keys.get(scope)!;
+  };
+  const ordered = preferAffineGroups(targets, keyFor, affinityTtl);
 
   for (let i = 0; i < ordered.length; i++) {
     const target = ordered[i];
+    const affinityKey = keyFor(target);
     const startTime = Date.now();
 
     const record = (
@@ -214,6 +210,7 @@ export async function executeFallback(
         // turn. The translator marks one for it — see applyAutoCacheBreakpoints.
         {
           autoCache: cacheOptions.autoCache,
+          cacheFirstTurn: cacheOptions.cacheFirstTurn,
           // A Reasoning item is only understood by a Responses upstream, and a
           // strict chat-completions one answers it with a 400.
           carryReasoning: outboundFormat === "openai-responses",
@@ -247,6 +244,7 @@ export async function executeFallback(
             // Same marking on the retry: it is the body that actually ships.
             {
               autoCache: cacheOptions.autoCache,
+              cacheFirstTurn: cacheOptions.cacheFirstTurn,
               carryReasoning: outboundFormat === "openai-responses",
             }
           );
@@ -423,7 +421,7 @@ export async function executeFallback(
 
           record(200, Date.now() - startTime, null, usage);
 
-          rememberAffine(affinityKey, target.connection.id);
+          rememberAffine(affinityKey, target.connection.id, affinityTtl, settings.cacheAffinityMaxEntries);
 
   
           return {
@@ -518,7 +516,7 @@ export async function executeFallback(
         record(200, latencyMs, null, usage);
         // This conversation now lives on this account: its next turn should
         // come back here while the prefix is still cached.
-        rememberAffine(affinityKey, target.connection.id);
+        rememberAffine(affinityKey, target.connection.id, affinityTtl, settings.cacheAffinityMaxEntries);
 
         return {
           response: new Response(JSON.stringify(finalResponse), {
@@ -546,7 +544,7 @@ export async function executeFallback(
             }
             controller.close();
             record(200, Date.now() - startTime, null, streamUsage);
-            rememberAffine(affinityKey, target.connection.id);
+            rememberAffine(affinityKey, target.connection.id, affinityTtl, settings.cacheAffinityMaxEntries);
                 logged = true;
           } catch (error: any) {
             // Enqueueing into a cancelled stream throws, so check for the

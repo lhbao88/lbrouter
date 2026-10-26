@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { conversationKey as prefixKey } from "../strategies/affinity.js";
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
@@ -189,19 +189,7 @@ function resetTime(resetsAt: unknown): string | null {
  * the key itself, and truncated so it is a plain token the backend can index.
  */
 function conversationKey(body: any): string {
-  const instructions = typeof body?.instructions === "string" ? body.instructions.slice(0, 4096) : "";
-  const input = Array.isArray(body?.input) ? body.input : [];
-  const first = input[0];
-  const head =
-    typeof first === "string"
-      ? first
-      : JSON.stringify(first?.content ?? first?.text ?? "").slice(0, 4096);
-  return createHash("sha256")
-    .update(instructions)
-    .update("\u0000")
-    .update(head)
-    .digest("hex")
-    .slice(0, 32);
+  return prefixKey(body, "codex")?.slice(0, 32) ?? "codex-empty";
 }
 
 /**

@@ -172,6 +172,32 @@ Optional:
 
 ## Development
 
+### Prompt cache tuning
+
+The dashboard's General settings include:
+
+- `promptCacheAuto` (default `true`): add Anthropic cache breakpoints when the
+  client supplies none. Long tool turns also mark the previous user boundary
+  to keep an earlier cache write reachable. At most four breakpoints are added.
+- `promptCacheFirstTurn` (default `false`): cache stable system/tool prefixes
+  from the first request. Enable for repeated agent sessions; one-shot requests
+  may otherwise pay a cache-write premium without a later read.
+- `cacheAffinityTtlSeconds` (default `300`): prefer the last successful account
+  for this long. This controls routing only, not the upstream cache lifetime.
+- `cacheAffinityMaxEntries` (default `4096`): bound the in-memory conversation/model
+  table. Oldest successful turns are evicted when full; a restart clears it.
+
+Affinity respects a client-supplied `prompt_cache_key`, otherwise derives a key
+from system/developer instructions and the first user turn. Routing scopes
+separate client API keys, combos, providers, models and gateway addresses.
+Mixed-model combos retain their model sequence while preferring warm accounts
+within each model. Unhealthy accounts still follow the usual fallback rules.
+Codex and Grok CLI use the same prefix identity logic for generated cache keys.
+
+Compare cache-read tokens as a share of all input tokens, cache-write volume,
+and actual billed cost on the same workload before and after tuning. A route
+preference cannot guarantee an upstream cache hit.
+
 ```bash
 npm run dev        # Watch mode with tsx
 npm run build      # Compile TypeScript

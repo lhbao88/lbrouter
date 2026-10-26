@@ -18,6 +18,7 @@ const SCRIPTS = [
   "verify-balance",
   "verify-pacing",
   "verify-strategies",
+  "verify-cache",
   "verify-fallback",
   "verify-proxy",
   "verify-custom",

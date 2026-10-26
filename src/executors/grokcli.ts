@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { conversationKey as prefixKey } from "../strategies/affinity.js";
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import { getRegistryEntry } from "../providers/index.js";
@@ -229,19 +229,7 @@ function replayReasoning(body: any): void {
  * own text) never travel as a header value.
  */
 function conversationId(body: any): string {
-  const instructions = typeof body?.instructions === "string" ? body.instructions.slice(0, 4096) : "";
-  const input = Array.isArray(body?.input) ? body.input : [];
-  const first = input[0];
-  const head =
-    typeof first === "string"
-      ? first
-      : JSON.stringify(first?.content ?? first?.text ?? "").slice(0, 4096);
-  return createHash("sha256")
-    .update(instructions)
-    .update("\u0000")
-    .update(head)
-    .digest("hex")
-    .slice(0, 32);
+  return prefixKey(body, "grokcli")?.slice(0, 32) ?? "grokcli-empty";
 }
 
 /**

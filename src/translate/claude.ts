@@ -290,7 +290,7 @@ function claudeImageToDataUrl(source: any): string {
  */
 export function toClaude(
   canonical: CanonicalRequest,
-  options: { autoCache?: boolean } = {}
+  options: { autoCache?: boolean; cacheFirstTurn?: boolean } = {}
 ): any {
   const messages: any[] = [];
   /** Mid-conversation system turns; Claude has no such role in `messages`. */
@@ -486,7 +486,7 @@ export function toClaude(
     };
   }
 
-  if (options.autoCache) applyAutoCacheBreakpoints(result);
+  if (options.autoCache) applyAutoCacheBreakpoints(result, options.cacheFirstTurn);
 
   return result;
 }
@@ -517,17 +517,13 @@ export function toClaude(
  *  - A caller that placed even one breakpoint has made its own choice, and is
  *    left exactly as it is. Clients that cache (Claude Code, ZCode) know their
  *    own segmentation better than any heuristic here.
- *  - A request with a single message is not cached. A write costs 1.25x the
- *    input price, so marking a one-shot prompt pays the premium and never
- *    collects the discount — the cache only wins once a prefix is read again.
- *  - Anthropic allows four breakpoints per request; three are placed, so a
- *    caller's own markers could still be added on top without overflow.
- *  - A prefix below the model's minimum (1024 or 2048 tokens) is simply not
- *    cached by Anthropic; it is not an error, so no size estimate is needed.
+ *  - A single message only caches tools/system when cacheFirstTurn is enabled.
+ *  - Long tool turns can use a fourth breakpoint at the prior user boundary.
+ *  - Prefixes below the upstream model's minimum are simply not cached.
  *
  * Mutates `result` in place. Exported for the translator's tests.
  */
-export function applyAutoCacheBreakpoints(result: any): void {
+export function applyAutoCacheBreakpoints(result: any, cacheFirstTurn = false): void {
   if (!result || typeof result !== "object") return;
 
   const alreadyMarked = [
@@ -539,8 +535,10 @@ export function applyAutoCacheBreakpoints(result: any): void {
   ].some((block: any) => block && typeof block === "object" && block.cache_control);
   if (alreadyMarked) return;
 
-  // One turn has nothing to read back on a later request: skip the 1.25x write.
-  if (!Array.isArray(result.messages) || result.messages.length < 2) return;
+  // Static-prefix caching on the first turn is an operator choice.
+  if (!Array.isArray(result.messages) || result.messages.length === 0) return;
+  const growing = result.messages.length >= 2;
+  if (!growing && !cacheFirstTurn) return;
 
   const mark = (block: any): void => {
     if (block && typeof block === "object" && !block.cache_control) {
@@ -548,21 +546,34 @@ export function applyAutoCacheBreakpoints(result: any): void {
     }
   };
 
-  /**
-   * Message first, then system, then tools — the order Anthropic's own guidance
-   * uses, and the order that decides which mark survives if a caller appends
-   * one later: Anthropic allows four breakpoints, so these three leave exactly
-   * one slot, and the slot nearest the end of the conversation is the one worth
-   * keeping for the caller's own `ttl: "1h"` mark.
-   */
+  // Mark the growing tail, then the stable system/tools. A long turn may
+  // also mark its previous user boundary, using at most four breakpoints.
   const lastMessage = result.messages[result.messages.length - 1];
-  if (lastMessage) {
+  if (lastMessage && growing) {
     if (typeof lastMessage.content === "string") {
       if (lastMessage.content) lastMessage.content = [{ type: "text", text: lastMessage.content }];
     }
     if (Array.isArray(lastMessage.content) && lastMessage.content.length > 0) {
       const last = lastMessage.content[lastMessage.content.length - 1];
       if (last && (last.type !== "text" || last.text)) mark(last);
+    }
+  }
+
+  // Keep the previous request's user boundary reachable when a large tool
+  // turn pushes it beyond Anthropic's lookback window. Use the fourth slot.
+  const lastUser = result.messages.findLastIndex((m: any) => m.role === "user");
+  const previousUser = result.messages.findLastIndex((m: any, i: number) => i < lastUser && m.role === "user");
+  if (previousUser >= 0) {
+    const addedBlocks = result.messages.slice(previousUser + 1).reduce(
+      (n: number, m: any) => n + (Array.isArray(m.content) ? m.content.length : 1), 0);
+    if (addedBlocks >= 20) {
+      const previous = result.messages[previousUser];
+      if (typeof previous.content === "string" && previous.content) {
+        previous.content = [{ type: "text", text: previous.content }];
+      }
+      const block = Array.isArray(previous.content) ? previous.content.at(-1) : null;
+      if (block && (block.type === "text" || block.type === "tool_result" || block.type === "tool_use") &&
+          (block.type !== "text" || block.text)) mark(block);
     }
   }
 
