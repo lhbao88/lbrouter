@@ -10,7 +10,8 @@ strategies.
   Code, GitHub Copilot, OpenAI Codex, plus generic OpenAI-compatible and
   Anthropic-compatible endpoints
 - **Load balancing** — Fallback (sequential), Round-robin (rotate), Weighted
-  (traffic split by weight), Fusion (parallel panel + judge)
+  (traffic split by weight), Cheapest (least-expensive healthy model first,
+  climbing a per-member cost ladder on failure), Fusion (parallel panel + judge)
 - **Combo health** — Every combo tracks its own end-to-end success rate, latency
   and a recent-activity sparkline, so the dashboard shows at a glance whether a
   combo is healthy, degraded, or failing
@@ -95,7 +96,7 @@ client (OpenAI / Anthropic format)
   ↓
 translate → canonical format (hub)
   ↓
-strategy (fallback | round-robin | weighted | fusion)
+strategy (fallback | round-robin | weighted | cheapest | fusion)
   ↓
 connection pool (pick healthy account + proxy)
   ↓

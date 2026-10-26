@@ -18,6 +18,7 @@ import { resolveTargets } from "../src/strategies/resolve.js";
 import { executeRoundRobin } from "../src/strategies/roundRobin.js";
 import { executeWeighted, weightedOrder } from "../src/strategies/weighted.js";
 import { executeFusion } from "../src/strategies/fusion.js";
+import { executeCheapest, cheapestOrder } from "../src/strategies/cheapest.js";
 import { testConnection, discoverModels } from "../src/services/connectionTest.js";
 import { conversationKey, preferAffine, rememberAffine, forgetAffine, resetAffinity } from "../src/strategies/affinity.js";
 
@@ -158,6 +159,56 @@ try {
   const wjson: any = await wr.response.json();
   check("weighted returns a real answer", String(wjson.choices?.[0]?.message?.content).startsWith("answer from"));
 
+  // ── cheapest ──
+  /**
+   * The cheapest strategy answers with the least expensive healthy member,
+   * regardless of the order the combo lists them in. Costs are relative, so
+   * the test uses plain numbers: a 0.5 member must beat a 2 member even when
+   * the 2 is written first, unpriced members sort last, and a failure climbs
+   * to the next-cheapest rather than failing the request.
+   */
+  {
+    const mk = (id: string, cost?: number, failures = 0) =>
+      ({ provider: "groq", model: id, connection: { id, stats: { consecutiveFailures: failures } }, proxy: null, cost } as any);
+    const ordered = cheapestOrder([
+      mk("expensive", 2),
+      mk("cheap", 0.5),
+      mk("free", 0),
+      mk("unknown"),
+    ]);
+    check(
+      "cheapestOrder sorts ascending, unpriced last",
+      ordered.map((t) => t.model).join(",") === "free,cheap,expensive,unknown",
+      ordered.map((t) => `${t.model}=${t.cost ?? "?"}`).join(",")
+    );
+    const tied = cheapestOrder([mk("b", 1), mk("a", 1), mk("c", 1)]);
+    check(
+      "equal costs keep their authored order",
+      tied.map((t) => t.model).join(",") === "b,a,c",
+      tied.map((t) => t.model).join(",")
+    );
+
+    // A real combo through the fake upstream: the cheap model must answer.
+    createCombo({
+      name: "ch",
+      strategy: "cheapest",
+      models: ["groq/llama-3.3-70b-versatile", "groq/llama-3.1-8b-instant"],
+      costs: [5, 1],
+      stickyLimit: 1,
+    });
+    served.length = 0;
+    const { targets: chTargets } = resolveTargets("@ch");
+    check("cheapest targets carry their cost", chTargets.every((t) => typeof t.cost === "number"), chTargets.map((t) => t.cost).join(","));
+    const cr = await executeCheapest("ch", chTargets, body, "openai");
+    const cjson: any = await cr.response.json();
+    check("cheapest returns a real answer", String(cjson.choices?.[0]?.message?.content).startsWith("answer from"));
+    check(
+      "cheapest answered with the cheaper member first",
+      served[0] === "llama-3.1-8b-instant",
+      `first served: ${served[0]}`
+    );
+  }
+
   // ── fusion ──
   createCombo({
     name: "fu",
@@ -224,7 +275,7 @@ try {
   // ── usage rows accumulated across all of the above ──
   check("usage logged for combos", getUsageLogs(100).some((l) => l.combo === "rr2"), "");
 } finally {
-  for (const name of ["rr", "rr2", "wt", "fu"]) {
+  for (const name of ["rr", "rr2", "wt", "fu", "ch"]) {
     try { deleteCombo(name); } catch {}
   }
   for (const id of made) deleteConnection(id);

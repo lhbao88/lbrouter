@@ -739,6 +739,16 @@ export interface UserUsage {
   cacheWriteTokens: number;
   /** Micro-USD spent on paid combos in the window. */
   spendMicros: number;
+  /**
+   * Micro-USD the same traffic would have cost with no prompt cache, and the
+   * difference — the saving. `uncachedCostMicros` bills the whole prompt at the
+   * fresh input rate; `cacheSavedMicros = uncachedCostMicros - spendMicros`.
+   *
+   * Zero (both) when no paid combos were used, or when nothing was cached —
+   * there is no saving to report either way.
+   */
+  uncachedCostMicros: number;
+  cacheSavedMicros: number;
 }
 
 /**
@@ -782,7 +792,16 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
              + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
              + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
           ELSE 0 END
-        ), 0) AS spendMicros
+        ), 0) AS spendMicros,
+        -- The same rows as if every prompt token were billed fresh: the figure
+        -- the saving is measured against. Same JOIN and price columns, so the two
+        -- totals stay consistent with each other and with costMicros().
+        COALESCE(SUM(
+          CASE WHEN c.access = 'paid' THEN
+            ((u.promptTokens + u.cacheReadTokens + u.cacheWriteTokens) * c.priceInputPerMTokensMicros
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
+          ELSE 0 END
+        ), 0) AS uncachedCostMicros
       FROM usage u
       JOIN api_keys k ON k.id = u.apiKeyId
       LEFT JOIN combo_catalog c ON c.comboName = u.combo
@@ -790,6 +809,8 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
     `)
     .get(...params) as any;
 
+  const spendMicros = Math.round(row?.spendMicros ?? 0);
+  const uncachedCostMicros = Math.round(row?.uncachedCostMicros ?? 0);
   return {
     requests: row?.requests ?? 0,
     failures: row?.failures ?? 0,
@@ -797,7 +818,9 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
     completionTokens: row?.completionTokens ?? 0,
     cacheReadTokens: row?.cacheReadTokens ?? 0,
     cacheWriteTokens: row?.cacheWriteTokens ?? 0,
-    spendMicros: Math.round(row?.spendMicros ?? 0),
+    spendMicros,
+    uncachedCostMicros,
+    cacheSavedMicros: Math.max(0, uncachedCostMicros - spendMicros),
   };
 }
 

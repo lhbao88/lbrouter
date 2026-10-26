@@ -78,7 +78,7 @@ import { webhookUrl } from "../payments/http.js";
 
 const admin = new Hono();
 
-const STRATEGIES: ComboStrategy[] = ["fallback", "round-robin", "fusion", "weighted"];
+const STRATEGIES: ComboStrategy[] = ["fallback", "round-robin", "fusion", "weighted", "cheapest"];
 
 /**
  * Compare two secrets without leaking their contents through timing.
@@ -1396,9 +1396,10 @@ function validateComboMember(model: unknown): string | null {
  */
 function realignWeights(
   previousModels: string[],
-  previousWeights: number[] | undefined,
-  nextModels: string[]
-): number[] | undefined {
+  previousWeights: (number | null)[] | undefined,
+  nextModels: string[],
+  missing: number | null = 1
+): (number | null)[] | undefined {
   if (!previousWeights) return previousWeights;
 
   const remaining = previousModels.map((model, index) => ({
@@ -1408,9 +1409,11 @@ function realignWeights(
 
   return nextModels.map((model) => {
     const at = remaining.findIndex((entry) => entry.model === model);
-    if (at === -1) return 1;
+    if (at === -1) return missing;
     const [entry] = remaining.splice(at, 1);
-    return entry.weight ?? 1;
+    // `??` only in the weights case; a cost of `null` is a real "unknown" and
+    // must survive the reorder rather than being turned into a number.
+    return entry.weight ?? missing;
   });
 }
 
@@ -1447,6 +1450,23 @@ function validateCombo(data: any, existing?: any): string | null {
     }
   }
 
+  /**
+   * Costs are optional for the cheapest strategy — a combo with none still
+   * routes (all members unpriced, so it behaves like fallback). When they are
+   * supplied they must line up with the members, and a cost is a relative
+   * figure so any number from 0 up is valid; a missing one on a member is
+   * allowed (that member simply sorts last).
+   */
+  const costs = data.costs ?? existing?.costs;
+  if (strategy === "cheapest" && costs) {
+    if (!Array.isArray(costs) || costs.length !== models.length) {
+      return "Provide one cost per model";
+    }
+    if (costs.some((c: any) => c !== null && (typeof c !== "number" || c < 0))) {
+      return "Costs must be non-negative numbers";
+    }
+  }
+
   return null;
 }
 
@@ -1477,6 +1497,7 @@ admin.post("/combos", async (c) => {
       stickyLimit: clampNumber(data.stickyLimit, 1, 1, 100),
       tuning: data.tuning,
       weights: data.strategy === "weighted" ? data.weights : undefined,
+      costs: data.strategy === "cheapest" ? data.costs : undefined,
       description: data.description?.trim() || undefined,
     });
 
@@ -1511,6 +1532,12 @@ admin.patch("/combos/:name", async (c) => {
     if (reordered) {
       data.weights = realignWeights(existing.models, existing.weights, data.models);
     }
+    // The same index-alignment problem applies to costs: a reorder would
+    // otherwise re-attach every cost to whatever model sits at that index, so a
+    // cheap model moved to the front could inherit the expensive one's cost rank.
+    if (Array.isArray(data.models) && data.costs === undefined) {
+      data.costs = realignWeights(existing.models, existing.costs, data.models, null);
+    }
 
     const invalid = validateCombo(data, existing);
     if (invalid) return c.json({ error: invalid }, 400);
@@ -1541,6 +1568,7 @@ admin.patch("/combos/:name", async (c) => {
       stickyLimit: clampNumber(data.stickyLimit, existing.stickyLimit || 1, 1, 100),
       tuning: data.tuning ?? existing.tuning,
       weights: data.weights ?? existing.weights,
+      costs: data.costs ?? existing.costs,
       description: data.description ?? existing.description,
     });
 

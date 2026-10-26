@@ -1504,6 +1504,27 @@ function tokenTotal(u) {
   return (u.promptTokens || 0) + (u.completionTokens || 0) + (u.cacheReadTokens || 0) + (u.cacheWriteTokens || 0);
 }
 
+/**
+ * The line under the Spend card that says what the prompt cache saved.
+ *
+ * The saving is the difference between billing every prompt token fresh and
+ * billing the cache halves at their own rates — the only figure that turns
+ * "you had some cache reads" into money. It is shown as a proportion too: a
+ * dollar amount means little without the bill it came off, and "12% of your
+ * bill" is the sentence that justifies leaving caching on.
+ *
+ * Nothing to say while there is no saving (no paid usage, or nothing cached),
+ * so the card keeps its plain "Paid models only" note rather than a "$0 saved"
+ * that reads like a failure.
+ */
+function cacheSavingSub(s) {
+  const saved = s.cacheSavedMicros || 0;
+  const uncached = s.uncachedCostMicros || 0;
+  if (saved <= 0 || uncached <= 0) return "Paid models only";
+  const pct = Math.round((saved / uncached) * 100);
+  return `Cache saved ${usd(saved / 1e6)} · ${pct}% off`;
+}
+
 function tokenSplit(r) {
   const input = r.promptTokens || 0;
   const output = r.completionTokens || 0;
@@ -1993,7 +2014,7 @@ async function renderUsage(target) {
       })}
       ${metric({
         label: "Spend", value: spendUsd(s.spendMicros / 1e6), period: metricPeriod(hours),
-        sub: "Paid models only",
+        sub: cacheSavingSub(s),
       })}
     </div>
 

@@ -543,7 +543,7 @@ export interface Proxy {
 // Combo & Strategy
 // ────────────────────────────────────────────────────────────────────────────────
 
-export type ComboStrategy = "fallback" | "round-robin" | "fusion" | "weighted";
+export type ComboStrategy = "fallback" | "round-robin" | "fusion" | "weighted" | "cheapest";
 
 export interface Combo {
   name: string; // primary key
@@ -554,6 +554,20 @@ export interface Combo {
   tuning?: FusionTuning; // for fusion
   /** Per-model weights for the weighted strategy, index-aligned with models. */
   weights?: number[];
+  /**
+   * Per-model relative cost for the "cheapest" strategy, index-aligned with
+   * `models`.
+   *
+   * A single blended figure the operator assigns each member — typically its
+   * input price per million tokens, or a blend of input and output — used only
+   * to *order* the members: the cheapest healthy model answers, and a failure
+   * climbs the ladder to the next-cheapest. It is not billing (that is the
+   * catalogue's job), just a ranking, so one number per member is enough.
+   *
+   * A member with no cost is treated as unknown and sorted last but still
+   * usable — an unpriced model should never be silently dropped from a combo.
+   */
+  costs?: number[];
   description?: string;
   /** Rolling health/telemetry counters, per client request through this combo. */
   stats: ComboStats;
@@ -845,6 +859,11 @@ export interface ResolvedTarget {
   proxy: Proxy | null;
   /** Weight carried from the combo/connection, used by the weighted strategy. */
   weight?: number;
+  /**
+   * Relative cost carried from the combo, used by the "cheapest" strategy to
+   * order members. Absent means unpriced — sorted last, still routable.
+   */
+  cost?: number;
   /**
    * How this target is addressed, as the caller would write it.
    *

@@ -140,6 +140,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 19");
   }
 
+  if (version < 20) {
+    console.log("Running migration 020...");
+    migration020(db);
+    db.pragma("user_version = 20");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -468,6 +474,65 @@ function migration011(db: Database.Database) {
 }
 
 /**
+ * Per-model relative cost for the "cheapest" combo strategy.
+ *
+ * A JSON array index-aligned with `models`, holding an operator-assigned cost
+ * per member (its input price, or a blend). Only the *order* of members is
+ * derived from it — the cheapest healthy model answers, a failure climbs to the
+ * next-cheapest — so this never touches billing, which stays with the catalogue.
+ *
+ * Nullable: NULL means "no costs set", and every combo written before this
+ * migration keeps routing by its strategy exactly as it did.
+ *
+ * The `STRATEGY` CHECK constraint has to grow to admit `cheapest`, and SQLite
+ * cannot alter a constraint in place, so this rebuilds the table — the same way
+ * migration002 did when `weighted` was added. A stricter CHECK would otherwise
+ * reject every `cheapest` combo at insert time with a bare constraint error.
+ */
+function migration020(db: Database.Database) {
+  const comboSql = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='combos'")
+    .get() as { sql: string } | undefined;
+
+  // A brand-new install already created the table with `cheapest` and `costs`
+  // (see migration001's CREATE), so there is nothing to rebuild.
+  if (comboSql?.sql.includes("'cheapest'")) return;
+
+  const hasCosts = (db.prepare("PRAGMA table_info(combos)").all() as Array<{ name: string }>).some(
+    (c) => c.name === "costs"
+  );
+  // `stats` was added by migration011 and every combo row carries it; a rebuild
+  // that dropped it would break the very createCombo that follows.
+  const hasStats = (db.prepare("PRAGMA table_info(combos)").all() as Array<{ name: string }>).some(
+    (c) => c.name === "stats"
+  );
+
+  db.exec("PRAGMA foreign_keys = OFF");
+  db.exec(`
+    CREATE TABLE combos_new (
+      name TEXT PRIMARY KEY,
+      strategy TEXT NOT NULL CHECK(strategy IN ('fallback','round-robin','fusion','weighted','cheapest')),
+      models TEXT NOT NULL,
+      judgeModel TEXT,
+      stickyLimit INTEGER DEFAULT 1,
+      tuning TEXT,
+      weights TEXT,
+      costs TEXT,
+      description TEXT,
+      stats TEXT,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+    INSERT INTO combos_new (name, strategy, models, judgeModel, stickyLimit, tuning, weights, costs, description, stats, createdAt, updatedAt)
+      SELECT name, strategy, models, judgeModel, stickyLimit, tuning, weights,
+        ${hasCosts ? "costs" : "NULL"}, description, ${hasStats ? "stats" : "NULL"}, createdAt, updatedAt FROM combos;
+    DROP TABLE combos;
+    ALTER TABLE combos_new RENAME TO combos;
+  `);
+  db.exec("PRAGMA foreign_keys = ON");
+}
+
+/**
  * Prompt-cache token accounting on the usage log.
  *
  * Providers report cache hits/writes *apart* from the prompt count — Anthropic's
@@ -640,12 +705,13 @@ function migration002(db: Database.Database) {
     db.exec(`
       CREATE TABLE combos_new (
         name TEXT PRIMARY KEY,
-        strategy TEXT NOT NULL CHECK(strategy IN ('fallback','round-robin','fusion','weighted')),
+        strategy TEXT NOT NULL CHECK(strategy IN ('fallback','round-robin','fusion','weighted','cheapest')),
         models TEXT NOT NULL,
         judgeModel TEXT,
         stickyLimit INTEGER DEFAULT 1,
         tuning TEXT,
         weights TEXT,
+        costs TEXT,
         description TEXT,
         createdAt TEXT NOT NULL,
         updatedAt TEXT NOT NULL
@@ -701,12 +767,13 @@ function migration001(db: Database.Database) {
     -- Combos (model groups with strategies)
     CREATE TABLE IF NOT EXISTS combos (
       name TEXT PRIMARY KEY,
-      strategy TEXT NOT NULL CHECK(strategy IN ('fallback','round-robin','fusion','weighted')),
+      strategy TEXT NOT NULL CHECK(strategy IN ('fallback','round-robin','fusion','weighted','cheapest')),
       models TEXT NOT NULL,
       judgeModel TEXT,
       stickyLimit INTEGER DEFAULT 1,
       tuning TEXT,
       weights TEXT,
+      costs TEXT,
       description TEXT,
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL

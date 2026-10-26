@@ -570,6 +570,7 @@ function rowToCombo(row: any): Combo {
     stickyLimit: row.stickyLimit ?? 1,
     tuning: row.tuning ? safeParseJson(row.tuning, undefined) : undefined,
     weights: row.weights ? safeParseJson<number[]>(row.weights, []) : undefined,
+    costs: row.costs ? safeParseJson<number[]>(row.costs, []) : undefined,
     description: row.description ?? undefined,
     stats: { ...DEFAULT_COMBO_STATS, ...safeParseJson(row.stats, {}) },
     createdAt: row.createdAt,
@@ -602,8 +603,8 @@ export function createCombo(data: Omit<Combo, "createdAt" | "updatedAt" | "stats
   };
 
   db.prepare(`
-    INSERT INTO combos (name, strategy, models, judgeModel, stickyLimit, tuning, weights, description, stats, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO combos (name, strategy, models, judgeModel, stickyLimit, tuning, weights, costs, description, stats, createdAt, updatedAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     data.name,
     data.strategy,
@@ -612,6 +613,7 @@ export function createCombo(data: Omit<Combo, "createdAt" | "updatedAt" | "stats
     data.stickyLimit || 1,
     data.tuning ? JSON.stringify(data.tuning) : null,
     data.weights ? JSON.stringify(data.weights) : null,
+    data.costs ? JSON.stringify(data.costs) : null,
     data.description || null,
     JSON.stringify(combo.stats),
     now,
@@ -644,7 +646,7 @@ export function updateCombo(name: string, data: Partial<Combo>): Combo | null {
   db.prepare(`
     UPDATE combos SET
       name = ?, strategy = ?, models = ?, judgeModel = ?, stickyLimit = ?, tuning = ?,
-      weights = ?, description = ?, stats = ?, updatedAt = ?
+      weights = ?, costs = ?, description = ?, stats = ?, updatedAt = ?
     WHERE name = ?
   `).run(
     nextName,
@@ -654,6 +656,7 @@ export function updateCombo(name: string, data: Partial<Combo>): Combo | null {
     updated.stickyLimit || 1,
     updated.tuning ? JSON.stringify(updated.tuning) : null,
     updated.weights ? JSON.stringify(updated.weights) : null,
+    updated.costs ? JSON.stringify(updated.costs) : null,
     updated.description || null,
     JSON.stringify(updated.stats ?? DEFAULT_COMBO_STATS),
     now,
@@ -1106,6 +1109,16 @@ export interface UsageSummary {
     completionTokens: number;
     cacheReadTokens: number;
     cacheWriteTokens: number;
+    /**
+     * Prompt-cache saving across the window, in micro-USD, for the operator's
+     * own view. Priced from `combo_catalog` like billing; only paid combos
+     * contribute, since a free model was never billed either way. `uncached` is
+     * the same traffic billed with every prompt token at the fresh input rate,
+     * and `saved = uncached - actual spend`.
+     */
+    cacheSavedMicros?: number;
+    cacheUncachedMicros?: number;
+    cacheActualMicros?: number;
     avgLatencyMs: number;
   };
   byProvider: Array<{
@@ -1147,10 +1160,26 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
         SUM(CASE WHEN status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(promptTokens), 0) AS promptTokens,
         COALESCE(SUM(completionTokens), 0) AS completionTokens,
-        COALESCE(SUM(cacheReadTokens), 0) AS cacheReadTokens,
-        COALESCE(SUM(cacheWriteTokens), 0) AS cacheWriteTokens,
+        COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
+        -- Cache saving, from the same catalogue prices billing uses. Only a paid
+        -- combo was billed either way, so a free model contributes 0 to both.
+        COALESCE(SUM(
+          CASE WHEN c.access = 'paid' THEN
+            ((u.promptTokens + u.cacheReadTokens + u.cacheWriteTokens) * c.priceInputPerMTokensMicros
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
+          ELSE 0 END
+        ), 0) AS cacheUncachedMicros,
+        COALESCE(SUM(
+          CASE WHEN c.access = 'paid' THEN
+            (u.promptTokens * c.priceInputPerMTokensMicros
+             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
+          ELSE 0 END
+        ), 0) AS cacheActualMicros,
         COALESCE(AVG(latencyMs), 0) AS avgLatencyMs
-      FROM usage WHERE ts >= ?
+      FROM usage u LEFT JOIN combo_catalog c ON c.comboName = u.combo WHERE u.ts >= ?
     `)
     .get(since) as any;
 
@@ -1204,6 +1233,9 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
     `)
     .all(since) as any[];
 
+  const cacheActualMicros = Math.round(totals?.cacheActualMicros ?? 0);
+  const cacheUncachedMicros = Math.round(totals?.cacheUncachedMicros ?? 0);
+
   return {
     totals: {
       requests: totals?.requests ?? 0,
@@ -1214,6 +1246,9 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
       cacheReadTokens: totals?.cacheReadTokens ?? 0,
       cacheWriteTokens: totals?.cacheWriteTokens ?? 0,
       avgLatencyMs: Math.round(totals?.avgLatencyMs ?? 0),
+      cacheActualMicros,
+      cacheUncachedMicros,
+      cacheSavedMicros: Math.max(0, cacheUncachedMicros - cacheActualMicros),
     },
     byProvider: byProvider.map((r) => ({ ...r, avgLatencyMs: Math.round(r.avgLatencyMs) })),
     byModel,

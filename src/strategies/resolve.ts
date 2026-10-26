@@ -360,10 +360,14 @@ export function resolveCombo(comboName: string): {
     // Combo-level weights override the per-connection weight so users can bias
     // traffic between members without editing each connection.
     const comboWeight = combo.weights?.[index];
+    // The per-member cost the "cheapest" strategy orders by; absent means the
+    // member is unpriced and sorts last, still routable.
+    const comboCost = combo.costs?.[index];
     for (const target of entryTargets) {
-      targets.push(
-        comboWeight !== undefined ? { ...target, weight: comboWeight } : target
-      );
+      let next = target;
+      if (comboWeight !== undefined) next = { ...next, weight: comboWeight };
+      if (comboCost !== undefined) next = { ...next, cost: comboCost };
+      targets.push(next);
     }
   });
 

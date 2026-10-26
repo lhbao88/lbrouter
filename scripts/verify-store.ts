@@ -219,6 +219,35 @@ check("the refused rename left both combos intact", repos.getComboByName("store-
 
 check("updating a missing combo returns null", repos.updateCombo("no-such-combo", {}) === null);
 
+/**
+ * Combo costs round-trip, including a `null` (an unpriced member). The null has
+ * to survive a read and an update untouched — it is what tells the cheapest
+ * strategy to sort that member last rather than treating it as a cost of 0.
+ */
+repos.createCombo({
+  name: "cost-combo",
+  strategy: "cheapest",
+  models: ["custom/m1", "custom/m2"],
+  judgeModel: undefined,
+  stickyLimit: 1,
+  tuning: undefined,
+  weights: undefined,
+  costs: [0.5, null as any],
+  description: undefined,
+});
+const costCombo = repos.getComboByName("cost-combo");
+check(
+  "combo costs round-trip, preserving an unpriced null",
+  JSON.stringify(costCombo?.costs) === JSON.stringify([0.5, null]),
+  JSON.stringify(costCombo?.costs)
+);
+repos.updateCombo("cost-combo", { description: "edited" });
+check(
+  "an unrelated update keeps the costs",
+  JSON.stringify(repos.getComboByName("cost-combo")?.costs) === JSON.stringify([0.5, null])
+);
+repos.deleteCombo("cost-combo");
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 4. Usage attribution
 // ────────────────────────────────────────────────────────────────────────────────
@@ -649,6 +678,54 @@ for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-
     "null clears the override back to the input fraction",
     userRepos.costMicros("cache-priced", 0, 0, 1_000_000, 0) === 100_000
   );
+
+  /**
+   * The saving reported on the Usage tab: the price of the same traffic with no
+   * cache minus what it actually cost, folded by `getUserUsage`. A 1M-token
+   * cache read at 0.1x saves 0.9x input ($0.90) against an uncached bill of the
+   * full input price. The same row must also leave the admin `getUsageSummary`
+   * reporting the identical saving, since both price against the catalogue.
+   */
+  {
+    const { apiKey } = repos.createApiKey("cache-owner", {});
+    const user = userRepos.createUser({ email: "cache@example.com", displayName: "C", role: "user", emailVerified: true } as any);
+    // Point the key at the user so the usage joins through api_keys.userId.
+    const db = (await import("../src/store/db.js")).getDb();
+    db.prepare("UPDATE api_keys SET userId = ? WHERE id = ?").run(user.id, apiKey.id);
+
+    repos.logUsage({
+      ts: new Date().toISOString(),
+      combo: "cache-priced",
+      model: "m",
+      provider: "p",
+      connectionId: "c",
+      proxyId: null,
+      apiKeyId: apiKey.id,
+      status: 200,
+      latencyMs: 1,
+      promptTokens: 0,
+      completionTokens: 0,
+      cacheReadTokens: 1_000_000,
+      cacheWriteTokens: 0,
+      error: null,
+    });
+
+    const u = userRepos.getUserUsage(user.id, 24);
+    check("an uncached read would have cost the full input price", u.uncachedCostMicros === 1_000_000, String(u.uncachedCostMicros));
+    check("the saved amount is the difference", u.cacheSavedMicros === 900_000, String(u.cacheSavedMicros));
+    check("the actual spend is the cache-read rate", u.spendMicros === 100_000, String(u.spendMicros));
+
+    const admin = repos.getUsageSummary(24);
+    check(
+      "the admin summary reports the same saving",
+      admin.totals.cacheSavedMicros === 900_000,
+      String(admin.totals.cacheSavedMicros)
+    );
+
+    db.prepare("DELETE FROM usage WHERE apiKeyId = ?").run(apiKey.id);
+    db.prepare("DELETE FROM api_keys WHERE id = ?").run(apiKey.id);
+    db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
+  }
   userRepos.deleteCatalogEntry("cache-priced");
 }
 

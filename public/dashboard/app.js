@@ -1959,6 +1959,7 @@ const STRATEGY_INFO = {
   "round-robin": "Rotate evenly through the models. Best for spreading quota across several accounts.",
   weighted: "Random pick biased by weight. Best when accounts have different capacity — a paid key can take 10× the traffic of a free one.",
   fusion: "Ask every model in parallel, then have a judge model pick the best answer. Highest quality, highest cost, no streaming.",
+  cheapest: "Answer with the cheapest healthy model, and climb to the next-cheapest only when it fails. Set a relative cost per member — no need to keep them in order by hand.",
 };
 
 function renderCombos() {
@@ -2034,7 +2035,11 @@ function renderCombos() {
                */
               `<span class="chip">${
                 combo.models.length > 1 ? `<span class="chip-rank">${i + 1}</span>` : ""
-              }${Modal.escape(m)}${combo.weights?.[i] ? ` ×${combo.weights[i]}` : ""}</span>`
+              }${Modal.escape(m)}${
+                combo.weights?.[i] ? ` ×${combo.weights[i]}` : ""
+              }${
+                typeof combo.costs?.[i] === "number" ? ` · $${combo.costs[i]}` : ""
+              }</span>`
           )
           .join("")}
       </div>
@@ -2310,6 +2315,9 @@ async function comboForm({ mode, groups, combo }) {
     if (values.strategy === "weighted") {
       await editComboWeights(values.name);
     }
+    if (values.strategy === "cheapest") {
+      await editComboCosts(values.name);
+    }
   } catch (error) {
     Modal.alert("Could not save combo", error.message);
   }
@@ -2321,6 +2329,7 @@ function strategyLabel(key) {
     "round-robin": "Round-robin — take turns",
     weighted: "Weighted — share by capacity",
     fusion: "Fusion — ask all, judge best",
+    cheapest: "Cheapest — lowest cost that works",
   }[key];
 }
 
@@ -2355,6 +2364,56 @@ async function editComboWeights(name) {
     await refreshAll();
   } catch (error) {
     Modal.alert("Could not save weights", error.message);
+  }
+}
+
+/**
+ * A cheapest combo orders its members by cost, so ask for one figure each right
+ * after it is saved — the same follow-up the weighted strategy uses for weights.
+ *
+ * The figure is a *relative* cost, not a bill: the operator's input price per
+ * million tokens is the natural number to type, but only the ordering matters.
+ * Left blank means unknown, and that member sorts last while staying usable, so
+ * an optional field is honest here rather than a required one.
+ */
+async function editComboCosts(name) {
+  const combo = state.combos.find((c) => c.name === name);
+  if (!combo) return;
+
+  const values = await Modal.form(
+    "Model costs",
+    combo.models.map((model, index) => ({
+      name: `c${index}`,
+      label: model,
+      type: "number",
+      value: combo.costs?.[index] ?? "",
+      min: 0,
+      step: 0.01,
+      placeholder: "e.g. 0.15",
+    })),
+    {
+      subtitle:
+        "A relative cost per model — its input price per million tokens works well. The cheapest healthy model answers first; a failure climbs to the next cheapest. Blank means unknown (sorts last).",
+      submitLabel: "Save costs",
+    }
+  );
+
+  if (!values) return;
+
+  // An emptied field is "unknown", represented as null rather than 0 — a real
+  // cost of 0 would rank the model cheapest of all, which is rarely what a
+  // cleared field means.
+  const costs = combo.models.map((_, i) => {
+    const raw = values[`c${i}`];
+    return raw === "" || raw === null || raw === undefined ? null : Number(raw);
+  });
+
+  try {
+    await apiPatch(`/combos/${encodeURIComponent(name)}`, { costs });
+    Toast.ok("Costs saved.");
+    await refreshAll();
+  } catch (error) {
+    Modal.alert("Could not save costs", error.message);
   }
 }
 
@@ -3150,6 +3209,9 @@ async function loadUsage({ silent = false } = {}) {
     const outTokens = t.completionTokens || 0;
     const inputTotal = freshIn + cacheRead;
     const hitRate = inputTotal > 0 ? Math.round((cacheRead / inputTotal) * 100) : 0;
+    const savedMicros = t.cacheSavedMicros || 0;
+    const uncachedMicros = t.cacheUncachedMicros || 0;
+    const savedPct = uncachedMicros > 0 ? Math.round((savedMicros / uncachedMicros) * 100) : 0;
     document.getElementById("usageSummary").innerHTML = `
       <div class="usage-stat"><b>${t.requests}</b><span>requests</span></div>
       <div class="usage-stat"><b>${t.requests ? Math.round((t.successes / t.requests) * 100) : 0}%</b><span>success rate</span></div>
@@ -3158,6 +3220,7 @@ async function loadUsage({ silent = false } = {}) {
       <div class="usage-stat" title="Input tokens served from the upstream's prompt cache, billed far cheaper than a fresh read."><b>${cacheRead.toLocaleString()}</b><span>cache read</span></div>
       <div class="usage-stat" title="Tokens written into the prompt cache on a miss. Anthropic charges a premium for these; most other providers do not report them."><b>${cacheWrite.toLocaleString()}</b><span>cache write</span></div>
       <div class="usage-stat" title="Share of all input tokens that came from the cache. Rising across a conversation is healthy; flat at 0% means the prefix is being rewritten every turn."><b>${hitRate}%</b><span>cache hit rate</span></div>
+      <div class="usage-stat" title="Money the prompt cache saved on paid combos over this window: what this traffic would have cost with no cache, minus what it did cost."><b>${savedMicros > 0 ? `$${(savedMicros / 1e6).toFixed(2)}` : "—"}</b><span>${savedPct > 0 ? `cache saved · ${savedPct}%` : "cache saved"}</span></div>
       <div class="usage-stat" title="Tokens the model generated"><b>${outTokens.toLocaleString()}</b><span>output tokens</span></div>
       <div class="usage-stat"><b>${t.failures}</b><span>failures</span></div>
     `;

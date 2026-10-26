@@ -345,6 +345,19 @@ export async function routeRequest(
         return finishCombo(combo.name, comboStarted, result.response);
       }
 
+      case "cheapest": {
+        const { executeCheapest } = await import("../strategies/cheapest.js");
+        const result = await executeCheapest(combo.name, resolved.targets, body, inboundFormat, {
+          apiKeyId,
+          extraHeaders,
+          // The members are different models, so a member that can no longer
+          // answer (a retired id, a too-long prompt) is worth the next-cheapest
+          // member's chance rather than failing the whole request.
+          scope: "distinct-models",
+        });
+        return finishCombo(combo.name, comboStarted, result.response);
+      }
+
       case "fusion": {
         if (!resolved.judgeTarget) {
           return jsonError(
