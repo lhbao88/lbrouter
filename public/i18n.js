@@ -256,7 +256,7 @@
     "Runway ·": "可用时长 ·",
     "Add funds": "充值",
     "Requests": "请求",
-    "Tokens": "Token",
+    "Tokens": "令牌",
     "Spend": "花费",
     "Recent activity": "最近活动",
     "View all": "查看全部",
@@ -451,6 +451,8 @@
     "Low-balance alert": "低余额提醒",
     "We email you when your balance falls below this amount, once per dip.":
       "当余额低于此金额时，我们会邮件通知你，每次低于阈值仅一次。",
+    "We email you when your balance falls below this amount, once per dip. Leave blank to turn the alert off.":
+      "当余额低于此金额时，我们会邮件通知你，每次低于阈值仅一次。留空则关闭提醒。",
     "Leave blank to turn the alert off.": "留空则关闭提醒。",
     "Threshold (USD)": "阈值（USD）",
     "Sign-in": "登录",
@@ -481,6 +483,14 @@
     "friend": "位好友",
     "friends joined": "位好友已加入",
     "Your invite link": "你的邀请链接",
+    // Referral reward sentence — rendered around a <b> amount, so it arrives as
+    // several text nodes; each fragment is translated on its own.
+    "Your friend gets": "你的朋友可获得",
+    "and you get": "你也可获得",
+    "when they sign up.": "，成功注册后即到账。",
+    "You get": "你可获得",
+    "in credit for each friend who signs up.": "，每位好友注册后即到账。",
+    "in credit when they sign up with your link.": "，通过你的链接注册后即到账。",
     "Copy link": "复制链接",
     "Or share your code:": "或分享你的代码：",
     "Only genuine sign-ups count: a new account from an IP address you have already referred from is recorded but earns no credit.":
@@ -849,6 +859,8 @@
     "Email users": "给用户发邮件",
     "Email": "邮件",
     "Add credit": "充值",
+    "Apply": "应用",
+    "Enter a non-zero amount.": "请输入非零金额。",
     "Manage": "管理",
     "Balance": "余额",
     "joined": "注册于",
@@ -900,6 +912,13 @@
     "Everyone with an email": "所有有邮箱的用户",
     "no email (social login)": "无邮箱（社交登录）",
     "Current balance:": "当前余额：",
+    // Split around a bold amount / user name — translated per fragment.
+    "Enter a positive amount to top up, or a negative amount to deduct.":
+      "输入正数表示充值，负数表示扣减。",
+    ". Enter a positive amount to top up, or a negative amount to deduct.":
+      "。输入正数表示充值，负数表示扣减。",
+    "The user is told their request was declined.": "用户会被告知其申请已被拒绝。",
+    "This credits": "将充值给",
 
     // ── Admin — static panel copy ──
     "Each connection is one account or API key. Pick a provider to open its keys, and add several for one provider to have lbrouter balance across them.":
@@ -937,6 +956,11 @@
     "Last 30 days": "最近 30 天",
     "Clear log": "清除日志",
     "Management": "管理",
+    "Use the Anthropic Messages API and set": "使用 Anthropic Messages API 并设置",
+    "Combo": "组合",
+    "Cache": "缓存",
+    "Error": "错误",
+    "In": "输入",
 
     // ── Settings groups (server-provided) ──
     "General": "通用",
@@ -1002,6 +1026,15 @@
     ["^\\+(\\d+) more$", "+$1 个"],
     ["^(\\d+) at a time$", "同时 $1 个"],
     ["^judge: (.+)$", "评判：$1"],
+    ["^· joined (.+)$", "· 注册于 $1"],
+    ["^Add credit — (.+)$", "充值 — $1"],
+    ["^Manage — (.+)$", "管理 — $1"],
+    ["^Edit (.+)$", "编辑 $1"],
+    ["^Edit @(.+)$", "编辑 @$1"],
+    ["^Usage · (.+)$", "用量 · $1"],
+    ["^to (.+)\\.$", "至 $1。"],
+    ["^Requests, tokens and spend · (.+)$", "请求、token 与花费 · $1"],
+    ["^At your current burn of (.+)/day, (.+) is about a week\\.$", "按你当前每天 $1 的消耗，$2 约为一周。"],
     ["^sticky (\\d+)$", "粘性 $1"],
     ["^(\\d+) requests?$", "$1 次请求"],
     ["^(\\d+) combos?$", "$1 个组合"],

@@ -1260,7 +1260,9 @@ async function renderOverview(target) {
         value: num(tokenTotal(u)),
         period: metricPeriod(u.period.hours),
         sub: tokenSummary(u),
-        delta: prevTokens,
+        // prevTokens is null (the previous period's token count is not returned),
+        // so pass "" — a null delta would interpolate into the markup as "null".
+        delta: prevTokens || "",
         spark: sparkline(series, { amountOf: (p) => p.requests, failOf: () => 0, label: "Traffic volume, last 14 days" }),
       })}
       ${metric({
