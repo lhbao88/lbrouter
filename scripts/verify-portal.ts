@@ -95,6 +95,23 @@ check("the admin password is NOT a portal token", (await portalReq("/me", {}, co
 const me = await (await portalReq("/me", {}, userToken)).json();
 check("/me returns the wallet", me.wallet && typeof me.wallet.balanceUsd === "number");
 check("new wallet starts at zero", me.wallet.balanceMicros === 0);
+check("a fresh account has no locale chosen", me.locale === null);
+
+// UI language: only "en"/"zh" are accepted and stored; anything else clears it.
+const setZh = await (await portalReq("/me", { method: "PATCH", body: JSON.stringify({ locale: "zh" }) }, userToken)).json();
+check("PATCH /me stores a chosen locale", setZh.locale === "zh", `got ${setZh.locale}`);
+check("locale survives a re-read", (await (await portalReq("/me", {}, userToken)).json()).locale === "zh");
+const badLocale = await (await portalReq("/me", { method: "PATCH", body: JSON.stringify({ locale: "fr" }) }, userToken)).json();
+check("an unknown locale is rejected to null, not stored", badLocale.locale === null);
+await portalReq("/me", { method: "PATCH", body: JSON.stringify({ locale: "en" }) }, userToken);
+
+// A locale supplied at registration rides into the account.
+const regZh = await portalReq("/register", {
+  method: "POST",
+  body: JSON.stringify({ email: "zh-user@example.com", password: "password123", displayName: "Zh", locale: "zh" }),
+});
+const regZhBody = await regZh.json();
+check("register accepts a locale", regZh.status === 201 && regZhBody.user?.locale === "zh", `got ${regZhBody.user?.locale}`);
 
 const userId: string = regBody.user.id;
 

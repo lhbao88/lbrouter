@@ -151,6 +151,10 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 
 applyTheme(themePreference());
 
+// Localisation: translate the DOM in place. The admin has no account record to
+// carry a language, so it follows this browser's choice (localStorage).
+if (window.I18N) I18N.init();
+
 // ── Tabs ──────────────────────────────────────────────────────────────────
 
 /**

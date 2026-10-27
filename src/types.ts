@@ -680,6 +680,12 @@ export interface User {
   lowBalanceThresholdMicros: number | null;
   /** When the current low-balance alert was last sent; cleared when topped back up. */
   lowBalanceNotifiedAt: string | null;
+  /**
+   * The UI language this account chose ("en" or "zh"), used for the portal and
+   * for transactional email. Null means never chosen — the portal then keeps
+   * whatever the browser last used, and email falls back to English.
+   */
+  locale: string | null;
   createdAt: string;
   updatedAt: string;
 }

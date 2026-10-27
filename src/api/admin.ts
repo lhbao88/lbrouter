@@ -1935,7 +1935,7 @@ admin.post("/topup-requests/:id/resolve", async (c) => {
   // Tell the user; best-effort, never blocks the response.
   const user = getUserById(resolved.userId);
   if (user?.email) {
-    sendTopupResolved(user.email, approve, microsToUsd(resolved.amountMicros), note).catch(() => {});
+    sendTopupResolved(user.email, approve, microsToUsd(resolved.amountMicros), note, user.locale).catch(() => {});
   }
 
   return c.json(topupView(resolved));

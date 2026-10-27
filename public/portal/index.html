@@ -53,6 +53,7 @@
       <a href="#models" onclick="scrollToSection(event, 'models')">Models</a>
       <a href="#pricing" onclick="scrollToSection(event, 'pricing')">Pricing</a>
       <a href="/docs" target="_blank" rel="noopener">Docs</a>
+      <button type="button" class="theme-toggle" id="langToggle" data-lang-toggle onclick="I18N.cycle()" aria-label="Switch language">中文</button>
       <button type="button" class="theme-toggle" id="landingThemeToggle" onclick="cycleTheme()" aria-label="Switch colour theme">◐</button>
       <button class="btn btn-ghost" onclick="showAuth('login')">Sign in</button>
       <button class="btn btn-primary" onclick="showAuth('register')">Get started</button>
@@ -399,6 +400,7 @@ model    = "@your-combo"   # routing is ours</pre>
     <div class="rail-foot">
       <div class="rail-user" id="railUser"></div>
       <div class="rail-actions">
+        <button type="button" class="theme-toggle" id="langToggleRail" data-lang-toggle onclick="I18N.cycle()" aria-label="Switch language">中文</button>
         <button type="button" class="theme-toggle" id="themeToggle" onclick="cycleTheme()" aria-label="Switch colour theme">◐</button>
         <button class="linklike" onclick="logout()">Sign out</button>
       </div>
@@ -420,6 +422,7 @@ model    = "@your-combo"   # routing is ours</pre>
 <div id="toasts" class="toasts"></div>
 <div id="modalRoot"></div>
 
+<script src="/i18n.js"></script>
 <script src="/app/app.js"></script>
 </body>
 </html>

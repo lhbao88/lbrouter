@@ -237,7 +237,9 @@ export function start(): void {
   // Wire the wallet-debit hook into the usage-logging path.
   installBilling();
   // Wire the low-balance alert email so a wallet dip can notify the user.
-  setLowBalanceMailHook(sendLowBalance);
+  setLowBalanceMailHook((to, balanceUsd, thresholdUsd, locale) =>
+    sendLowBalance(to, balanceUsd, thresholdUsd, locale)
+  );
   startUsagePruning();
 
   server = serve(

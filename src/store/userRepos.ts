@@ -49,6 +49,7 @@ function rowToUser(row: any): User {
     referredBy: row.referredBy ?? null,
     lowBalanceThresholdMicros: row.lowBalanceThresholdMicros ?? null,
     lowBalanceNotifiedAt: row.lowBalanceNotifiedAt ?? null,
+    locale: row.locale ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -266,6 +267,8 @@ export interface NewUser {
   displayName?: string;
   role?: UserRole;
   emailVerified?: boolean;
+  /** UI language ("en" | "zh"); null leaves it unchosen. */
+  locale?: string | null;
 }
 
 export function createUser(data: NewUser): User {
@@ -275,8 +278,8 @@ export function createUser(data: NewUser): User {
   const email = data.email ? data.email.trim().toLowerCase() : null;
 
   db.prepare(`
-    INSERT INTO users (id, email, passwordHash, passwordSalt, displayName, role, emailVerified, disabled, createdAt, updatedAt)
-    VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?, ?)
+    INSERT INTO users (id, email, passwordHash, passwordSalt, displayName, role, emailVerified, disabled, locale, createdAt, updatedAt)
+    VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?, ?, ?)
   `).run(
     id,
     email,
@@ -284,6 +287,7 @@ export function createUser(data: NewUser): User {
     data.displayName?.trim() || (email ? email.split("@")[0] : "User"),
     data.role === "admin" ? "admin" : "user",
     data.emailVerified ? 1 : 0,
+    data.locale ?? null,
     now,
     now
   );
@@ -305,6 +309,7 @@ export function updateUser(
     emailVerified: boolean;
     lowBalanceThresholdMicros: number | null;
     lowBalanceNotifiedAt: string | null;
+    locale: string | null;
   }>
 ): User | null {
   const existing = getUserById(id);
@@ -321,6 +326,7 @@ export function updateUser(
   if (typeof patch.emailVerified === "boolean") { sets.push("emailVerified = ?"); vals.push(patch.emailVerified ? 1 : 0); }
   if ("lowBalanceThresholdMicros" in patch) { sets.push("lowBalanceThresholdMicros = ?"); vals.push(patch.lowBalanceThresholdMicros ?? null); }
   if ("lowBalanceNotifiedAt" in patch) { sets.push("lowBalanceNotifiedAt = ?"); vals.push(patch.lowBalanceNotifiedAt ?? null); }
+  if ("locale" in patch) { sets.push("locale = ?"); vals.push(patch.locale ?? null); }
 
   if (sets.length === 0) return existing;
   sets.push("updatedAt = ?");
@@ -458,7 +464,7 @@ export function maybeLowBalanceAlert(userId: string, balanceMicros: number): voi
   if (balanceMicros < threshold) {
     if (user.lowBalanceNotifiedAt) return; // already warned for this dip
     db.prepare("UPDATE users SET lowBalanceNotifiedAt = ? WHERE id = ?").run(now, userId);
-    void lowBalanceMailHook?.(user.email, balanceMicros / MICROS_PER_USD, threshold / MICROS_PER_USD);
+    void lowBalanceMailHook?.(user.email, balanceMicros / MICROS_PER_USD, threshold / MICROS_PER_USD, user.locale);
   } else if (user.lowBalanceNotifiedAt) {
     // Back above the line — arm the alert again for next time.
     db.prepare("UPDATE users SET lowBalanceNotifiedAt = NULL WHERE id = ?").run(userId);
@@ -473,7 +479,7 @@ export function maybeLowBalanceAlert(userId: string, balanceMicros: number): voi
  * until `installBilling`-style wiring runs; a build with no mailer simply stamps
  * the flag without sending, which is harmless.
  */
-type LowBalanceMailHook = (to: string, balanceUsd: number, thresholdUsd: number) => Promise<unknown>;
+type LowBalanceMailHook = (to: string, balanceUsd: number, thresholdUsd: number, locale?: string | null) => Promise<unknown>;
 let lowBalanceMailHook: LowBalanceMailHook | null = null;
 export function setLowBalanceMailHook(hook: LowBalanceMailHook | null): void {
   lowBalanceMailHook = hook;

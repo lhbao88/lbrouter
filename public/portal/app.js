@@ -86,6 +86,21 @@ matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
 
 applyTheme(themePreference());
 
+/**
+ * Localisation. I18N translates the DOM in place (see public/i18n.js); here we
+ * boot it and keep the account's stored language in step. A signed-in user's
+ * choice is saved on the server (PATCH /me) so it follows them to any device;
+ * the local choice still applies instantly, before any request returns.
+ */
+if (window.I18N) {
+  I18N.init();
+  // Push a toggle to the account, if signed in. Fire-and-forget: a failed save
+  // must not undo the local switch the user just made.
+  I18N.onChange((lang) => {
+    if (state.token) api("PATCH", "/me", { locale: lang }).catch(() => {});
+  });
+}
+
 const state = {
   token: readStoredToken(),
   me: null,
@@ -899,7 +914,7 @@ $("#authForm").addEventListener("submit", async (e) => {
   try {
     const path = state.authMode === "register" ? "/register" : "/login";
     const body = state.authMode === "register"
-      ? { email, password, displayName, referralCode: state.pendingReferral || undefined }
+      ? { email, password, displayName, referralCode: state.pendingReferral || undefined, locale: window.I18N ? I18N.lang() : undefined }
       : { email, password };
     const data = await api("POST", path, body, false);
     // The server asks for a code when email verification is required.
@@ -1077,6 +1092,12 @@ async function bootApp() {
   } catch (err) {
     toast(err.message, true);
     return;
+  }
+  // The account's saved language wins over whatever this browser last used, so
+  // the UI follows the user across devices. Skipped while English (the default)
+  // so a user who never chose does not get a pointless switch.
+  if (state.me?.locale && window.I18N && I18N.lang() !== state.me.locale) {
+    I18N.setLang(state.me.locale);
   }
   renderRailUser();
   // Show the Referral tab only when the program is on for this user.

@@ -18,6 +18,15 @@ export function isEmailConfigured(): boolean {
   return resolvedSmtp().configured;
 }
 
+/**
+ * Pick a message from an English/Chinese pair. A null or unknown locale falls
+ * back to English, so an account that never chose a language — and every
+ * admin-side mail (test, broadcast) — reads exactly as before.
+ */
+function pick(locale: string | null | undefined, en: string, zh: string): string {
+  return locale === "zh" ? zh : en;
+}
+
 /** Send one mail; returns true on success, false (logged) on any failure. */
 async function deliver(to: string, subject: string, text: string, html: string): Promise<boolean> {
   const smtp = resolvedSmtp();
@@ -98,40 +107,65 @@ export async function sendBroadcast(
   return { sent, failed };
 }
 
-export async function sendVerification(to: string, code: string): Promise<boolean> {
+export async function sendVerification(to: string, code: string, locale?: string | null): Promise<boolean> {
   const brand = brandName();
-  const text =
+  const text = pick(
+    locale,
     `Welcome to ${brand}!\n\n` +
-    `Your verification code is: ${code}\n\n` +
-    `Enter it on the sign-up page to activate your account. It expires in 15 minutes.\n\n` +
-    `If you did not create an account, you can ignore this email.`;
+      `Your verification code is: ${code}\n\n` +
+      `Enter it on the sign-up page to activate your account. It expires in 15 minutes.\n\n` +
+      `If you did not create an account, you can ignore this email.`,
+    `欢迎使用 ${brand}！\n\n` +
+      `你的验证码是：${code}\n\n` +
+      `请在注册页面输入该验证码以激活账户。验证码 15 分钟后失效。\n\n` +
+      `如果你没有注册账户，请忽略此邮件。`
+  );
   const html = layout(
     brand,
-    "Confirm your email",
-    `<p>Welcome to ${escapeHtml(brand)}! Enter this code to activate your account:</p>` +
-      codeBlock(code) +
-      `<p class="muted">It expires in 15 minutes. If you didn't sign up, ignore this email.</p>`
+    pick(locale, "Confirm your email", "确认你的邮箱"),
+    pick(
+      locale,
+      `<p>Welcome to ${escapeHtml(brand)}! Enter this code to activate your account:</p>` +
+        codeBlock(code) +
+        `<p class="muted">It expires in 15 minutes. If you didn't sign up, ignore this email.</p>`,
+      `<p>欢迎使用 ${escapeHtml(brand)}！请输入以下验证码以激活账户：</p>` +
+        codeBlock(code) +
+        `<p class="muted">验证码 15 分钟后失效。如果这不是你本人注册，请忽略此邮件。</p>`
+    )
   );
-  return deliver(to, `${brand}: your verification code`, text, html);
+  return deliver(to, pick(locale, `${brand}: your verification code`, `${brand}：你的验证码`), text, html);
 }
 
-export async function sendPasswordReset(to: string, code: string): Promise<boolean> {
+export async function sendPasswordReset(to: string, code: string, locale?: string | null): Promise<boolean> {
   const brand = brandName();
   const link = `${resolvedPublicUrl()}/#reset=${encodeURIComponent(code)}`;
-  const text =
+  const text = pick(
+    locale,
     `A password reset was requested for your ${brand} account.\n\n` +
-    `Your reset code is: ${code}\n\n` +
-    `Open this link to set a new password (or enter the code manually):\n${link}\n\n` +
-    `The code expires in 30 minutes. If you did not request this, ignore this email — your password is unchanged.`;
+      `Your reset code is: ${code}\n\n` +
+      `Open this link to set a new password (or enter the code manually):\n${link}\n\n` +
+      `The code expires in 30 minutes. If you did not request this, ignore this email — your password is unchanged.`,
+    `你的 ${brand} 账户请求了重置密码。\n\n` +
+      `你的重置验证码是：${code}\n\n` +
+      `打开以下链接设置新密码（或手动输入验证码）：\n${link}\n\n` +
+      `验证码 30 分钟后失效。如果这不是你本人操作，请忽略此邮件——你的密码不会改变。`
+  );
   const html = layout(
     brand,
-    "Reset your password",
-    `<p>A password reset was requested for your ${escapeHtml(brand)} account.</p>` +
-      codeBlock(code) +
-      `<p><a class="btn" href="${escapeHtml(link)}">Set a new password</a></p>` +
-      `<p class="muted">The code expires in 30 minutes. If you didn't request this, ignore this email.</p>`
+    pick(locale, "Reset your password", "重置你的密码"),
+    pick(
+      locale,
+      `<p>A password reset was requested for your ${escapeHtml(brand)} account.</p>` +
+        codeBlock(code) +
+        `<p><a class="btn" href="${escapeHtml(link)}">Set a new password</a></p>` +
+        `<p class="muted">The code expires in 30 minutes. If you didn't request this, ignore this email.</p>`,
+      `<p>你的 ${escapeHtml(brand)} 账户请求了重置密码。</p>` +
+        codeBlock(code) +
+        `<p><a class="btn" href="${escapeHtml(link)}">设置新密码</a></p>` +
+        `<p class="muted">验证码 30 分钟后失效。如果这不是你本人操作，请忽略此邮件。</p>`
+    )
   );
-  return deliver(to, `${brand}: reset your password`, text, html);
+  return deliver(to, pick(locale, `${brand}: reset your password`, `${brand}：重置你的密码`), text, html);
 }
 
 /** Tell the support inbox a user has asked for a top-up. */
@@ -161,39 +195,66 @@ export async function sendTopupResolved(
   to: string,
   approved: boolean,
   amountUsd: number,
-  note: string
+  note: string,
+  locale?: string | null
 ): Promise<boolean> {
   const brand = brandName();
-  const verb = approved ? "approved" : "declined";
-  const text =
+  const verb = pick(locale, approved ? "approved" : "declined", approved ? "已批准" : "已拒绝");
+  const text = pick(
+    locale,
     `Your top-up request of $${amountUsd.toFixed(2)} was ${verb}.\n` +
-    (note ? `\nNote: ${note}\n` : "") +
-    (approved ? `\nThe credit is now on your account.` : "");
+      (note ? `\nNote: ${note}\n` : "") +
+      (approved ? `\nThe credit is now on your account.` : ""),
+    `你的充值申请（$${amountUsd.toFixed(2)}）${verb}。\n` +
+      (note ? `\n备注：${note}\n` : "") +
+      (approved ? `\n额度已充入你的账户。` : "")
+  );
   const html = layout(
     brand,
-    `Top-up ${verb}`,
-    `<p>Your top-up request of <b>$${amountUsd.toFixed(2)}</b> was <b>${verb}</b>.</p>` +
-      (note ? `<blockquote>${escapeHtml(note)}</blockquote>` : "") +
-      (approved ? `<p class="muted">The credit is now on your account.</p>` : "")
+    pick(locale, `Top-up ${verb}`, `充值${verb}`),
+    pick(
+      locale,
+      `<p>Your top-up request of <b>$${amountUsd.toFixed(2)}</b> was <b>${verb}</b>.</p>` +
+        (note ? `<blockquote>${escapeHtml(note)}</blockquote>` : "") +
+        (approved ? `<p class="muted">The credit is now on your account.</p>` : ""),
+      `<p>你的充值申请（<b>$${amountUsd.toFixed(2)}</b>）<b>${verb}</b>。</p>` +
+        (note ? `<blockquote>${escapeHtml(note)}</blockquote>` : "") +
+        (approved ? `<p class="muted">额度已充入你的账户。</p>` : "")
+    )
   );
-  return deliver(to, `${brand}: top-up ${verb}`, text, html);
+  return deliver(to, pick(locale, `${brand}: top-up ${verb}`, `${brand}：充值${verb}`), text, html);
 }
 
 /** Warn a user their wallet has dropped below the threshold they set. */
-export async function sendLowBalance(to: string, balanceUsd: number, thresholdUsd: number): Promise<boolean> {
+export async function sendLowBalance(
+  to: string,
+  balanceUsd: number,
+  thresholdUsd: number,
+  locale?: string | null
+): Promise<boolean> {
   const brand = brandName();
   const portal = `${resolvedPublicUrl()}/#wallet`;
-  const text =
+  const text = pick(
+    locale,
     `Your ${brand} credit balance is low: $${balanceUsd.toFixed(2)} (below your $${thresholdUsd.toFixed(2)} alert).\n\n` +
-    `Top up to avoid interruptions to paid models:\n${portal}\n`;
+      `Top up to avoid interruptions to paid models:\n${portal}\n`,
+    `你的 ${brand} 余额偏低：$${balanceUsd.toFixed(2)}（低于你设置的 $${thresholdUsd.toFixed(2)} 提醒阈值）。\n\n` +
+      `请充值以免付费模型中断：\n${portal}\n`
+  );
   const html = layout(
     brand,
-    "Your credit is running low",
-    `<p>Your balance is <b>$${balanceUsd.toFixed(2)}</b>, below the <b>$${thresholdUsd.toFixed(2)}</b> alert you set.</p>` +
-      `<p><a class="btn" href="${escapeHtml(portal)}">Top up your wallet</a></p>` +
-      `<p class="muted">You'll get this reminder once until you top up again.</p>`
+    pick(locale, "Your credit is running low", "你的余额偏低"),
+    pick(
+      locale,
+      `<p>Your balance is <b>$${balanceUsd.toFixed(2)}</b>, below the <b>$${thresholdUsd.toFixed(2)}</b> alert you set.</p>` +
+        `<p><a class="btn" href="${escapeHtml(portal)}">Top up your wallet</a></p>` +
+        `<p class="muted">You'll get this reminder once until you top up again.</p>`,
+      `<p>你的余额为 <b>$${balanceUsd.toFixed(2)}</b>，低于你设置的 <b>$${thresholdUsd.toFixed(2)}</b> 提醒阈值。</p>` +
+        `<p><a class="btn" href="${escapeHtml(portal)}">为钱包充值</a></p>` +
+        `<p class="muted">在你再次充值之前，此提醒只会发送一次。</p>`
+    )
   );
-  return deliver(to, `${brand}: low credit balance`, text, html);
+  return deliver(to, pick(locale, `${brand}: low credit balance`, `${brand}：余额偏低`), text, html);
 }
 
 // ── Templating ─────────────────────────────────────────────────────────────

@@ -144,6 +144,7 @@ function meView(user: User) {
     displayName: user.displayName,
     role: user.role,
     hasPassword: user.hasPassword,
+    locale: user.locale,
     createdAt: user.createdAt,
     wallet: { balanceMicros: wallet.balanceMicros, balanceUsd },
     // The low-balance alert the user set (USD), or null when off. Shown and edited
@@ -234,7 +235,10 @@ portal.post("/register", async (c) => {
    * met, so the account is created verified — better than locking everyone out.
    */
   const mustVerify = requireEmailVerification() && isEmailConfigured();
-  const user = createUser({ email, passwordHash, displayName, emailVerified: !mustVerify });
+  // A language chosen on the sign-up screen rides into the account so the very
+  // first (verification) email is already in the right language.
+  const locale = data.locale === "en" || data.locale === "zh" ? data.locale : null;
+  const user = createUser({ email, passwordHash, displayName, emailVerified: !mustVerify, locale });
 
   // Attach a referral if a valid code was supplied. Done at account creation
   // (before verification) so the link is recorded even if the user takes a while
@@ -244,7 +248,7 @@ portal.post("/register", async (c) => {
 
   if (mustVerify) {
     const code = issueEmailToken(user.id, email, "verify");
-    await sendVerification(email, code);
+    await sendVerification(email, code, user.locale);
     return c.json({ verificationRequired: true, email }, 201);
   }
 
@@ -323,7 +327,7 @@ portal.post("/resend-verification", async (c) => {
   // Always answer the same way, so this cannot be used to probe which emails
   // have accounts. Only actually send when there is an unverified account.
   if (user && !user.emailVerified && isEmailConfigured()) {
-    await sendVerification(email, issueEmailToken(user.id, email, "verify"));
+    await sendVerification(email, issueEmailToken(user.id, email, "verify"), user.locale);
   }
   return c.json({ ok: true });
 });
@@ -361,7 +365,7 @@ portal.post("/forgot-password", async (c) => {
   const user = email ? getUserByEmail(email) : null;
 
   if (user && getPasswordHash(user.id) && isEmailConfigured()) {
-    await sendPasswordReset(email, issueEmailToken(user.id, email, "reset"));
+    await sendPasswordReset(email, issueEmailToken(user.id, email, "reset"), user.locale);
   }
   // Same answer whether or not the account exists — no enumeration oracle.
   return c.json({ ok: true });
@@ -570,8 +574,22 @@ portal.patch("/me", async (c) => {
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
   const user = c.get("user");
-  const patch: { displayName?: string; lowBalanceThresholdMicros?: number | null; lowBalanceNotifiedAt?: string | null } = {};
+  const patch: {
+    displayName?: string;
+    lowBalanceThresholdMicros?: number | null;
+    lowBalanceNotifiedAt?: string | null;
+    locale?: string | null;
+  } = {};
   if (typeof data.displayName === "string") patch.displayName = data.displayName.trim();
+
+  /**
+   * UI language. Only the two shipped languages are accepted; anything else is
+   * ignored rather than stored, so a bad client cannot leave the account on a
+   * locale the UI cannot render. `null` clears the choice back to "browser's".
+   */
+  if ("locale" in data) {
+    patch.locale = data.locale === "en" || data.locale === "zh" ? data.locale : null;
+  }
 
   /**
    * Low-balance alert threshold, in USD. 0/empty/null turns it off. Changing the

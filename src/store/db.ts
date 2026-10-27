@@ -146,6 +146,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 20");
   }
 
+  if (version < 21) {
+    console.log("Running migration 021...");
+    migration021(db);
+    db.pragma("user_version = 21");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -467,6 +473,19 @@ function migration012(db: Database.Database) {
 function migration019(db: Database.Database) {
   addColumn(db, "combo_catalog", "priceCacheReadPerMTokensMicros", "INTEGER");
   addColumn(db, "combo_catalog", "priceCacheWritePerMTokensMicros", "INTEGER");
+}
+
+/**
+ * Per-account UI language.
+ *
+ * The portal and its transactional email can be shown in English or Simplified
+ * Chinese. The choice is a preference of the account, not of the browser, so it
+ * is stored here and follows a user across devices. NULL means "never chosen":
+ * the portal keeps the browser's last choice and email falls back to English,
+ * so an install that never touches this behaves exactly as before.
+ */
+function migration021(db: Database.Database) {
+  addColumn(db, "users", "locale", "TEXT");
 }
 
 function migration011(db: Database.Database) {
