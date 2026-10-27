@@ -759,8 +759,11 @@ a, .linklike {
   width: 2rem;
   height: 2rem;
   border-radius: 8px;
-  background: var(--signal);
-  color: #04201f;
+  /* White on a deeper teal. The old dark ink (#04201f) on --signal sat too
+   * close to the fill to read at logo size, and --signal-deep is too bright in
+   * the dark theme for white (2.5:1). This fixed pair holds 6.09:1 in both. */
+  background: #0a6e69;
+  color: #fff;
   font-family: var(--font-display);
   font-weight: 800;
   font-size: 0.85rem;
