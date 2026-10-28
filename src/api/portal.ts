@@ -14,6 +14,9 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral } from "../settings.js";
+import { trustProxy } from "../config.js";
+import { getConnInfo } from "@hono/node-server/conninfo";
+import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
 import { hashPassword, verifyPassword } from "../auth/password.js";
 import {
   isEmailConfigured,
@@ -102,22 +105,71 @@ function isBodyError(v: any): v is { __error: string } {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * The client's IP for referral de-duplication.
+ * The client's IP, for rate limiting and referral de-duplication.
  *
- * Behind the reverse proxy brouter is designed to run behind (see DEPLOY.md),
- * the real client address is in `X-Forwarded-For` (first hop) or `X-Real-IP`;
- * a direct connection has neither, and we return null rather than guess — the
- * referral then simply skips the duplicate check. Only the first XFF entry is
- * trusted; the rest can be spoofed by the client.
+ * It comes from `X-Forwarded-For`/`X-Real-IP` **only when TRUST_PROXY is on** — a
+ * reverse proxy you run appends the true address. Left off (the default, and
+ * correct whenever the port is reachable directly), a client could set them to
+ * anything, so the address is taken from the socket instead. Getting this wrong is
+ * not cosmetic: the referral check de-duplicates on IP and the rate limiter keys
+ * on it, so a forged value would defeat both.
+ *
+ * Which hop to read matters. A proxy *appends* to X-Forwarded-For, so with a
+ * single proxy directly in front (the documented deployment — OpenLiteSpeed, or
+ * any one reverse proxy), the **right-most** entry is the address that proxy
+ * recorded. Everything to its left came in with the request and can be forged:
+ * a client sending `X-Forwarded-For: 1.2.3.4` reaches us as
+ * `1.2.3.4, <real-ip>`, and reading the left-most would hand it 1.2.3.4. So we
+ * take the last entry, and fall back to X-Real-IP (which the proxy overwrites).
+ * Returns null when nothing can be derived (a test harness with no socket), and
+ * both callers then simply skip.
  */
 function clientIp(c: Context): string | null {
-  const xff = c.req.header("x-forwarded-for");
-  if (xff) {
-    const first = xff.split(",")[0]?.trim();
-    if (first) return first;
+  if (trustProxy()) {
+    const xff = c.req.header("x-forwarded-for");
+    if (xff) {
+      const hops = xff.split(",").map((h) => h.trim()).filter(Boolean);
+      const nearest = hops[hops.length - 1];
+      if (nearest) return nearest;
+    }
+    const real = c.req.header("x-real-ip");
+    if (real?.trim()) return real.trim();
   }
-  const real = c.req.header("x-real-ip");
-  return real?.trim() || null;
+
+  // The real peer address, straight off the accepted socket. Absent under
+  // `app.request(...)` (tests) and any adapter without a Node request.
+  try {
+    const address = getConnInfo(c).remote.address;
+    return address ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Abuse limits for the unauthenticated auth routes, one bucket per kind of work.
+ *
+ * The windows are generous enough for a person who mistypes a password a few
+ * times, tight enough that a script cannot walk a password or spray signup/
+ * reset emails. Each is keyed by client IP (see {@link clientIp}); when the IP is
+ * unknown they all share one bucket, which is the safe direction for a limit.
+ */
+const loginLimiter = new RateLimiter({ max: 10, windowMs: 15 * 60 * 1000, enabled: rateLimitEnabled() });
+const registerLimiter = new RateLimiter({ max: 20, windowMs: 60 * 60 * 1000, enabled: rateLimitEnabled() });
+const emailLimiter = new RateLimiter({ max: 5, windowMs: 15 * 60 * 1000, enabled: rateLimitEnabled() });
+const codeLimiter = new RateLimiter({ max: 10, windowMs: 15 * 60 * 1000, enabled: rateLimitEnabled() });
+
+/**
+ * Charge one call against `limiter` for this client, or return the 429 to send.
+ *
+ * Call at the very top of a handler, before the hash/DB/email work, so a throttled
+ * request does none of it. Returns null when the call may proceed.
+ */
+function rateLimit(c: Context, limiter: RateLimiter): Response | null {
+  const result = limiter.check(clientIp(c) ?? "unknown");
+  if (result.allowed) return null;
+  c.header("Retry-After", String(result.retryAfter));
+  return c.json({ error: "Too many attempts. Please wait a moment and try again." }, 429);
 }
 
 /** Public shape of the signed-in user plus wallet, for the portal to render. */
@@ -214,6 +266,8 @@ portal.get("/pricing", (c) => {
 });
 
 portal.post("/register", async (c) => {
+  const limited = rateLimit(c, registerLimiter);
+  if (limited) return limited;
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
@@ -296,6 +350,8 @@ function grantReferralReward(refereeId: string, signupIp: string | null): void {
 
 /** Confirm a verification code, activate the account, and sign the user in. */
 portal.post("/verify-email", async (c) => {
+  const limited = rateLimit(c, codeLimiter);
+  if (limited) return limited;
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
@@ -319,6 +375,8 @@ portal.post("/verify-email", async (c) => {
 
 /** Re-send a verification code to an account that has not confirmed yet. */
 portal.post("/resend-verification", async (c) => {
+  const limited = rateLimit(c, emailLimiter);
+  if (limited) return limited;
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
   const email = String(data.email ?? "").trim().toLowerCase();
@@ -333,6 +391,8 @@ portal.post("/resend-verification", async (c) => {
 });
 
 portal.post("/login", async (c) => {
+  const limited = rateLimit(c, loginLimiter);
+  if (limited) return limited;
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
@@ -359,6 +419,8 @@ portal.post("/login", async (c) => {
 
 /** Start a reset: always 200, only actually emails when the account exists. */
 portal.post("/forgot-password", async (c) => {
+  const limited = rateLimit(c, emailLimiter);
+  if (limited) return limited;
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
   const email = String(data.email ?? "").trim().toLowerCase();
@@ -373,6 +435,8 @@ portal.post("/forgot-password", async (c) => {
 
 /** Finish a reset: a valid code plus a new password sets it and signs the user in. */
 portal.post("/reset-password", async (c) => {
+  const limited = rateLimit(c, codeLimiter);
+  if (limited) return limited;
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
   const code = String(data.code ?? "").trim();

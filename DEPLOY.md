@@ -55,12 +55,19 @@ HOST=127.0.0.1
 PORT=20180
 PUBLIC_URL=https://api.trolygv.com
 DATA_DIR=/opt/brouter/data
+TRUST_PROXY=true
 ```
 
 - `HOST=127.0.0.1` keeps the port private — only OpenLiteSpeed can reach it.
 - `PUBLIC_URL` is required behind a proxy: it's the origin used to build links
   and the base URL shown in the dashboard. ChatGPT/Codex account sign-in
   automatically uses device-code authorization on this public URL.
+- `TRUST_PROXY=true` tells brouter to read the client IP from the proxy's
+  `X-Forwarded-For`/`X-Real-IP` headers, which OpenLiteSpeed sets. The rate
+  limiter and the referral anti-abuse check key on that IP, so it must be the
+  real client — enable this **only** because the proxy overwrites those headers
+  and the port is not otherwise reachable. Leave it unset if you run without a
+  reverse proxy.
 - `DATA_DIR` holds `brouter.sqlite` and `encryption.key`. **Never delete
   `encryption.key`** — losing it means re-entering every stored credential.
   `brouter.sqlite` also holds the reply state that Gemini and xAI require on the

@@ -23,6 +23,8 @@ import { createHash, createHmac, generateKeyPairSync, sign as rsaSign, verify as
 const TEMP_DATA_DIR = mkdtempSync(join(tmpdir(), "brouter-payments-"));
 process.env.DATA_DIR = TEMP_DATA_DIR;
 process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "test-admin-pw";
+// Registration + login happen many times from one process here.
+process.env.RATE_LIMIT_DISABLED = "1";
 
 const rsaPair = () =>
   generateKeyPairSync("rsa", {

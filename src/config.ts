@@ -134,6 +134,21 @@ if (!/^[0-9a-f]{64}$/i.test(config.ENCRYPTION_KEY)) {
 }
 
 /**
+ * Whether to derive the client IP from `X-Forwarded-For`/`X-Real-IP`.
+ *
+ * Those headers are attacker-controlled: a client connecting straight to this
+ * process can set them to any value. They are only trustworthy when a reverse
+ * proxy you run sits in front and overwrites them. So they are honoured only when
+ * TRUST_PROXY is on; otherwise the real socket address is used. Wrong trust here
+ * is not cosmetic — the referral anti-abuse check de-duplicates on client IP, so a
+ * forged header would let one person farm signup rewards.
+ */
+export function trustProxy(): boolean {
+  const raw = process.env.TRUST_PROXY?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
+}
+
+/**
  * The origin a browser or an API client can actually reach this server on.
  *
  * HOST is a *bind* address and is routinely a wildcard, so it cannot be pasted

@@ -13,6 +13,12 @@ import { join } from "node:path";
 const TEMP_DATA_DIR = mkdtempSync(join(tmpdir(), "brouter-portal-"));
 process.env.DATA_DIR = TEMP_DATA_DIR;
 process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "test-admin-pw";
+// This script exercises register/login/reset many times from one process; the
+// production rate limits would throttle it. They are covered by verify-ratelimit.
+process.env.RATE_LIMIT_DISABLED = "1";
+// The referral IP-dedupe checks drive distinct client IPs through X-Forwarded-For,
+// which the app only honours when a proxy is trusted.
+process.env.TRUST_PROXY = "1";
 
 const { config } = await import("../src/config.js");
 const { app } = await import("../src/index.js");

@@ -659,7 +659,7 @@ try {
     check("commandcode is registered", entry.category === "oauth", entry.category);
     // The Provider API does list models, in the OpenAI shape a scan can read.
     check("its catalogue can be scanned", Boolean(entry.transport.modelsUrl), entry.transport.modelsUrl ?? "(absent)");
-    check("at the provider models path", entry.transport.modelsUrl?.endsWith("/provider/v1/models"), entry.transport.modelsUrl);
+    check("at the provider models path", Boolean(entry.transport.modelsUrl?.endsWith("/provider/v1/models")), entry.transport.modelsUrl);
     check("on its own flow", entry.oauth?.flow === "commandcode", entry.oauth?.flow);
     check("and still takes a pasted key", entry.apiKeyUrl != null, entry.apiKeyUrl ?? "(none)");
     check("served through its own executor", entry.transport.executor === "commandcode", entry.transport.executor ?? "(default)");
@@ -737,12 +737,12 @@ try {
     // The device grant is WorkOS's, so its token must be traded at Cline's own
     // API — without the trade the connection holds a token its gateway refuses.
     check("declaring the second exchange", cline.oauth?.postExchange === "cline", cline.oauth?.postExchange);
-    check("and pointing the device grant at WorkOS", cline.oauth?.deviceCodeUrl.includes("workos.com"), cline.oauth?.deviceCodeUrl);
+    check("and pointing the device grant at WorkOS", Boolean(cline.oauth?.deviceCodeUrl?.includes("workos.com")), cline.oauth?.deviceCodeUrl);
     check("routed through its own executor", cline.transport.executor === "cline", cline.transport.executor ?? "(default)");
 
     const factory = getRegistryEntry("factory")!;
     check("factory signs in by device grant", factory.oauth?.flow === "device", factory.oauth?.flow);
-    check("also through WorkOS", factory.oauth?.deviceCodeUrl.includes("workos.com"), factory.oauth?.deviceCodeUrl);
+    check("also through WorkOS", Boolean(factory.oauth?.deviceCodeUrl?.includes("workos.com")), factory.oauth?.deviceCodeUrl);
     check("served on the Anthropic surface", factory.transport.format === "claude", factory.transport.format);
     check("at the llm path", factory.transport.baseUrl.includes("/api/llm/a/v1/messages"), factory.transport.baseUrl);
     /**
@@ -997,7 +997,7 @@ try {
     check("at the agent host, not the platform one", entry.transport.baseUrl.includes("agent.minimax"), entry.transport.baseUrl);
 
     const cn = getRegistryEntry("minimaxcodecn")!;
-    check("the China build is a separate entry", cn?.id === "minimaxcodecn" && cn.oauth?.deviceCodeUrl.includes("minimax.cn"), cn?.oauth?.deviceCodeUrl);
+    check("the China build is a separate entry", cn?.id === "minimaxcodecn" && Boolean(cn.oauth?.deviceCodeUrl?.includes("minimax.cn")), cn?.oauth?.deviceCodeUrl);
   }
 
   // ── the zcode provider (Z.AI account sign-in) ─────────────────────────────
