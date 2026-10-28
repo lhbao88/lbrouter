@@ -181,6 +181,8 @@ function publicConnection(conn: Connection) {
     tokenExpiresAt: conn.credentials?.expiresAt ?? null,
     proxyIds: conn.proxyIds,
     proxyStrategy: conn.proxyStrategy,
+    /** True when a failed proxy must not fall back to the host's own address. */
+    proxyPinned: conn.proxyPinned,
     enabled: conn.enabled,
     cooldownUntil: conn.cooldownUntil,
     lastError: conn.lastError,
@@ -491,6 +493,10 @@ admin.post("/connections", async (c) => {
       proxyIds,
       proxyStrategy:
         proxyIds.length > 0 ? normaliseProxyStrategy(data.proxyStrategy) : "none",
+      // This route only creates API-key connections; an OAuth one is unpinned
+      // unless the caller asks. Account logins are pinned where they are
+      // created (oauthService), see migration022 / resolveProxyConfig.
+      proxyPinned: data.proxyPinned === true,
       enabled: data.enabled !== false,
       cooldownUntil: null,
       lastError: null,
@@ -604,6 +610,13 @@ admin.patch("/connections/:id", async (c) => {
     } else if (data.proxyStrategy) {
       patch.proxyStrategy = normaliseProxyStrategy(data.proxyStrategy);
     }
+    // An account-login connection is never allowed to rotate its egress, so a
+    // stored round-robin/random here would only mislead the dashboard — the
+    // router already forces "none" at resolve time. Keep the two in step.
+    if (existing.authType === "oauth" && patch.proxyStrategy && patch.proxyStrategy !== "none") {
+      patch.proxyStrategy = "none";
+    }
+    if (typeof data.proxyPinned === "boolean") patch.proxyPinned = data.proxyPinned;
     // The round-robin cursor indexes into the old proxy list, so drop it
     // whenever that list or the strategy changes.
     if (patch.proxyIds || patch.proxyStrategy) resetRotation(id);
@@ -898,9 +911,23 @@ admin.post("/oauth/start", async (c) => {
     if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
     const svc = await import("../services/oauthService.js");
-    const session = data.connectionId
-      ? await svc.startReauth(data.connectionId)
-      : await svc.startLogin(data.provider, data.label);
+    if (data.connectionId) {
+      const session = await svc.startReauth(data.connectionId);
+      return c.json(svc.publicSession(session));
+    }
+    // A fresh sign-in may be given proxies to egress through, so the account is
+    // never seen signing in from this host's own address. Only known ids are
+    // kept, the same guard the connection routes apply.
+    const knownProxies = new Set(getAllProxies().map((p) => p.id));
+    const proxyIds: string[] = Array.isArray(data.proxyIds)
+      ? data.proxyIds.filter((id: string) => knownProxies.has(id))
+      : [];
+    const session = await svc.startLogin(
+      data.provider,
+      data.label,
+      svc.loginProxyConfig(proxyIds),
+      proxyIds
+    );
     return c.json(svc.publicSession(session));
   } catch (error: any) {
     return c.json({ error: error.message }, 400);

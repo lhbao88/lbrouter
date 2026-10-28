@@ -453,6 +453,18 @@ export interface Connection {
   modelPrefix: string;
   proxyIds: string[]; // assigned proxy IDs
   proxyStrategy: "none" | "round-robin" | "random";
+  /**
+   * Fail hard — never fall through to the host's own address — whenever this
+   * connection is pinned to a proxy.
+   *
+   * The point of assigning a proxy to an account is that the account never
+   * talks to the provider from this host's IP. A proxy that is down used to be
+   * silently bypassed for the direct route, which is the one outcome the
+   * assignment was meant to rule out, so for an account-login connection the
+   * pin has to mean "this egress or nothing". Only meaningful while
+   * `proxyIds` is non-empty; a direct connection has nothing to be strict about.
+   */
+  proxyPinned: boolean;
   enabled: boolean;
   cooldownUntil: string | null;
   lastError: string | null;
@@ -848,6 +860,21 @@ export interface OAuthSession {
    * plain data object rather than growing a slot per provider.
    */
   flowExtra?: Record<string, string>;
+  /**
+   * Proxy the login itself is routed through, chosen at start from the proxies
+   * assigned to the connection (a re-auth) or supplied by the caller (a fresh
+   * sign-in). Kept on the session so the poll and the code exchange — a later
+   * request than the one that began the login — egress from the same IP the
+   * account will use for its traffic, instead of this host's own address.
+   */
+  proxyConfig?: ProxyConfig | null;
+  /**
+   * The proxies a fresh sign-in was started with, so the created connection is
+   * pinned to the same egress the login used — the account then talks to the
+   * provider from the IP it signed in from, not this host's. Empty for a
+   * re-auth, whose connection already carries its own.
+   */
+  proxyIds?: string[];
   // result
   status: "pending" | "success" | "error";
   error?: string;

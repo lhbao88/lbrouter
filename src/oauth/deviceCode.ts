@@ -1,6 +1,8 @@
 /**
  * Device Code flow for headless/CLI authentication
  */
+import type { ProxyConfig } from "../types.js";
+import { proxyFetch } from "../net/proxyFetch.js";
 
 /** Raw OAuth token/device payload — providers only differ in which keys they send. */
 interface OAuthPayload {
@@ -49,20 +51,25 @@ export interface DeviceCodeResponse {
 async function postForm(
   url: string,
   params: URLSearchParams,
-  what: string
+  what: string,
+  proxyConfig: ProxyConfig | null = null
 ): Promise<{ response: Response; data: OAuthPayload }> {
   let response: Response;
   try {
-    response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        // GitHub replies form-encoded unless JSON is requested explicitly.
-        Accept: "application/json",
+    response = await proxyFetch(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          // GitHub replies form-encoded unless JSON is requested explicitly.
+          Accept: "application/json",
+        },
+        body: params.toString(),
+        signal: AbortSignal.timeout(30_000),
       },
-      body: params.toString(),
-      signal: AbortSignal.timeout(30_000),
-    });
+      proxyConfig
+    );
   } catch (error: any) {
     const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;
     throw new Error(`${what} could not reach ${url}: ${detail}`);
@@ -99,7 +106,8 @@ export async function requestDeviceCode(
    * the verifier, tying the two halves together. Absent means an ordinary
    * device grant, which is what most providers want.
    */
-  pkce?: { codeChallenge: string; codeChallengeMethod: string }
+  pkce?: { codeChallenge: string; codeChallengeMethod: string },
+  proxyConfig: ProxyConfig | null = null
 ): Promise<DeviceCodeResponse> {
   const params = new URLSearchParams({
     client_id: clientId,
@@ -112,7 +120,7 @@ export async function requestDeviceCode(
     params.set("code_challenge_method", pkce.codeChallengeMethod);
   }
 
-  const { response, data } = await postForm(deviceCodeUrl, params, "Device code request");
+  const { response, data } = await postForm(deviceCodeUrl, params, "Device code request", proxyConfig);
 
   if (!response.ok) {
     throw new Error(
@@ -165,7 +173,8 @@ export async function pollDeviceToken(
    * The verifier matching the challenge `requestDeviceCode` sent, for the
    * providers that pair PKCE with the device grant. Absent for a plain grant.
    */
-  codeVerifier?: string
+  codeVerifier?: string,
+  proxyConfig: ProxyConfig | null = null
 ): Promise<
   | {
       status: "success";
@@ -186,7 +195,7 @@ export async function pollDeviceToken(
 
   if (codeVerifier) params.set("code_verifier", codeVerifier);
 
-  const { response, data } = await postForm(tokenUrl, params, "Device token poll");
+  const { response, data } = await postForm(tokenUrl, params, "Device token poll", proxyConfig);
 
   // GitHub answers 200 with an `error` body while the user has not approved yet,
   // so the error keys must be checked before treating a 2xx as success.

@@ -290,6 +290,81 @@ try {
   updateProxy(stored.id, { isActive: true });
   check("re-enabling the proxy puts it back in service", resolveProxyConfig(conn)?.url === `http://127.0.0.1:${proxyPort}`);
 
+  // ── an account login never rotates its egress ──
+  // A second proxy to rotate to, so a "none" that silently fell through to
+  // round-robin would be observable as the wrong URL.
+  const stored2 = createProxy({
+    name: "verify-local-2",
+    url: `http://127.0.0.1:${proxyPort}`,
+    type: "http",
+  });
+  madeProxies.push(stored2.id);
+
+  const oauthRR = createConnection({
+    provider: "grokcli",
+    label: "verify-oauth-rr",
+    authType: "oauth",
+    credentials: { accessToken: "t" },
+    proxyIds: [stored.id, stored2.id],
+    proxyStrategy: "round-robin",
+  });
+  made.push(oauthRR.id);
+  // Whatever the stored strategy says, an oauth connection resolves round-robin
+  // to its first active proxy rather than cycling IPs per request — one account
+  // appearing from a new address every second is the abuse signal, not the fix.
+  const o1 = resolveProxyConfig(oauthRR);
+  const o2 = resolveProxyConfig(oauthRR);
+  const o3 = resolveProxyConfig(oauthRR);
+  check(
+    "oauth connections ignore round-robin (stay on one proxy)",
+    o1?.url === stored.url && o2?.url === stored.url && o3?.url === stored.url,
+    `${o1?.url} ${o2?.url} ${o3?.url}`
+  );
+  check("oauth connection is pinned by default", oauthRR.proxyPinned === true);
+
+  // An api-key connection created the same way still rotates.
+  const apikeyRR = createConnection({
+    provider: "groq",
+    label: "verify-apikey-rr",
+    authType: "apikey",
+    credentials: { apiKey: "k" },
+    proxyIds: [stored.id, stored2.id],
+    proxyStrategy: "round-robin",
+  });
+  made.push(apikeyRR.id);
+  check(
+    "api-key connections still rotate",
+    resolveProxyConfig(apikeyRR)?.url === stored.url &&
+      resolveProxyConfig(apikeyRR)?.url === stored2.url,
+    "round-robin untouched for api-key"
+  );
+  check("api-key connection is not pinned by default", apikeyRR.proxyPinned === false);
+
+  // ── a pinned connection is strict even when its proxy is not ──
+  // The per-proxy `strictProxy` toggle exists to let *one* connection ride out a
+  // down proxy; a pin overrides it, because falling back to this host is exactly
+  // what the pin is for.
+  const laxProxy = createProxy({
+    name: "verify-lax",
+    url: `http://127.0.0.1:${proxyPort}`,
+    type: "http",
+    strictProxy: false,
+  });
+  madeProxies.push(laxProxy.id);
+  const pinnedLax = createConnection({
+    provider: "grokcli",
+    label: "verify-pinned-lax",
+    authType: "oauth",
+    credentials: { accessToken: "t" },
+    proxyIds: [laxProxy.id],
+  });
+  made.push(pinnedLax.id);
+  updateProxy(laxProxy.id, { isActive: false });
+  const pinnedCfg = resolveProxyConfig(pinnedLax);
+  check("a pinned connection stays strict even on a lax proxy", pinnedCfg?.strictProxy === true);
+  updateProxy(laxProxy.id, { isActive: true });
+  check("a pinned connection is strict on the live hop too", resolveProxyConfig(pinnedLax)?.strictProxy === true);
+
   // ── SOCKS5: one cached agent, many destinations ──
   const { getSocksAgent, clearSocksAgents } = await import("../src/net/socks.js");
   const { closeDispatcher } = await import("../src/net/dispatchers.js");

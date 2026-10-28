@@ -205,7 +205,8 @@ export async function refreshConnectionToken(
           externalLink.refreshUrl,
           oldRefreshToken,
           externalLink.staticHeaders,
-          externalLink.refreshHeader
+          externalLink.refreshHeader,
+          resolveProxyConfig(connection)
         );
       } catch (error: any) {
         /**

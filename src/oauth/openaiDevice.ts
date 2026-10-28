@@ -16,6 +16,9 @@
  * single URL, matching how the standard device flow is configured.
  */
 
+import type { ProxyConfig } from "../types.js";
+import { proxyFetch } from "../net/proxyFetch.js";
+
 interface DeviceStart {
   deviceAuthId: string;
   userCode: string;
@@ -49,14 +52,23 @@ function issuerUrls(usercodeUrl: string): { verificationUri: string; redirectUri
   };
 }
 
-async function postJson(url: string, body: unknown, what: string): Promise<Response> {
+async function postJson(
+  url: string,
+  body: unknown,
+  what: string,
+  proxyConfig: ProxyConfig | null = null
+): Promise<Response> {
   try {
-    return await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
-    });
+    return await proxyFetch(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(30_000),
+      },
+      proxyConfig
+    );
   } catch (error: any) {
     const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;
     throw new Error(`${what} could not reach ${url}: ${detail}`);
@@ -66,9 +78,10 @@ async function postJson(url: string, body: unknown, what: string): Promise<Respo
 /** Ask OpenAI for a user code to show, plus the id used to poll for it. */
 export async function requestOpenAIDeviceCode(
   usercodeUrl: string,
-  clientId: string
+  clientId: string,
+  proxyConfig: ProxyConfig | null = null
 ): Promise<DeviceStart> {
-  const response = await postJson(usercodeUrl, { client_id: clientId }, "Device code request");
+  const response = await postJson(usercodeUrl, { client_id: clientId }, "Device code request", proxyConfig);
 
   const text = await response.text();
   let data: any;
@@ -106,12 +119,14 @@ export async function pollOpenAIDeviceToken(
   tokenUrl: string,
   clientId: string,
   deviceAuthId: string,
-  userCode: string
+  userCode: string,
+  proxyConfig: ProxyConfig | null = null
 ): Promise<DevicePoll> {
   const response = await postJson(
     pollUrlFrom(usercodeUrl),
     { device_auth_id: deviceAuthId, user_code: userCode },
-    "Device token poll"
+    "Device token poll",
+    proxyConfig
   );
 
   if (!response.ok) return { status: "pending" };
@@ -130,7 +145,7 @@ export async function pollOpenAIDeviceToken(
   const verifier = data.code_verifier;
   if (!code || !verifier) return { status: "pending" };
 
-  return exchangeDeviceCode(usercodeUrl, tokenUrl, clientId, code, verifier);
+  return exchangeDeviceCode(usercodeUrl, tokenUrl, clientId, code, verifier, proxyConfig);
 }
 
 async function exchangeDeviceCode(
@@ -138,7 +153,8 @@ async function exchangeDeviceCode(
   tokenUrl: string,
   clientId: string,
   code: string,
-  codeVerifier: string
+  codeVerifier: string,
+  proxyConfig: ProxyConfig | null = null
 ): Promise<DevicePoll> {
   const { redirectUri } = issuerUrls(usercodeUrl);
   const params = new URLSearchParams({
@@ -151,15 +167,19 @@ async function exchangeDeviceCode(
 
   let response: Response;
   try {
-    response = await fetch(tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
+    response = await proxyFetch(
+      tokenUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: params.toString(),
+        signal: AbortSignal.timeout(30_000),
       },
-      body: params.toString(),
-      signal: AbortSignal.timeout(30_000),
-    });
+      proxyConfig
+    );
   } catch (error: any) {
     const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;
     return { status: "error", error: `Token exchange could not reach ${tokenUrl}: ${detail}` };

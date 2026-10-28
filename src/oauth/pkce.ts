@@ -1,4 +1,6 @@
 import { randomBytes, createHash } from "node:crypto";
+import type { ProxyConfig } from "../types.js";
+import { proxyFetch } from "../net/proxyFetch.js";
 
 /**
  * Generate code verifier and challenge for PKCE
@@ -62,7 +64,8 @@ export async function exchangeCode(
   redirectUri: string,
   code: string,
   codeVerifier: string,
-  clientSecret?: string
+  clientSecret?: string,
+  proxyConfig: ProxyConfig | null = null
 ): Promise<{
   accessToken: string;
   refreshToken?: string;
@@ -84,17 +87,21 @@ export async function exchangeCode(
 
   let response: Response;
   try {
-    const res = await fetch(tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
+    const res = await proxyFetch(
+      tokenUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: params.toString(),
+        // A token endpoint that never answers would otherwise hold the browser's
+        // callback request open forever, with the login stuck on "pending".
+        signal: AbortSignal.timeout(30_000),
       },
-      body: params.toString(),
-      // A token endpoint that never answers would otherwise hold the browser's
-      // callback request open forever, with the login stuck on "pending".
-      signal: AbortSignal.timeout(30_000),
-    });
+      proxyConfig
+    );
     response = res;
   } catch (error: any) {
     const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;

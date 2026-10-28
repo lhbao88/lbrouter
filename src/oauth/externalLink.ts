@@ -25,6 +25,9 @@
  * would silently hang the other.
  */
 
+import type { ProxyConfig } from "../types.js";
+import { proxyFetch } from "../net/proxyFetch.js";
+
 /**
  * The `{ code, data }` envelope CodeBuddy's plugin endpoints wrap their payloads
  * in. `code` is `0` on success; anything else carries `msg`.
@@ -74,20 +77,25 @@ export async function requestAuthState(
   stateUrl: string,
   platform: string,
   headers: Record<string, string> = {},
-  consentParams: Record<string, string> = {}
+  consentParams: Record<string, string> = {},
+  proxyConfig: ProxyConfig | null = null
 ): Promise<{ state: string; authUrl: string }> {
   let response: Response;
   try {
-    response = await fetch(`${stateUrl}?platform=${encodeURIComponent(platform)}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...headers,
+    response = await proxyFetch(
+      `${stateUrl}?platform=${encodeURIComponent(platform)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          ...headers,
+        },
+        body: "{}",
+        signal: AbortSignal.timeout(30_000),
       },
-      body: "{}",
-      signal: AbortSignal.timeout(30_000),
-    });
+      proxyConfig
+    );
   } catch (error: any) {
     const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;
     throw new Error(`Auth state request could not reach ${stateUrl}: ${detail}`);
@@ -142,19 +150,24 @@ export async function fetchLoginIdentity(
   accountUrl: string,
   state: string,
   accessToken: string,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  proxyConfig: ProxyConfig | null = null
 ): Promise<{ userId?: string; enterpriseId?: string; nickname?: string } | null> {
   let response: Response;
   try {
-    response = await fetch(`${accountUrl}?state=${encodeURIComponent(state)}`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: `Bearer ${accessToken}`,
-        ...headers,
+    response = await proxyFetch(
+      `${accountUrl}?state=${encodeURIComponent(state)}`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${accessToken}`,
+          ...headers,
+        },
+        signal: AbortSignal.timeout(15_000),
       },
-      signal: AbortSignal.timeout(15_000),
-    });
+      proxyConfig
+    );
   } catch {
     return null;
   }
@@ -196,7 +209,8 @@ export async function fetchLoginIdentity(
 export async function pollAuthToken(
   tokenPollUrl: string,
   state: string,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  proxyConfig: ProxyConfig | null = null
 ): Promise<
   | { status: "pending" }
   | {
@@ -211,11 +225,15 @@ export async function pollAuthToken(
   let response: Response;
   try {
     const url = `${tokenPollUrl}?state=${encodeURIComponent(state)}`;
-    response = await fetch(url, {
-      method: "GET",
-      headers: { Accept: "application/json", ...headers },
-      signal: AbortSignal.timeout(30_000),
-    });
+    response = await proxyFetch(
+      url,
+      {
+        method: "GET",
+        headers: { Accept: "application/json", ...headers },
+        signal: AbortSignal.timeout(30_000),
+      },
+      proxyConfig
+    );
   } catch (error: any) {
     // A transport failure is a hiccup, not a verdict: the caller retries with its
     // own interval, and the login's own expiry ends it if approval never comes.
@@ -309,7 +327,8 @@ export async function refreshExternalLink(
   refreshUrl: string,
   refreshToken: string,
   headers: Record<string, string> = {},
-  refreshHeader = "X-Refresh-Token"
+  refreshHeader = "X-Refresh-Token",
+  proxyConfig: ProxyConfig | null = null
 ): Promise<{
   accessToken: string;
   refreshToken?: string;
@@ -318,18 +337,22 @@ export async function refreshExternalLink(
 }> {
   let response: Response;
   try {
-    response = await fetch(refreshUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        [refreshHeader]: refreshToken,
-        "X-Auth-Refresh-Source": "plugin",
-        ...headers,
+    response = await proxyFetch(
+      refreshUrl,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          [refreshHeader]: refreshToken,
+          "X-Auth-Refresh-Source": "plugin",
+          ...headers,
+        },
+        body: "{}",
+        signal: AbortSignal.timeout(30_000),
       },
-      body: "{}",
-      signal: AbortSignal.timeout(30_000),
-    });
+      proxyConfig
+    );
   } catch (error: any) {
     const detail = error?.name === "TimeoutError" ? "timed out" : error?.message;
     throw new Error(`Token refresh could not reach ${refreshUrl}: ${detail}`);

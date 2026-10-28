@@ -152,6 +152,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 21");
   }
 
+  if (version < 22) {
+    console.log("Running migration 022...");
+    migration022(db);
+    db.pragma("user_version = 22");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -486,6 +492,29 @@ function migration019(db: Database.Database) {
  */
 function migration021(db: Database.Database) {
   addColumn(db, "users", "locale", "TEXT");
+}
+
+/**
+ * Per-connection "never leak the host IP" pin.
+ *
+ * A proxy assignment only ever decided *which* proxy to use; if every proxy was
+ * down the request still went out from this host's own address. For an account
+ * signed in as a personal CLI that is the one thing the assignment exists to
+ * prevent — the account would be seen talking from an IP it never signed in
+ * from. `proxyPinned` makes the pin mean "this egress or nothing".
+ *
+ * Existing rows are backfilled to the safe answer for account-login
+ * connections: every `oauth` connection already assigned a proxy is marked
+ * pinned, so the protection applies without anyone revisiting each one. API-key
+ * connections are left unpinned — a paid key the operator owns has no identity
+ * to leak, and a down proxy there is better ridden out by falling back to
+ * direct than by failing every request.
+ */
+function migration022(db: Database.Database) {
+  addColumn(db, "connections", "proxyPinned", "INTEGER NOT NULL DEFAULT 0");
+  db.exec(
+    "UPDATE connections SET proxyPinned = 1 WHERE authType = 'oauth' AND proxyIds NOT IN ('', '[]')"
+  );
 }
 
 function migration011(db: Database.Database) {

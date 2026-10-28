@@ -760,7 +760,7 @@ function connectionCard(conn) {
               }
               ${successRate !== null ? `<span>${successRate}% ok over ${conn.stats.totalRequests} req</span>` : "<span>never used</span>"}
               ${conn.stats.avgLatencyMs ? `<span>~${conn.stats.avgLatencyMs}ms</span>` : ""}
-              ${proxyNames.length ? `<span>via ${Modal.escape(proxyNames.join(", "))}</span>` : ""}
+              ${proxyNames.length ? `<span>via ${Modal.escape(proxyNames.join(", "))}${conn.proxyPinned ? " · pinned" : ""}</span>` : ""}
               ${conn.credentialPreview ? `<span>key ${Modal.escape(conn.credentialPreview)}</span>` : ""}
             </div>
           </div>
@@ -1359,13 +1359,57 @@ async function editConnection(id) {
               // These values have to match the DB CHECK constraint exactly.
               // Note "none" still routes through the first active proxy — to go
               // direct, untick every proxy above instead.
-              options: [
-                { value: "none", label: "First available — prefer the top proxy" },
-                { value: "round-robin", label: "Rotate — spread requests evenly" },
-                { value: "random", label: "Random — pick one per request" },
-              ],
-              hint: "Untick every proxy to send traffic direct.",
+              //
+              // An account login may not rotate: one account appearing from a
+              // new IP every request is exactly the fingerprint it is trying to
+              // avoid. The router forces "none" for it, so the picker offers
+              // only that rather than a choice that would be silently ignored.
+              options:
+                conn.authType === "oauth"
+                  ? [
+                      {
+                        value: "none",
+                        label: "Always the same proxy — one egress per account",
+                      },
+                    ]
+                  : [
+                      { value: "none", label: "First available — prefer the top proxy" },
+                      { value: "round-robin", label: "Rotate — spread requests evenly" },
+                      { value: "random", label: "Random — pick one per request" },
+                    ],
+              hint:
+                conn.authType === "oauth"
+                  ? "Account logins keep one IP: a rotating egress looks like an automated relay to the provider. Untick every proxy to send traffic direct."
+                  : "Untick every proxy to send traffic direct.",
             },
+            /**
+             * The pin: a failed proxy must not quietly fall back to this host's
+             * own address. For an account login that leaks the very IP the
+             * assignment hides, so it is on by default and shown read-only; an
+             * API-key key the operator owns has less at stake, so it stays a
+             * switch.
+             */
+            ...(conn.authType === "oauth"
+              ? [
+                  {
+                    type: "info",
+                    name: "pinnedNote",
+                    html: `<p class="field-hint">This account is <strong>pinned</strong> to its proxy: if the proxy is down, requests fail rather than fall back to this server's own IP.</p>`,
+                  },
+                ]
+              : [
+                  {
+                    name: "proxyPinned",
+                    label: "When a proxy is down",
+                    type: "select",
+                    value: conn.proxyPinned === true || conn.proxyPinned === undefined ? "yes" : "no",
+                    options: [
+                      { value: "yes", label: "Fail the request — never reveal this server's IP" },
+                      { value: "no", label: "Fall back to a direct connection" },
+                    ],
+                    hint: "A pinned connection refuses rather than send traffic from this host's own address.",
+                  },
+                ]),
           ]
         : []),
     ],
@@ -1383,6 +1427,11 @@ async function editConnection(id) {
       // No baseUrl or endpointName here: both belong to the endpoint, which is
       // edited through the group header. See the note in the form above.
       ...(values.proxyIds ? { proxyIds: values.proxyIds, proxyStrategy: values.proxyStrategy } : {}),
+      // Only an API-key connection exposes the pin as a choice; an OAuth one is
+      // always pinned and has no field, so this stays out of its patch.
+      ...(conn.authType !== "oauth" && values.proxyPinned
+        ? { proxyPinned: values.proxyPinned === "yes" }
+        : {}),
       // Pacing is only in the form for oauth connections. "default" clears the
       // override (null → category default); "custom" sends the explicit values.
       ...(conn.authType === "oauth"
@@ -1766,6 +1815,28 @@ async function showOAuthLogin(presetProvider) {
       },
       { name: "label", label: "Label (optional)", placeholder: "e.g. Personal ChatGPT" },
       /**
+       * Route the sign-in through a proxy, so the account is never seen signing
+       * in from this host's own address. The connection it becomes is pinned to
+       * the same egress, so the tokens are spent from the IP they were issued to.
+       * Offered only when a proxy exists — an install with none should not be
+       * told about a feature it cannot use.
+       */
+      ...(state.proxies.length
+        ? [
+            {
+              name: "proxyIds",
+              label: "Sign in through proxies (optional)",
+              type: "checklist",
+              value: [],
+              options: state.proxies.map((p) => ({
+                value: p.id,
+                label: `${p.name} (${p.type})`,
+              })),
+              hint: "The account is pinned to this egress for its traffic too. Leave empty to sign in from this server's own address.",
+            },
+          ]
+        : []),
+      /**
        * The terms warning, under the picker and above the button.
        *
        * A field of its own so `onChange` has a stable element to refill, and so
@@ -1783,6 +1854,7 @@ async function showOAuthLogin(presetProvider) {
     const session = await apiPost("/oauth/start", {
       provider: values.provider,
       label: values.label || undefined,
+      ...(values.proxyIds && values.proxyIds.length ? { proxyIds: values.proxyIds } : {}),
     });
     await runOAuthSession(session);
   } catch (error) {

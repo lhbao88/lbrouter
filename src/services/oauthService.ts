@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
-import type { OAuthSession, ProviderOAuthConfig } from "../types.js";
+import type { OAuthSession, ProviderOAuthConfig, ProxyConfig } from "../types.js";
 import { getRegistryEntry } from "../providers/index.js";
 import { generatePKCE, buildAuthUrl, exchangeCode } from "../oauth/pkce.js";
 import { requestDeviceCode, pollDeviceToken } from "../oauth/deviceCode.js";
 import { requestOpenAIDeviceCode, pollOpenAIDeviceToken } from "../oauth/openaiDevice.js";
 import { requestAuthState, pollAuthToken, fetchLoginIdentity } from "../oauth/externalLink.js";
 import { captureLoopbackCode, type LoopbackCapture } from "../oauth/loopback.js";
-import { createConnection, getConnectionById, updateConnection } from "../store/repos.js";
+import { createConnection, getConnectionById, getAllProxies, updateConnection } from "../store/repos.js";
+import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { config, publicBaseUrl } from "../config.js";
 
 /** In-flight logins. Deliberately in memory: they expire in minutes. */
@@ -28,7 +29,7 @@ const commandCodeLogins = new Map<
   string,
   {
     login: { result: Promise<{ apiKey: string; userId?: string; userName?: string }>; close: () => void };
-    readAccount: (apiKey: string, proxyConfig: null) => Promise<{ email?: string; plan?: string }>;
+    readAccount: (apiKey: string, proxyConfig: ProxyConfig | null) => Promise<{ email?: string; plan?: string }>;
   }
 >();
 
@@ -107,12 +108,44 @@ function configFor(session: OAuthSession): ProviderOAuthConfig | null {
 }
 
 /**
+ * The proxy a *new* login should egress through.
+ *
+ * There is no connection yet when a fresh sign-in starts, so the operator
+ * supplies the proxies inline. Building a throwaway `Connection` lets the same
+ * selection and strictness rules that govern the account's later traffic decide
+ * the login's hop too — so the sign-in and the requests it authorises arrive
+ * from one IP. A single proxy is picked (first active); rotation is forced off
+ * for account logins, exactly as it is at request time.
+ */
+export function loginProxyConfig(proxyIds: string[]): ProxyConfig | null {
+  if (!proxyIds.length) return null;
+  const known = new Set(getAllProxies().map((p) => p.id));
+  const ids = proxyIds.filter((id) => known.has(id));
+  if (!ids.length) return null;
+  return resolveProxyConfig({
+    proxyIds: ids,
+    proxyStrategy: "none",
+    proxyPinned: true,
+    authType: "oauth",
+    id: "login",
+  } as Parameters<typeof resolveProxyConfig>[0]);
+}
+
+/**
  * Begin a login. Returns the session the dashboard should poll, plus whatever
  * the user has to act on (a URL to open, or a code to type).
+ *
+ * `proxyConfig` is the hop the whole login should take. A fresh sign-in passes
+ * the proxies the operator chose for it; a re-auth passes the ones already
+ * assigned to the connection. It is stored on the session so every later step
+ * of the flow — the token poll, the code exchange — uses the same egress rather
+ * than falling back to this host's own address.
  */
 export async function startLogin(
   provider: string,
-  label?: string
+  label?: string,
+  proxyConfig: ProxyConfig | null = null,
+  proxyIds: string[] = []
 ): Promise<OAuthSession> {
   pruneSessions();
 
@@ -130,6 +163,8 @@ export async function startLogin(
     label: label || `${entry.display.name} (OAuth)`,
     createdAt: Date.now(),
     status: "pending",
+    proxyConfig,
+    proxyIds,
   };
 
   if (isPublicDeployment() && entry.oauth.publicDeployment === "unsupported") {
@@ -227,7 +262,8 @@ async function beginGrant(
       oauth.stateUrl,
       oauth.platform || "CLI",
       oauth.staticHeaders,
-      consentParams
+      consentParams,
+      session.proxyConfig ?? null
     );
     session.authState = state;
     // `state` is the provider's, and it is what the poll is keyed on; the
@@ -279,7 +315,7 @@ async function beginGrant(
   if (oauth.flow === "zcode") {
     const { beginLogin } = await import("../zcode/account.js");
     const site = oauth.zcodeSite ?? "zai";
-    const flow = await beginLogin(site, null);
+    const flow = await beginLogin(site, session.proxyConfig ?? null);
     session.authState = flow.flowId;
     session.authUrl = flow.authUrl;
     session.interval = Math.max(1, Math.round(flow.intervalMs / 1000));
@@ -295,7 +331,11 @@ async function beginGrant(
       // ChatGPT's account device flow: JSON endpoints, and the id it returns is
       // what the poll speaks to — stored in deviceCode, the same slot the
       // standard flow uses for its polling handle.
-      const device = await requestOpenAIDeviceCode(oauth.deviceCodeUrl, oauth.clientId);
+      const device = await requestOpenAIDeviceCode(
+        oauth.deviceCodeUrl,
+        oauth.clientId,
+        session.proxyConfig ?? null
+      );
       session.deviceCode = device.deviceAuthId;
       session.userCode = device.userCode;
       session.verificationUri = device.verificationUri;
@@ -324,7 +364,8 @@ async function beginGrant(
         oauth.clientId,
         oauth.scopes,
         oauth.extraAuthParams,
-        pkce
+        pkce,
+        session.proxyConfig ?? null
       );
       session.deviceCode = device.deviceCode;
       session.userCode = device.userCode;
@@ -498,7 +539,9 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
     if (!settled) return session; // still waiting for the browser
 
     const { apiKey, userName } = settled;
-    const account = await tracked.readAccount(apiKey, null).catch(() => ({}));
+    const account = await tracked
+      .readAccount(apiKey, session.proxyConfig ?? null)
+      .catch(() => ({}));
 
     session.connectionId = persistConnection(
       session,
@@ -526,7 +569,7 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
 
     let result: Awaited<ReturnType<typeof pollZcode>>;
     try {
-      result = await pollZcode(session.flowExtra?.pollToken ?? "", session.flowExtra?.device ?? "", session.authState!, null);
+      result = await pollZcode(session.flowExtra?.pollToken ?? "", session.flowExtra?.device ?? "", session.authState!, session.proxyConfig ?? null);
     } catch (error: any) {
       // A dropped poll is not a failed login; the flow's own expiry ends it.
       console.warn(`[pollLogin] ZCode poll failed, will retry: ${error.message}`);
@@ -551,7 +594,7 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
      */
     let account: Awaited<ReturnType<typeof resolveAccount>>;
     try {
-      account = await resolveAccount(site, result.token, result.jwt, session.flowExtra?.device ?? "", null);
+      account = await resolveAccount(site, result.token, result.jwt, session.flowExtra?.device ?? "", session.proxyConfig ?? null);
     } catch (error: any) {
       session.status = "error";
       session.error = error.message;
@@ -593,7 +636,12 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
 
     let link: Awaited<ReturnType<typeof pollAuthToken>>;
     try {
-      link = await pollAuthToken(oauth.tokenPollUrl, session.authState!, oauth.staticHeaders);
+      link = await pollAuthToken(
+        oauth.tokenPollUrl,
+        session.authState!,
+        oauth.staticHeaders,
+        session.proxyConfig ?? null
+      );
     } catch (error: any) {
       // Same contract as the device poll: a hiccup keeps the session pending and
       // is retried on the next dashboard tick.
@@ -624,7 +672,8 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
         oauth.accountUrl,
         session.authState!,
         link.accessToken,
-        oauth.staticHeaders
+        oauth.staticHeaders,
+        session.proxyConfig ?? null
       );
     }
 
@@ -658,7 +707,8 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
         oauth.tokenUrl,
         oauth.clientId,
         session.deviceCode!,
-        session.userCode!
+        session.userCode!,
+        session.proxyConfig ?? null
       );
     } else {
       result = await pollDeviceToken(
@@ -666,7 +716,8 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
         oauth.clientId,
         session.deviceCode!,
         // Present only when the entry declared PKCE; a plain grant sends none.
-        oauth.codeChallengeMethod ? session.codeVerifier : undefined
+        oauth.codeChallengeMethod ? session.codeVerifier : undefined,
+        session.proxyConfig ?? null
       );
     }
   } catch (error: any) {
@@ -710,7 +761,7 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
 
   if (oauth.postExchange) {
     try {
-      const traded = await runPostExchange(oauth.postExchange, tokens);
+      const traded = await runPostExchange(oauth.postExchange, tokens, session.proxyConfig ?? null);
       tokens = traded.tokens;
       identity = traded.identity;
     } catch (error: any) {
@@ -741,14 +792,19 @@ interface StoredTokens {
  */
 async function runPostExchange(
   kind: NonNullable<ProviderOAuthConfig["postExchange"]>,
-  tokens: StoredTokens
+  tokens: StoredTokens,
+  proxyConfig: ProxyConfig | null = null
 ): Promise<{
   tokens: StoredTokens;
   identity?: Record<string, unknown>;
 }> {
   if (kind === "cline") {
     const { registerClineAccount } = await import("../oauth/cline.js");
-    const account = await registerClineAccount(tokens.accessToken, tokens.refreshToken);
+    const account = await registerClineAccount(
+      tokens.accessToken,
+      tokens.refreshToken,
+      proxyConfig
+    );
     return {
       tokens: {
         accessToken: `workos:${account.accessToken}`,
@@ -770,7 +826,11 @@ async function runPostExchange(
      * refresh, so the token may come back rotated and is stored as it is.
      */
     const { resolveFactoryAccount } = await import("../oauth/factory.js");
-    const account = await resolveFactoryAccount(tokens.accessToken, tokens.refreshToken);
+    const account = await resolveFactoryAccount(
+      tokens.accessToken,
+      tokens.refreshToken,
+      proxyConfig
+    );
     return {
       tokens: {
         ...tokens,
@@ -809,7 +869,8 @@ export async function completeCallback(
       session.redirectUri!,
       code,
       session.codeVerifier!,
-      oauth.clientSecret
+      oauth.clientSecret,
+      session.proxyConfig ?? null
     );
 
     session.connectionId = persistConnection(session, tokens);
@@ -966,8 +1027,11 @@ function persistConnection(
     label: session.label,
     authType: "oauth",
     credentials,
-    proxyIds: [],
+    // Pin the created account to the egress its login used, so the tokens are
+    // spent from the same IP they were issued to. A re-auth keeps its own.
+    proxyIds: session.proxyIds ?? [],
     proxyStrategy: "none",
+    proxyPinned: true,
     enabled: true,
     cooldownUntil: null,
     lastError: null,
@@ -988,7 +1052,15 @@ export async function startReauth(connectionId: string): Promise<OAuthSession> {
   if (!connection) throw new Error("Connection not found");
   if (connection.authType !== "oauth") throw new Error("This connection does not use OAuth");
 
-  const session = await startLogin(connection.provider, connection.label);
+  // Re-auth runs through the connection's own proxies, so a fresh token is
+  // obtained from the same IP the account keeps using. `proxyIds` is not set:
+  // the existing connection already carries them, and persistConnection keeps
+  // that row rather than creating a new one.
+  const session = await startLogin(
+    connection.provider,
+    connection.label,
+    resolveProxyConfig(connection)
+  );
   session.connectionId = connectionId;
   return session;
 }

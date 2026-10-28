@@ -272,6 +272,11 @@ function rowToConnection(row: any): Connection {
     modelPrefix: row.modelPrefix ?? "",
     proxyIds: safeParseJson<string[]>(row.proxyIds, []),
     proxyStrategy: row.proxyStrategy,
+    // Rows written before migration022 have no column until it runs; default to
+    // the safe answer for an account-login connection that is already pinned.
+    proxyPinned:
+      row.proxyPinned === 1 ||
+      (row.proxyPinned == null && row.authType === "oauth"),
     enabled: row.enabled === 1,
     cooldownUntil: row.cooldownUntil,
     lastError: corrupt
@@ -342,6 +347,7 @@ export type NewConnection = Omit<
   | "enabled"
   | "proxyIds"
   | "proxyStrategy"
+  | "proxyPinned"
   | "cooldownUntil"
   | "lastError"
   | "weight"
@@ -359,6 +365,7 @@ export type NewConnection = Omit<
       | "enabled"
       | "proxyIds"
       | "proxyStrategy"
+      | "proxyPinned"
       | "cooldownUntil"
       | "lastError"
       | "weight"
@@ -387,6 +394,10 @@ export function createConnection(data: NewConnection): Connection {
     modelPrefix: data.modelPrefix ?? "",
     proxyIds: data.proxyIds ?? [],
     proxyStrategy: data.proxyStrategy ?? "none",
+    // Account-login connections are pinned by default: a proxy assigned to one
+    // is meant to be the only egress it uses, so a new one is protected without
+    // the caller having to remember. API-key connections stay lax.
+    proxyPinned: data.proxyPinned ?? data.authType === "oauth",
     cooldownUntil: data.cooldownUntil ?? null,
     lastError: data.lastError ?? null,
     weight: data.weight ?? 1,
@@ -401,8 +412,8 @@ export function createConnection(data: NewConnection): Connection {
   db.prepare(`
     INSERT INTO connections (
       id, provider, label, authType, credentials, baseUrl, endpointName, modelPrefix, proxyIds, proxyStrategy,
-      enabled, cooldownUntil, lastError, weight, priority, models, stats, pacing, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      proxyPinned, enabled, cooldownUntil, lastError, weight, priority, models, stats, pacing, createdAt, updatedAt
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     conn.provider,
@@ -414,6 +425,7 @@ export function createConnection(data: NewConnection): Connection {
     conn.modelPrefix ?? "",
     JSON.stringify(conn.proxyIds || []),
     conn.proxyStrategy || "none",
+    conn.proxyPinned ? 1 : 0,
     conn.enabled ? 1 : 0,
     conn.cooldownUntil,
     conn.lastError,
@@ -466,7 +478,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
   db.prepare(`
     UPDATE connections SET
       provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, modelPrefix = ?, proxyIds = ?, proxyStrategy = ?,
-      enabled = ?, cooldownUntil = ?, lastError = ?, weight = ?, priority = ?, models = ?,
+      proxyPinned = ?, enabled = ?, cooldownUntil = ?, lastError = ?, weight = ?, priority = ?, models = ?,
       stats = ?, pacing = ?, updatedAt = ?
     WHERE id = ?
   `).run(
@@ -479,6 +491,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     updated.modelPrefix ?? "",
     JSON.stringify(updated.proxyIds || []),
     updated.proxyStrategy,
+    updated.proxyPinned ? 1 : 0,
     updated.enabled ? 1 : 0,
     updated.cooldownUntil,
     lastError,

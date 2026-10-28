@@ -56,9 +56,25 @@ export function resolveProxyConfig(connection: Connection): ProxyConfig | null {
     return null;
   }
 
+  /**
+   * An account-login connection never rotates proxies, whatever its stored
+   * strategy says.
+   *
+   * A personal CLI's IP is part of what the provider recognises it by. Rotating
+   * through several egresses — round-robin per request, or random — makes one
+   * account appear to be signing in from a different address every few seconds,
+   * which is a stronger abuse signal than the shared host IP the assignment was
+   * meant to hide. With several proxies assigned it stays on the first active
+   * one; with one, rotation was a no-op anyway. API-key connections keep the
+   * strategy they were given: a paid key the operator owns has no such identity
+   * to protect.
+   */
+  const strategy =
+    connection.authType === "oauth" ? "none" : connection.proxyStrategy;
+
   const proxyId = pickProxyId(
     connection.proxyIds,
-    connection.proxyStrategy,
+    strategy,
     connection.id
   );
 
@@ -79,9 +95,12 @@ export function resolveProxyConfig(connection: Connection): ProxyConfig | null {
       url: "",
       type: "http",
       noProxy: "",
-      // Strict unless every assigned proxy has opted out of it. A deleted row
-      // counts as strict: refusing is the recoverable direction.
-      strictProxy: connection.proxyIds.some((id) => getProxyById(id)?.strictProxy ?? true),
+      // A pinned connection never takes the direct route, so this is hard-strict.
+      // Otherwise keep the per-proxy choice, but treat a deleted row as strict —
+      // refusing is the recoverable direction.
+      strictProxy:
+        connection.proxyPinned === true ||
+        connection.proxyIds.some((id) => getProxyById(id)?.strictProxy ?? true),
       unavailable: true,
     };
   }
@@ -91,6 +110,9 @@ export function resolveProxyConfig(connection: Connection): ProxyConfig | null {
     url: proxy.url,
     type: proxy.type,
     noProxy: proxy.noProxy,
-    strictProxy: proxy.strictProxy,
+    // A pinned connection is strict on this hop too: the pin's whole point is
+    // that a failed proxy must not fall back to the host's own address. The
+    // per-proxy `strictProxy` flag only decides it for an unpinned connection.
+    strictProxy: connection.proxyPinned === true || proxy.strictProxy,
   };
 }
