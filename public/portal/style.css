@@ -32,6 +32,16 @@
   --signal: #35e0d8;      /* electric cyan — live, action, credit */
   --signal-deep: #12b8b0;
   --signal-glow: rgba(53, 224, 216, 0.14);
+  /* Text that sits on a --signal/--signal-deep fill. On the bright cyan of the
+   * dark theme that is near-black ink; the light theme deepens the fill to a
+   * mid-teal, where dark ink sinks into the colour, so it flips to white. */
+  --on-signal: #04201f;
+  /* The fill behind --on-signal text: a solid accent button. Kept separate from
+   * --signal (which is also used as text and border colour) so the light theme can
+   * darken the fill alone and give white text a proper 4.5:1, without drowning every
+   * accent label in navy. */
+  --signal-fill: #35e0d8;
+  --signal-fill-hover: #12b8b0;
   --violet: #7c6bff;      /* secondary accent for paid/premium */
   --amber: #f5b544;       /* warnings, low balance */
   --rose: #ff6b81;        /* errors, debits */
@@ -163,12 +173,12 @@ a, .linklike {
 .btn:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 
 .btn-primary {
-  background: var(--signal);
-  color: #04201f;
-  border-color: var(--signal);
+  background: var(--signal-fill);
+  color: var(--on-signal);
+  border-color: var(--signal-fill);
   font-weight: 600;
 }
-.btn-primary:hover { background: var(--signal-deep); border-color: var(--signal-deep); }
+.btn-primary:hover { background: var(--signal-fill-hover); border-color: var(--signal-fill-hover); }
 
 .btn-ghost { background: transparent; }
 .btn-ghost:hover { background: var(--ink-800); }
@@ -1338,7 +1348,7 @@ a, .linklike {
 }
 .seg button:last-child { border-right: none; }
 .seg button:hover { background: var(--ink-800); color: var(--text); }
-.seg button.active { background: var(--signal); color: #04201f; font-weight: 600; }
+.seg button.active { background: var(--signal-fill); color: var(--on-signal); font-weight: 600; }
 
 .control {
   display: inline-flex;
@@ -1832,7 +1842,7 @@ a, .linklike {
   background: var(--ink-900); border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
 }
 .pg-msg { max-width: 80%; padding: 0.7rem 0.95rem; border-radius: 12px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
-.pg-user { align-self: flex-end; background: var(--signal-deep); color: #04201f; border-bottom-right-radius: 4px; }
+.pg-user { align-self: flex-end; background: var(--signal-fill); color: var(--on-signal); border-bottom-right-radius: 4px; }
 .pg-bot { align-self: flex-start; background: var(--ink-700); border: 1px solid var(--line-soft); border-bottom-left-radius: 4px; }
 .pg-error { align-self: flex-start; background: rgba(255, 107, 129, 0.12); border: 1px solid rgba(255, 107, 129, 0.3); color: var(--rose); }
 .pg-meta { align-self: flex-start; color: var(--text-faint); font-size: 12px; margin-top: -0.3rem; }
@@ -1888,6 +1898,11 @@ a, .linklike {
   --signal: #0f9d96;
   --signal-deep: #0b857f;
   --signal-glow: rgba(15, 157, 150, 0.16);
+  --on-signal: #ffffff;
+  /* White text needs a darker fill than #0f9d96 to clear 4.5:1; this is the same
+   * deepened teal the brand mark uses with white. */
+  --signal-fill: #0b7a74;
+  --signal-fill-hover: #096660;
   --violet: #5b48e0;
   --amber: #b45309;
   --rose: #d93b52;
@@ -1957,10 +1972,6 @@ body { background:
   color: #b91c1c;
 }
 [data-theme="light"] .error-state h3 { color: #7f1d1d; }
-
-/* The segmented control's active pill is a filled accent, so it needs the same
- * dark ink as other primary buttons rather than the light theme's text colour. */
-[data-theme="light"] .seg button.active { color: #04201f; }
 
 [data-theme="light"] .sparkline:hover .bar { background: var(--ink-600); }
 
