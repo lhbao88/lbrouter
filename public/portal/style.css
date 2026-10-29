@@ -68,6 +68,50 @@
 .theme-toggle:hover { color: var(--text); border-color: var(--ink-600); }
 .theme-toggle:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 
+/* The language button carries a word ("Tiếng Việt ▾"), not a glyph, so it sizes
+   to its label instead of the square theme toggle it sits beside. */
+[data-lang-toggle] {
+  width: auto;
+  min-width: 2.2rem;
+  padding: 0 .55rem;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Language dropdown — fixed-positioned under its button, above everything. */
+.i18n-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 9rem;
+  padding: 5px;
+  background: var(--ink-800);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42);
+  animation: i18n-menu-in 0.12s ease-out;
+}
+@keyframes i18n-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.i18n-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 13.5px;
+  font-family: inherit;
+  color: var(--text-dim);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.i18n-menu-item:hover { color: var(--text); background: var(--ink-700); }
+.i18n-menu-item.active { color: var(--signal); }
+.i18n-menu-check { color: var(--signal); font-size: 12px; }
+
 html, body {
   margin: 0;
   padding: 0;

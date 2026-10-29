@@ -2166,6 +2166,7 @@
       var tag = node.tagName;
       if (tag === "SCRIPT" || tag === "STYLE" || tag === "CODE" || tag === "PRE" || tag === "TEXTAREA") return true;
       if (node.classList && (node.classList.contains("mono") || node.classList.contains("code-block"))) return true;
+      if (node.hasAttribute && node.hasAttribute("data-i18n-skip")) return true;
       node = node.parentElement;
     }
     return false;
@@ -2243,15 +2244,108 @@
 
   function updateToggles() {
     var els = document.querySelectorAll("[data-lang-toggle]");
-    var next = CYCLE_NEXT[LANG];
-    var label = LANG_NAME[next];
+    var label = LANG_NAME[LANG]; // the button shows the *current* language
     var title = LANG_TITLE[LANG];
     for (var i = 0; i < els.length; i++) {
-      els[i].textContent = label;
+      // The button's own text is dynamic, so keep the translator off it: an
+      // "__i18nSrc" here would re-translate the language name out from under us.
+      els[i].setAttribute("data-i18n-skip", "");
+      els[i].textContent = label + " ▾";
       els[i].setAttribute("title", title);
       els[i].setAttribute("aria-label", title);
+      els[i].setAttribute("aria-haspopup", "true");
     }
     document.documentElement.lang = LANG_TAG[LANG] || "en";
+  }
+
+  // ── Language menu ────────────────────────────────────────────────────────
+  var menuEl = null;
+  var menuButton = null;
+
+  function closeMenu() {
+    if (menuEl && menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
+    if (menuButton) menuButton.setAttribute("aria-expanded", "false");
+    menuEl = null;
+    menuButton = null;
+  }
+
+  /** Open the language list anchored under the button that was pressed. */
+  function openMenu(button) {
+    closeMenu();
+    menuButton = button;
+    var menu = document.createElement("div");
+    menu.className = "i18n-menu";
+    menu.setAttribute("data-i18n-skip", ""); // its labels are language names
+    menu.setAttribute("role", "menu");
+
+    for (var i = 0; i < LANGS.length; i++) {
+      var code = LANGS[i];
+      var item = document.createElement("button");
+      item.type = "button";
+      item.className = "i18n-menu-item" + (code === LANG ? " active" : "");
+      item.setAttribute("role", "menuitem");
+      item.setAttribute("data-lang", code);
+      item.textContent = LANG_NAME[code];
+      if (code === LANG) {
+        var tick = document.createElement("span");
+        tick.className = "i18n-menu-check";
+        tick.textContent = "✓";
+        item.appendChild(tick);
+      }
+      item.addEventListener("click", function (event) {
+        applyLang(event.currentTarget.getAttribute("data-lang"), true);
+        closeMenu();
+      });
+      menu.appendChild(item);
+    }
+
+    document.body.appendChild(menu);
+
+    // Anchor under the button; flip above it if there is no room below.
+    var rect = button.getBoundingClientRect();
+    var top = rect.bottom + 6;
+    var left = rect.right - menu.offsetWidth;
+    if (left < 8) left = 8;
+    if (top + menu.offsetHeight > window.innerHeight - 8) {
+      top = rect.top - menu.offsetHeight - 6;
+    }
+    menu.style.top = Math.max(8, top) + "px";
+    menu.style.left = left + "px";
+
+    button.setAttribute("aria-expanded", "true");
+    menuEl = menu;
+
+    // Dismiss on an outside click, Escape, scroll, or resize.
+    setTimeout(function () {
+      document.addEventListener("mousedown", onDocDown, true);
+      document.addEventListener("keydown", onKey, true);
+      window.addEventListener("scroll", closeMenu, true);
+      window.addEventListener("resize", closeMenu, true);
+      var first = menu.querySelector(".i18n-menu-item");
+      if (first) first.focus();
+    }, 0);
+  }
+
+  function onDocDown(event) {
+    if (menuEl && !menuEl.contains(event.target) && event.target !== menuButton) closeMenu();
+  }
+  function onKey(event) {
+    if (event.key === "Escape") closeMenu();
+  }
+
+  /** Toggle-handler entry point: a click on a [data-lang-toggle] opens the menu. */
+  function openMenuFor(button) {
+    // Wire this button once; a second call is a no-op beyond opening again.
+    if (!button.__i18nMenuWired) {
+      button.__i18nMenuWired = true;
+      button.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (menuEl && menuButton === button) closeMenu();
+        else openMenu(button);
+      });
+    }
+    return button;
   }
 
   function applyLang(lang, persist) {
@@ -2260,6 +2354,7 @@
     if (persist) {
       try { localStorage.setItem(LANG_KEY, lang); } catch (e) { /* ignore */ }
     }
+    closeMenu();
     walk(document.documentElement);
     updateToggles();
     for (var i = 0; i < listeners.length; i++) {
@@ -2276,12 +2371,20 @@
     lang: function () { return LANG; },
     setLang: function (l) { applyLang(l, true); },
     cycle: cycle,
+    /** Open the language dropdown under a given button (or the first toggle). */
+    openMenu: function (button) {
+      openMenuFor(button || document.querySelector("[data-lang-toggle]"));
+      if (button) openMenu(button);
+    },
     retranslate: function () { walk(document.documentElement); },
     /** Register a callback fired after every language change (e.g. server sync). */
     onChange: function (fn) { if (typeof fn === "function") listeners.push(fn); },
     translate: function (s) { return LANG === "en" ? s : translateCore(s); },
     /** Boot: translate what is already on the page and start watching. */
     init: function () {
+      // Wire every toggle button (a click opens the menu) before translating.
+      var toggles = document.querySelectorAll("[data-lang-toggle]");
+      for (var i = 0; i < toggles.length; i++) openMenuFor(toggles[i]);
       walk(document.documentElement);
       updateToggles();
       startObserver();
@@ -2289,7 +2392,5 @@
   };
 
   window.I18N = api;
-  // Expose the cycle as a global so inline onclick="I18N.cycle()" works even if
-  // the app has not wired a handler.
   window.setLang = function (l) { applyLang(l, true); };
 })();

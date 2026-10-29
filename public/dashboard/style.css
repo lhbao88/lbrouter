@@ -185,6 +185,41 @@ code { font-family: var(--mono); font-size: 0.92em; color: #c7d2fe; }
 .btn-block { width: 100%; }
 /* An icon button, sized to sit level with the text buttons beside it. */
 .theme-toggle { padding: 7px 10px; font-size: 15px; line-height: 1.2; }
+/* The language button shows a word ("Tiếng Việt ▾"), so keep it from stretching. */
+[data-lang-toggle] { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+
+/* Language dropdown — fixed-positioned under its button, above everything. */
+.i18n-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 9rem;
+  padding: 5px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border, #2a3244);
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.42);
+  animation: i18n-menu-in 0.12s ease-out;
+}
+@keyframes i18n-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.i18n-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 13.5px;
+  font-family: inherit;
+  color: var(--text-dim);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.i18n-menu-item:hover { color: var(--text); background: var(--bg-hover); }
+.i18n-menu-item.active { color: #35e0d8; }
+.i18n-menu-check { color: #35e0d8; font-size: 12px; }
 
 /* ── Inputs ────────────────────────────────────────────────────────────── */
 
