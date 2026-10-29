@@ -161,6 +161,17 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
   {
+    key: "defaultUserRpmLimit",
+    label: "Default requests per minute",
+    help: "Per-minute request cap applied automatically to API keys users create themselves, so one user cannot flood the shared upstream accounts. 0 means no default limit. Admins can still set a different cap on any individual key.",
+    type: "number",
+    default: 60,
+    min: 0,
+    max: 100000,
+    unit: "req/min",
+    group: "User portal",
+  },
+  {
     key: "referralEnabled",
     label: "Referral program",
     help: "Give each user a referral link. When someone signs up with it, both can be rewarded with credit (amounts below). Turning this off hides referral UI and stops new rewards; existing balances are untouched.",
@@ -458,6 +469,7 @@ export interface Settings {
   cacheAffinityTtlSeconds: number;
   cacheAffinityMaxEntries: number;
   signupGrantUsd: number;
+  defaultUserRpmLimit: number;
   referralEnabled: boolean;
   referralRefereeRewardUsd: number;
   referralReferrerRewardUsd: number;
@@ -598,6 +610,7 @@ export function getSettings(): Settings {
     cacheAffinityTtlSeconds: readNumber("cacheAffinityTtlSeconds"),
     cacheAffinityMaxEntries: readNumber("cacheAffinityMaxEntries"),
     signupGrantUsd: readNumber("signupGrantUsd"),
+    defaultUserRpmLimit: readNumber("defaultUserRpmLimit"),
     referralEnabled: readBoolean("referralEnabled"),
     referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),
     referralReferrerRewardUsd: readNumber("referralReferrerRewardUsd"),
@@ -743,6 +756,16 @@ export function resolvedSocialAuth(): {
 /** The signup credit grant in USD (0 = none), as the portal reads it. */
 export function signupGrantUsd(): number {
   return getSettings().signupGrantUsd;
+}
+
+/**
+ * The per-minute request cap a freshly self-service API key gets, or null for
+ * none. 0 in the setting means "no default limit", so a key made before the
+ * operator sets one keeps the old unlimited behaviour.
+ */
+export function defaultUserRpmLimit(): number | null {
+  const limit = getSettings().defaultUserRpmLimit;
+  return limit > 0 ? limit : null;
 }
 
 /** Whether new email/password accounts must verify their address before sign-in. */

@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit } from "../settings.js";
 import { trustProxy } from "../config.js";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -900,7 +900,7 @@ function sanitizeCombos(requested: unknown): string[] {
   return [...new Set(requested.filter((v): v is string => typeof v === "string" && allowed.has(v)))];
 }
 
-function keyView(key: { id: string; label: string; keyPreview: string; enabled: boolean; allowedCombos: string[]; requestCount: number; lastUsedAt: string | null; createdAt: string }) {
+function keyView(key: { id: string; label: string; keyPreview: string; enabled: boolean; allowedCombos: string[]; requestCount: number; rpmLimit: number | null; lastUsedAt: string | null; createdAt: string }) {
   return {
     id: key.id,
     label: key.label,
@@ -908,6 +908,7 @@ function keyView(key: { id: string; label: string; keyPreview: string; enabled: 
     enabled: key.enabled,
     allowedCombos: key.allowedCombos,
     requestCount: key.requestCount,
+    rpmLimit: key.rpmLimit,
     lastUsedAt: key.lastUsedAt,
     createdAt: key.createdAt,
   };
@@ -977,6 +978,9 @@ portal.post("/keys", async (c) => {
     // A user's key is always scoped to combos — it can never call a bare model or
     // a combo the operator has not published to the catalogue.
     allowedCombos: sanitizeCombos(data.allowedCombos),
+    // A per-minute cap on self-service keys by default, so one user cannot flood
+    // the shared upstream accounts. The operator sets the value (0 = unlimited).
+    rpmLimit: defaultUserRpmLimit(),
   };
   const label = String(data.label ?? "").trim() || "My key";
   const { key, apiKey } = createApiKey(label, policy);

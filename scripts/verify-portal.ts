@@ -192,6 +192,11 @@ const keyBody = await keyRes.json();
 const plaintextKey: string = keyBody.key;
 check("plaintext key looks like a brouter key", plaintextKey.startsWith("br_"));
 check(
+  "a self-service key gets the default per-minute cap (60)",
+  keyBody.apiKey.rpmLimit === 60,
+  String(keyBody.apiKey.rpmLimit)
+);
+check(
   "a key cannot scope to an unpublished combo",
   !keyBody.apiKey.allowedCombos.includes("secretcombo") && keyBody.apiKey.allowedCombos.includes("paidcombo")
 );
