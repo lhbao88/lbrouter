@@ -47,36 +47,129 @@
 <body>
 <div class="doc-page">
   <header class="doc-head">
-    <a class="doc-brand" href="/"><span class="logo">lb</span><span>lbrouter</span></a>
+    <a class="doc-brand" href="/"><span class="logo">lb</span><span data-brand>lbrouter</span></a>
     <div class="doc-actions">
       <button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch colour theme">◐</button>
       <a class="linklike" href="/">← Back to home</a>
     </div>
   </header>
+
   <main class="doc-body">
     <h1>Terms of Service</h1>
-    <p class="muted">These are template terms provided as a starting point. The operator of this gateway should review and adapt them, and consult a lawyer before relying on them.</p>
 
-    <h2>1. The service</h2>
-    <p>This service routes API requests to third-party AI model providers on your behalf. Availability, model behaviour, and results depend on those upstream providers and are not guaranteed.</p>
+    <ul class="doc-meta">
+      <li><b>Last updated:</b> 29 October 2026</li>
+      <li><b>Operated by:</b> an individual, not a company</li>
+      <li><b>Contact:</b> <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a></li>
+    </ul>
 
-    <h2>2. Accounts</h2>
-    <p>You are responsible for the security of your account and API keys. Keep your keys secret; you are responsible for all usage and charges incurred through them.</p>
+    <div class="doc-banner">
+      <span class="doc-banner-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.5"/><path d="M10 6.4v4.2M10 13.6h.01"/></svg>
+      </span>
+      <p><strong>This is a personal project, not a business.</strong> lbrouter is a single gateway run by one individual on their own hardware, as a hobby and a convenience for people who want it. It is not a company, has no staff, offers no commercial support, and makes no service-level commitments. By creating an account or using the gateway you accept these terms in full; if you do not, do not use the service.</p>
+    </div>
 
-    <h2>3. Acceptable use</h2>
-    <p>Do not use the service for anything unlawful, to infringe others' rights, to generate prohibited content, or in violation of the upstream providers' own terms. The operator may suspend accounts that do.</p>
+    <div class="doc-toc">
+      <p>Contents</p>
+      <ol>
+        <li><a href="#service">What the service is</a></li>
+        <li><a href="#accounts">Accounts and keys</a></li>
+        <li><a href="#use">Acceptable use</a></li>
+        <li><a href="#credit">Credit and billing</a></li>
+        <li><a href="#refunds">No refunds</a></li>
+        <li><a href="#availability">Availability — no guarantees</a></li>
+        <li><a href="#liability">No warranty, no liability</a></li>
+        <li><a href="#indemnity">Your responsibility</a></li>
+        <li><a href="#thirdparty">Third-party providers</a></li>
+        <li><a href="#termination">Ending your account</a></li>
+        <li><a href="#changes">Changes to these terms</a></li>
+        <li><a href="#law">Governing law</a></li>
+      </ol>
+    </div>
 
-    <h2>4. Credit and billing</h2>
-    <p>Paid usage draws down prepaid credit metered per token at the rates shown in the catalog. Credit is non-transferable. Prices may change; changes do not apply retroactively to usage already billed.</p>
+    <h2 id="service">1. What the service is</h2>
+    <p>lbrouter is a self-hosted gateway that accepts OpenAI-, Anthropic- and Responses-compatible API requests and forwards them to third-party AI model providers on your behalf. It adds routing, failover, per-token accounting and a credit wallet on top of those upstream APIs.</p>
+    <p>The models themselves are provided by upstream providers. lbrouter does not create, train or host any model. Model behaviour, output quality, availability and upstream pricing are entirely outside this project's control.</p>
 
-    <h2>5. No warranty</h2>
-    <p>The service is provided "as is", without warranties of any kind. To the maximum extent permitted by law, the operator is not liable for indirect or consequential damages.</p>
+    <h2 id="accounts">2. Accounts and keys</h2>
+    <ul>
+      <li>You are responsible for keeping your password and API keys secret. Every request made with your key is treated as yours, and billed to you.</li>
+      <li>One person, one account. Do not share an account or resell access to it.</li>
+      <li>You must be old enough to form a binding contract in your jurisdiction, and must not be barred from using such a service under applicable law.</li>
+      <li>Provide an email address you actually control — it is the only way to recover your account or reach you about your balance.</li>
+    </ul>
 
-    <h2>6. Changes</h2>
-    <p>These terms may be updated. Continued use after a change constitutes acceptance.</p>
+    <h2 id="use">3. Acceptable use</h2>
+    <p>Do not use the service to:</p>
+    <ul>
+      <li>do anything unlawful, or infringe anyone's rights, in your jurisdiction or that of the upstream provider;</li>
+      <li>generate content that is illegal, or that violates the usage policies of the upstream provider whose model you are calling;</li>
+      <li>attack, overload or probe the gateway or the upstream providers, or attempt to bypass rate limits, quotas or billing;</li>
+      <li>abuse trial, welcome or referral credit through duplicate accounts, automated signups, or shared payment methods.</li>
+    </ul>
+    <p>Because this is a one-person operation, abuse is handled by disabling the account, not by negotiation. Lbrouter may suspend or delete any account that breaks these rules, at any time, without notice.</p>
+
+    <h2 id="credit">4. Credit and billing</h2>
+    <ul>
+      <li><strong>Prepaid only.</strong> Paid models draw down a prepaid credit balance. There is no postpaid billing, no invoicing, and no line of credit.</li>
+      <li><strong>Metered per token.</strong> Usage is charged per token at the prices shown in the catalogue at the time of the request. Input, output, and cached tokens are priced as listed. Prices may change; a change never applies retroactively to requests already billed.</li>
+      <li><strong>When the balance reaches zero,</strong> paid models are paused until you top up. Free models keep working. Nothing is ever charged against a balance you do not have.</li>
+      <li><strong>Credit is not transferable</strong> and has no cash value outside this gateway. Welcome, promotional and referral credit is a gift, not a purchase.</li>
+      <li><strong>Top-up mistakes are yours.</strong> Check the amount and currency before confirming a payment. Payments are processed by third-party processors (for example PayPal or Stripe), and their own terms also apply.</li>
+    </ul>
+
+    <h2 id="refunds">5. No refunds</h2>
+    <p><strong>All payments are final and non-refundable.</strong> This includes:</p>
+    <ul>
+      <li>prepaid credit that has not yet been spent;</li>
+      <li>welcome, promotional and referral credit;</li>
+      <li>any balance remaining when an account is closed, deleted or suspended for breaking these terms;</li>
+      <li>any credit already consumed by requests, including requests that returned an error or an output you did not want.</li>
+    </ul>
+    <p>This is a deliberate part of the deal: small prepaid top-ups through a hobby project cannot carry the accounting and chargeback overhead of a refund process. If you are not comfortable with that, do not add credit. Because the service is run by an individual in a personal capacity, statutory consumer-withdrawal rights that would apply to a business seller may not apply here; where they do apply and cannot be waived, this section is limited to the smallest extent the law allows.</p>
+
+    <h2 id="availability">6. Availability — no guarantees</h2>
+    <p>The service is offered on a best-effort basis with <strong>no uptime commitment of any kind</strong>. It may be unavailable, slow, rate-limited, or shut down entirely — for maintenance, because an upstream provider changed or removed an endpoint, for cost reasons, or for no reason at all. Nothing here promises that it will exist tomorrow. Do not build anything whose failure would cause you loss without a fallback you control.</p>
+
+    <h2 id="liability">7. No warranty, no liability</h2>
+    <p>The service is provided <strong>"as is" and "as available"</strong>, without warranties of any kind, express or implied, including merchantability, fitness for a particular purpose, and non-infringement.</p>
+    <p>To the maximum extent permitted by law, Lbrouter is <strong>not liable for any loss or damage</strong> arising from your use of, or inability to use, the service — including lost data, lost profits, lost credit, business interruption, or any indirect, incidental, special or consequential damages — whether based in contract, tort (including negligence) or otherwise, even if advised of the possibility. Where liability cannot be excluded, it is limited to the total amount you paid for the service in the three months before the claim, which for most users is zero.</p>
+    <p>You use the service at your own risk. Model outputs may be wrong, offensive, or unusable; you are responsible for reviewing anything you rely on.</p>
+
+    <h2 id="indemnity">8. Your responsibility</h2>
+    <p>You agree to indemnify and hold Lbrouter harmless from any claim, demand, loss or expense (including reasonable legal costs) arising out of your use of the service, the content you submit or generate through it, or your breach of these terms or of an upstream provider's terms.</p>
+
+    <h2 id="thirdparty">9. Third-party providers</h2>
+    <p>Requests are forwarded to model providers and, for top-ups, to payment processors. Each of those has its own terms and privacy policy, which you are bound by when your request reaches them. Lbrouter is not responsible for their behaviour, outages, price changes, or data practices.</p>
+
+    <h2 id="termination">10. Ending your account</h2>
+    <p>You may stop using the service at any time; delete your keys and request account deletion by emailing the contact address below. Lbrouter may suspend or delete the account of anyone who breaks these terms, abuses the service, or attempts to evade billing, with or without notice. On closure, any remaining credit is forfeited as set out in section 5.</p>
+
+    <h2 id="changes">11. Changes to these terms</h2>
+    <p>These terms may be revised as the service evolves; the "last updated" date at the top always reflects the current version. Continuing to use the service after a change means you accept the revised terms. Material changes will, where practical, be announced by email to registered users.</p>
+
+    <h2 id="law">12. Governing law</h2>
+    <p>These terms are governed by the laws of Lbrouter's country of residence, without regard to conflict-of-law rules. Any dispute will be brought in the courts of that jurisdiction. If any provision is found unenforceable, the rest stays in effect.</p>
+
+    <hr>
+
+    <div class="doc-contact">
+      <p><strong>Questions about these terms</strong></p>
+      <p>Email <a class="doc-contact-mail" href="mailto:admin@lbrouter.com">admin@lbrouter.com</a>. Replies are best-effort — this is a personal project, not a support desk.</p>
+    </div>
   </main>
-  <footer class="doc-foot">Last updated: on deployment. Contact the operator for questions.</footer>
+
+  <footer class="doc-foot">
+    <span data-brand>lbrouter</span> · personal project · <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a> ·
+    <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/docs">Docs</a>
+  </footer>
 </div>
-<script>fetch("/api/portal/meta").then(r=>r.json()).then(m=>{if(m.brandName)document.title=m.brandName+" — Terms of Service";}).catch(()=>{});</script>
+<script>
+  fetch("/api/portal/meta").then(r => r.json()).then(m => {
+    document.title = (m.brandName || "lbrouter") + " — Terms of Service";
+    if (m.brandName) document.querySelectorAll("[data-brand]").forEach(el => { el.textContent = m.brandName; });
+  }).catch(() => {});
+</script>
 </body>
 </html>

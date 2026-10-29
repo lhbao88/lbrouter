@@ -215,6 +215,19 @@
     "What if I need more credit?": "如果我的额度不够怎么办？",
     "Request a top-up from the Wallet tab. The operator reviews it and your balance is credited; you can also set a low-balance email alert so it never runs dry unannounced.":
       "在「钱包」标签页申请充值。运营者审核后为你的余额充值；你还可以设置低余额邮件提醒，以免在不知情时额度耗尽。",
+    "Credit is prepaid and non-refundable, including unspent balance. This gateway is a personal project, not a company — see the":
+      "额度为预付制且不可退款，未用完的余额也不例外。本网关是个人项目，而非公司——参见",
+    "Is this a company?": "这是一个公司吗？",
+    "No. lbrouter is run by one individual as a personal project — no staff, no support desk, no service-level commitment. It is offered as-is because it is useful, not as a business. Questions go to":
+      "不是。lbrouter 由个人作为业余项目运营——没有员工、没有客服台、没有服务等级承诺。它因有用而按现状提供，并非作为一门生意。问题请联系",
+    "Can I get a refund?": "可以退款吗？",
+    "No. Credit is prepaid and non-refundable, including an unspent balance and any credit left when an account is closed. Full detail is in the":
+      "不可以。额度为预付制且不可退款，包括未用完的余额以及账户关闭时剩余的任何额度。完整说明见",
+    "Contact": "联系",
+    "is a personal project run by one individual — not a company.":
+      "是由个人运营的业余项目——并非公司。",
+    "Credit is prepaid and non-refundable.": "额度为预付制且不可退款。",
+    "Contact:": "联系：",
     "Start routing in a minute.": "一分钟内开始路由。",
     "Create an account, mint a key, change one URL.": "创建账户，生成密钥，改一个 URL。",
     "Create free account": "创建免费账户",

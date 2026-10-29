@@ -194,6 +194,7 @@ function applyBrand() {
   const set = (id) => { const el = document.getElementById(id); if (el) el.textContent = brand; };
   set("landingBrand");
   set("landingFootBrand");
+  set("landingFootBrand2");
 }
 
 // ── Utilities ──────────────────────────────────────────────────────────────

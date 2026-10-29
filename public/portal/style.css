@@ -704,6 +704,10 @@ a, .linklike {
 .landing-foot nav { display: flex; gap: 1.2rem; flex-wrap: wrap; }
 .landing-foot a { color: var(--stage-faint); }
 .landing-foot a:hover { color: var(--stage-text); }
+/* Legal boilerplate line, full-width under the brand and nav. */
+.foot-note { flex-basis: 100%; margin: 0; max-width: 60rem; line-height: 1.65; color: var(--stage-faint); }
+.foot-note a { color: var(--stage-dim); text-decoration: underline; text-underline-offset: 2px; }
+.foot-note a:hover { color: var(--stage-text); }
 
 /*
  * Motion and depth are dropped on small screens and for anyone who has asked
@@ -1670,6 +1674,55 @@ a, .linklike {
   padding: 1rem; overflow-x: auto; white-space: pre; margin: 0.6rem 0;
 }
 .doc-foot { margin-top: 3rem; padding-top: 1.4rem; border-top: 1px solid var(--line-soft); color: var(--text-faint); font-size: 13px; }
+.doc-foot a { color: var(--text-dim); text-decoration: underline; text-underline-offset: 2px; }
+.doc-foot a:hover { color: var(--text); }
+.doc-body ol { padding-left: 1.3rem; }
+.doc-body ol li, .doc-body ul li { margin: 0.35rem 0; }
+.doc-body strong { color: var(--text); font-weight: 600; }
+.doc-body a { color: var(--signal); text-decoration: underline; text-underline-offset: 2px; }
+.doc-body a:hover { color: var(--text); }
+.doc-body hr { border: 0; border-top: 1px solid var(--line-soft); margin: 2.2rem 0; }
+
+/* The "personal project, not a company" banner that heads both legal pages. */
+.doc-banner {
+  display: flex; gap: 0.8rem; align-items: flex-start;
+  border: 1px solid var(--line-soft);
+  background: var(--ink-800);
+  border-radius: var(--radius-sm);
+  padding: 1rem 1.1rem;
+  margin: 0 0 2rem;
+}
+.doc-banner .doc-banner-icon { flex: 0 0 auto; color: var(--signal); margin-top: 0.1rem; }
+.doc-banner p { margin: 0; color: var(--text-dim); font-size: 14px; line-height: 1.65; }
+.doc-banner strong { color: var(--text); }
+
+/* Shared "at a glance" facts under the title, e.g. last-updated + contact. */
+.doc-meta {
+  display: flex; flex-wrap: wrap; gap: 0.5rem 1.6rem;
+  margin: 0 0 2rem; padding: 0; list-style: none;
+  color: var(--text-faint); font-size: 13px;
+}
+.doc-meta b { color: var(--text-dim); font-weight: 600; }
+
+/* A short table of contents so a long legal page is navigable. */
+.doc-toc {
+  border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+  padding: 1rem 1.2rem; margin: 0 0 2.4rem; background: var(--ink-850);
+}
+.doc-toc p { margin: 0 0 0.6rem; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint); }
+.doc-toc ol { margin: 0; padding-left: 1.1rem; columns: 2; column-gap: 2rem; }
+.doc-toc li { margin: 0.2rem 0; }
+.doc-toc a { color: var(--text-dim); text-decoration: none; }
+.doc-toc a:hover { color: var(--signal); }
+@media (max-width: 560px) { .doc-toc ol { columns: 1; } }
+
+/* Contact block: the one place a visitor can actually reach a human. */
+.doc-contact {
+  border: 1px solid var(--line-soft); border-radius: var(--radius-sm);
+  padding: 1.1rem 1.2rem; margin: 1.2rem 0 0; background: var(--ink-850);
+}
+.doc-contact p { margin: 0 0 0.35rem; }
+.doc-contact .doc-contact-mail { font-family: var(--font-mono); font-size: 14px; }
 
 /* ── Modal variants ──────────────────────────────────────────────────── */
 

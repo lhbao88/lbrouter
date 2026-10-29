@@ -47,38 +47,121 @@
 <body>
 <div class="doc-page">
   <header class="doc-head">
-    <a class="doc-brand" href="/"><span class="logo">lb</span><span>lbrouter</span></a>
+    <a class="doc-brand" href="/"><span class="logo">lb</span><span data-brand>lbrouter</span></a>
     <div class="doc-actions">
       <button type="button" class="theme-toggle" id="themeToggle" aria-label="Switch colour theme">◐</button>
       <a class="linklike" href="/">← Back to home</a>
     </div>
   </header>
+
   <main class="doc-body">
     <h1>Privacy Policy</h1>
-    <p class="muted">This is a template provided as a starting point. The operator should review and adapt it to their jurisdiction and practices.</p>
 
-    <h2>What we store</h2>
-    <ul>
-      <li>Your account: email, display name, and a hashed password (never the password itself).</li>
-      <li>API keys (stored hashed) and their usage: timestamps, model, token counts, and status — used for billing and to show you your own usage.</li>
-      <li>Wallet balance and credit transactions.</li>
-      <li>For referrals, the signup IP address, used only to prevent reward abuse.</li>
+    <ul class="doc-meta">
+      <li><b>Last updated:</b> 29 October 2026</li>
+      <li><b>Operated by:</b> an individual, not a company</li>
+      <li><b>Contact:</b> <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a></li>
     </ul>
 
-    <h2>Request content</h2>
-    <p>The prompts and responses you send are forwarded to the upstream model provider to fulfil your request. This gateway records usage metadata (token counts, latency, status) but is not designed to store your prompt or completion text. Upstream providers have their own data policies.</p>
+    <div class="doc-banner">
+      <span class="doc-banner-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 3.5 5.3v4.9c0 3.9 2.9 6.3 6.5 7.3 3.6-1 6.5-3.4 6.5-7.3V5.3z"/><path d="M7.6 10l1.7 1.7 3.3-3.5"/></svg>
+      </span>
+      <p><strong>Your prompts are not stored.</strong> The gateway records request metadata (model, token counts, status, latency, cost) for billing and for you to see your own usage — not the text of what you send or what a model returns. This policy explains exactly what is kept, why, and how to have it removed.</p>
+    </div>
 
-    <h2>Email</h2>
-    <p>Your email address is used for account verification, password resets, billing notifications, and — if you opt in — low-balance alerts.</p>
+    <div class="doc-toc">
+      <p>Contents</p>
+      <ol>
+        <li><a href="#who">Who runs this</a></li>
+        <li><a href="#what">What is collected</a></li>
+        <li><a href="#content">Prompts and outputs</a></li>
+        <li><a href="#why">Why it is collected</a></li>
+        <li><a href="#cookies">Cookies and local storage</a></li>
+        <li><a href="#sharing">Who it is shared with</a></li>
+        <li><a href="#retention">How long it is kept</a></li>
+        <li><a href="#rights">Your rights and deletion</a></li>
+        <li><a href="#security">Security</a></li>
+        <li><a href="#children">Children</a></li>
+        <li><a href="#changes">Changes</a></li>
+      </ol>
+    </div>
 
-    <h2>Sharing</h2>
-    <p>We do not sell your data. Data is shared with upstream model providers only as needed to serve your requests, and with payment processors if you make a payment.</p>
+    <h2 id="who">1. Who runs this</h2>
+    <p>lbrouter is a single-person project. There is no company, no data team, and no marketing department behind it — one individual runs the gateway and is responsible for the data described here. That person is the data controller for the purposes of this policy. Reach them at <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a>.</p>
 
-    <h2>Your choices</h2>
-    <p>You can update your profile and delete your API keys at any time. Contact the operator to close your account.</p>
+    <h2 id="what">2. What is collected</h2>
+    <p>Only what running the service requires:</p>
+    <ul>
+      <li><strong>Account details:</strong> your email address, an optional display name, and a salted hash of your password. The password itself is never stored or logged.</li>
+      <li><strong>Sign-in identity:</strong> if you sign in with Google or GitHub, the provider's user id and the email it reports, so the account can be linked.</li>
+      <li><strong>API keys:</strong> stored hashed, with a short preview (last few characters) so you can tell them apart. The full key is shown to you once, at creation.</li>
+      <li><strong>Usage records:</strong> per request — timestamp, model, provider, token counts, cache tokens, HTTP status, latency, cost, and the key that made the request. This is what powers billing and the Usage and Wallet views.</li>
+      <li><strong>Wallet ledger:</strong> top-ups, spends and adjustments, with the payment processor's transaction reference.</li>
+      <li><strong>Referral anti-abuse data:</strong> if you join through a referral, the sign-up IP address, recorded solely to stop the same person farming reward credit through duplicate signups.</li>
+      <li><strong>Operational logs:</strong> error and request metadata (paths, status codes, timing) kept for a short period to diagnose faults. Prompt text is not part of these logs.</li>
+    </ul>
+    <p>This project does <strong>not</strong> collect analytics profiles, run advertising trackers, use third-party session-replay tools, fingerprint your device, or build a marketing profile of you.</p>
+
+    <h2 id="content">3. Prompts and outputs</h2>
+    <p>The message content you send is forwarded to the upstream model provider to fulfil your request. It passes through the gateway in memory and is <strong>not written to the database</strong> or to any log by this project. The gateway keeps only the metadata listed above. Note that the <em>upstream provider</em> you call has its own retention and training policies, which are outside this project's control — check theirs if the content is sensitive.</p>
+
+    <h2 id="why">4. Why it is collected</h2>
+    <ul>
+      <li>to operate your account and authenticate you;</li>
+      <li>to meter usage and keep the wallet ledger accurate;</li>
+      <li>to prevent fraud and referral abuse;</li>
+      <li>to diagnose faults and keep the gateway running;</li>
+      <li>to email you about your account, a low balance, or a password reset.</li>
+    </ul>
+    <p>That is the whole list. Nothing is used for advertising, profiling, or sale.</p>
+
+    <h2 id="cookies">5. Cookies and local storage</h2>
+    <p>The portal keeps a session token so you stay signed in, and stores a couple of preferences (colour theme, interface language) in your browser's local storage. These are required for the site to work as expected and are not shared with anyone. There are no advertising or cross-site tracking cookies.</p>
+
+    <h2 id="sharing">6. Who it is shared with</h2>
+    <p>Never sold. Shared only where the service cannot function otherwise:</p>
+    <ul>
+      <li><strong>Upstream model providers</strong> — your prompt and parameters, to serve the request you made;</li>
+      <li><strong>Payment processors</strong> — the details needed to take a top-up payment (they handle your card; this project never sees it);</li>
+      <li><strong>An email provider</strong> — to send account, reset and low-balance emails;</li>
+      <li><strong>Authorities</strong> — if compelled by a valid legal order, limited to what is actually requested.</li>
+    </ul>
+
+    <h2 id="retention">7. How long it is kept</h2>
+    <p>Account and wallet records are kept while the account exists. Usage records are kept for as long as needed for billing history and your own usage views; you may ask to have older ones deleted. Short-lived operational logs are rotated and discarded automatically. When an account is deleted, the account, keys and wallet are removed; anonymised or aggregate spend figures may be retained where they no longer identify you.</p>
+
+    <h2 id="rights">8. Your rights and deletion</h2>
+    <p>You can view and update your profile and delete your API keys from the portal at any time. To export or permanently delete your account and its data, email <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a> from the address on the account. Requests are handled on a best-effort basis — this is a hobby project, not a compliance department — but they will be honoured. Where the law gives you further rights (access, correction, objection, portability), they apply and can be exercised through the same address.</p>
+    <p>Note that deleting your account does not refund credit; see the <a href="/terms#refunds">Terms</a>.</p>
+
+    <h2 id="security">9. Security</h2>
+    <p>Passwords and API keys are stored hashed, traffic is served over HTTPS, and the database is not exposed publicly. That said, this is a one-person project running on modest infrastructure — it is maintained carefully but without the guarantees of a funded security team. Use a unique password, and do not send secrets you could not afford to lose.</p>
+
+    <h2 id="children">10. Children</h2>
+    <p>The service is not intended for anyone under the age required to consent to online services in their jurisdiction. Do not create an account if you are below that age.</p>
+
+    <h2 id="changes">11. Changes</h2>
+    <p>This policy may be updated as the service changes; the "last updated" date above reflects the current version. Significant changes will, where practical, be announced by email to registered users.</p>
+
+    <hr>
+
+    <div class="doc-contact">
+      <p><strong>Privacy questions or data requests</strong></p>
+      <p>Email <a class="doc-contact-mail" href="mailto:admin@lbrouter.com">admin@lbrouter.com</a> from the address on your account.</p>
+    </div>
   </main>
-  <footer class="doc-foot">Contact the operator of this gateway with any privacy questions.</footer>
+
+  <footer class="doc-foot">
+    <span data-brand>lbrouter</span> · personal project · <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a> ·
+    <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a> · <a href="/docs">Docs</a>
+  </footer>
 </div>
-<script>fetch("/api/portal/meta").then(r=>r.json()).then(m=>{if(m.brandName)document.title=m.brandName+" — Privacy Policy";}).catch(()=>{});</script>
+<script>
+  fetch("/api/portal/meta").then(r => r.json()).then(m => {
+    document.title = (m.brandName || "lbrouter") + " — Privacy Policy";
+    if (m.brandName) document.querySelectorAll("[data-brand]").forEach(el => { el.textContent = m.brandName; });
+  }).catch(() => {});
+</script>
 </body>
 </html>
