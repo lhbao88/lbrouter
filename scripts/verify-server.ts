@@ -164,6 +164,36 @@ const adminPreflight = await app.request("/api/connections", {
 check("an /api preflight is not turned away by auth", adminPreflight.status !== 401, `status=${adminPreflight.status}`);
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 7. Per-key requests-per-minute cap surfaces as a 429 with Retry-After
+// ────────────────────────────────────────────────────────────────────────────────
+
+const repos = await import("../src/store/repos.js");
+repos.resetRpmCounters();
+const { key: rpmKey } = repos.createApiKey("server-rpm", { rpmLimit: 1 });
+const callOnce = () =>
+  app.request("/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${rpmKey}` },
+    body: JSON.stringify({ model: "no-such-model", messages: [{ role: "user", content: "hi" }] }),
+  });
+
+// The first call passes the middleware (it then fails later on an unknown model,
+// which is a 4xx from routing — not an auth 401/429). The second is throttled by
+// the key's own RPM cap before routing is even reached.
+const firstCall = await callOnce();
+check("the first call is not throttled by the per-minute cap", firstCall.status !== 429, `status=${firstCall.status}`);
+const secondCall = await callOnce();
+check("the next call in the same minute is throttled", secondCall.status === 429, `status=${secondCall.status}`);
+check(
+  "the 429 names the rate limit and carries Retry-After",
+  Number(secondCall.headers.get("retry-after")) >= 1,
+  `retry-after=${secondCall.headers.get("retry-after")}`
+);
+const body: any = await secondCall.json().catch(() => ({}));
+check("the error type is a rate-limit error", body?.error?.type === "rate_limit_error", JSON.stringify(body?.error));
+repos.resetRpmCounters();
+
+// ────────────────────────────────────────────────────────────────────────────────
 
 console.log("");
 console.log(`${pass} passing, ${fail} failing`);

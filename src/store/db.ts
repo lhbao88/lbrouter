@@ -158,6 +158,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 22");
   }
 
+  if (version < 23) {
+    console.log("Running migration 023...");
+    migration023(db);
+    db.pragma("user_version = 23");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -515,6 +521,18 @@ function migration022(db: Database.Database) {
   db.exec(
     "UPDATE connections SET proxyPinned = 1 WHERE authType = 'oauth' AND proxyIds NOT IN ('', '[]')"
   );
+}
+
+/**
+ * Per-key requests-per-minute cap.
+ *
+ * Distinct from `requestLimit`, which is a lifetime total: RPM bounds the *rate*,
+ * so a busy client is throttled for a minute rather than exhausting its whole
+ * allowance in a burst. Nullable so every existing key keeps its old behaviour
+ * (no rate limit) until an operator sets one.
+ */
+function migration023(db: Database.Database) {
+  addColumn(db, "api_keys", "rpmLimit", "INTEGER");
 }
 
 function migration011(db: Database.Database) {

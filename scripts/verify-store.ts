@@ -475,6 +475,25 @@ check(
 check("a key over its token cap is refused", repos.validateApiKey(plainTok)?.rejection === "token_limit");
 check("addApiKeyTokens ignores a null key", (repos.addApiKeyTokens(null, 10), true));
 
+// Per-minute rate cap (rpmLimit): distinct from the lifetime requestLimit. Three
+// requests inside the same window are the cap; the fourth is throttled with a
+// Retry-After, and the window reset lets it through again.
+repos.resetRpmCounters();
+const { key: plainRpm, apiKey: rpmKey } = repos.createApiKey("policy-rpm", { rpmLimit: 3 });
+check("a key under its per-minute cap is accepted", repos.validateApiKey(plainRpm)?.rejection === null);
+check("a second request in the window is accepted", repos.validateApiKey(plainRpm)?.rejection === null);
+check("a third request in the window is accepted", repos.validateApiKey(plainRpm)?.rejection === null);
+const rpmBlocked = repos.validateApiKey(plainRpm);
+check("the request past the per-minute cap is throttled", rpmBlocked?.rejection === "rpm_limit");
+check("the throttle reports a positive Retry-After", (rpmBlocked?.retryAfter ?? 0) >= 1, String(rpmBlocked?.retryAfter));
+check(
+  "the per-minute cap does not spend the lifetime request counter",
+  repos.getAllApiKeys().find((k) => k.id === rpmKey.id)!.requestCount === 3,
+  String(repos.getAllApiKeys().find((k) => k.id === rpmKey.id)!.requestCount)
+);
+repos.resetRpmCounters();
+check("the window reset admits the key again", repos.validateApiKey(plainRpm)?.rejection === null);
+
 // updateApiKey can both set and clear policy.
 const cleared = repos.updateApiKey(scoped.id, {
   expiresAt: null,
@@ -485,7 +504,7 @@ const cleared = repos.updateApiKey(scoped.id, {
 } as any);
 check("updateApiKey clears the expiry", cleared?.expiresAt === null);
 check("updateApiKey clears the model scope", cleared?.allowedModels.length === 0);
-check("updateApiKey clears the limits", cleared?.requestLimit === null && cleared?.tokenLimit === null);
+check("updateApiKey clears the limits", cleared?.requestLimit === null && cleared?.tokenLimit === null && cleared?.rpmLimit === null);
 check(
   "clearing the policy persists",
   repos.getAllApiKeys().find((k) => k.id === scoped.id)!.requestLimit === null

@@ -1,5 +1,6 @@
 import { getDb } from "./db.js";
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from "node:crypto";
+import { RateLimiter } from "../net/rateLimiter.js";
 import { config } from "../config.js";
 import { DEFAULT_CONNECTION_STATS, DEFAULT_COMBO_STATS } from "../types.js";
 import type {
@@ -751,6 +752,7 @@ function rowToApiKey(row: any): ApiKey {
     allowedCombos: jsonArray(row.allowedCombos),
     requestLimit: row.requestLimit ?? null,
     tokenLimit: row.tokenLimit ?? null,
+    rpmLimit: row.rpmLimit ?? null,
     tokensUsed: row.tokensUsed ?? 0,
     userId: row.userId ?? null,
     createdAt: row.createdAt,
@@ -764,6 +766,7 @@ export interface ApiKeyPolicy {
   allowedCombos?: string[];
   requestLimit?: number | null;
   tokenLimit?: number | null;
+  rpmLimit?: number | null;
   /** Owner of the key: a portal user's id, or null/undefined for an operator key. */
   userId?: string | null;
 }
@@ -809,14 +812,15 @@ export function createApiKey(
   const allowedCombos = normaliseStringList(policy.allowedCombos);
   const requestLimit = normaliseLimit(policy.requestLimit);
   const tokenLimit = normaliseLimit(policy.tokenLimit);
+  const rpmLimit = normaliseLimit(policy.rpmLimit);
   const userId = policy.userId ?? null;
 
   db.prepare(`
     INSERT INTO api_keys (
       id, keyHash, label, keyPreview, lastUsedAt, requestCount, enabled,
-      expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, tokensUsed, userId, createdAt
+      expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, rpmLimit, tokensUsed, userId, createdAt
     )
-    VALUES (?, ?, ?, ?, NULL, 0, 1, ?, ?, ?, ?, ?, 0, ?, ?)
+    VALUES (?, ?, ?, ?, NULL, 0, 1, ?, ?, ?, ?, ?, ?, 0, ?, ?)
   `).run(
     id,
     keyHash,
@@ -827,6 +831,7 @@ export function createApiKey(
     JSON.stringify(allowedCombos),
     requestLimit,
     tokenLimit,
+    rpmLimit,
     userId,
     now
   );
@@ -846,6 +851,7 @@ export function createApiKey(
       allowedCombos,
       requestLimit,
       tokenLimit,
+      rpmLimit,
       tokensUsed: 0,
       userId,
       createdAt: now,
@@ -858,7 +864,24 @@ export function createApiKey(
  * decided here — that needs the request's model string and is checked by the
  * gateway after resolution.
  */
-export type ApiKeyRejection = "disabled" | "expired" | "request_limit" | "token_limit";
+export type ApiKeyRejection = "disabled" | "expired" | "request_limit" | "token_limit" | "rpm_limit";
+
+/**
+ * Per-key RPM counters, one fixed window of 60s per key id.
+ *
+ * Module-level so every `/v1` request in the process shares it. The limiter is
+ * always enabled here — the `RATE_LIMIT_DISABLED` switch exists so a test script
+ * may hammer the *auth* routes from one process, but a key's own RPM cap is a
+ * deliberate per-key policy and must hold in tests too (they set a high limit or
+ * reset the map instead). Kept in the store, not the HTTP layer, so `repos` stays
+ * independent of `api`.
+ */
+const rpmLimiter = new RateLimiter({ max: 1, windowMs: 60_000, enabled: true });
+
+/** Reset every RPM counter (tests only). */
+export function resetRpmCounters(): void {
+  rpmLimiter.reset();
+}
 
 /**
  * Look a key up and count the request against it.
@@ -869,8 +892,13 @@ export type ApiKeyRejection = "disabled" | "expired" | "request_limit" | "token_
  * one thing that must happen before the limit can ever be reached again), but
  * never once a limit has already been hit — otherwise a blocked key's counter
  * would climb forever.
+ *
+ * `retryAfter` is set only for `rpm_limit`, so the gateway can send a Retry-After
+ * header with the 429.
  */
-export function validateApiKey(key: string): { apiKey: ApiKey; rejection: ApiKeyRejection | null } | null {
+export function validateApiKey(
+  key: string
+): { apiKey: ApiKey; rejection: ApiKeyRejection | null; retryAfter?: number } | null {
   const db = getDb();
   const keyHash = sha256(key);
   const row = db.prepare("SELECT * FROM api_keys WHERE keyHash = ?").get(keyHash) as any;
@@ -880,6 +908,19 @@ export function validateApiKey(key: string): { apiKey: ApiKey; rejection: ApiKey
 
   const rejection = apiKeyRejection(apiKey);
   if (rejection) return { apiKey, rejection };
+
+  /**
+   * The RPM cap is checked after the lifetime caps and before the request is
+   * counted. A key over its per-minute budget is refused for this window; the
+   * counter is not advanced, so once the window resets the burst does not
+   * retroactively "owe" the throttled attempts.
+   */
+  if (apiKey.rpmLimit !== null) {
+    const limit = rpmLimiter.checkWithLimit(apiKey.id, apiKey.rpmLimit);
+    if (!limit.allowed) {
+      return { apiKey, rejection: "rpm_limit", retryAfter: limit.retryAfter };
+    }
+  }
 
   // Accepted: count the request. Best effort — never block on the write.
   try {
@@ -943,12 +984,13 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
     allowedCombos: "allowedCombos" in data ? normaliseStringList(data.allowedCombos) : current.allowedCombos,
     requestLimit: "requestLimit" in data ? normaliseLimit(data.requestLimit) : current.requestLimit,
     tokenLimit: "tokenLimit" in data ? normaliseLimit(data.tokenLimit) : current.tokenLimit,
+    rpmLimit: "rpmLimit" in data ? normaliseLimit(data.rpmLimit) : current.rpmLimit,
   };
 
   db.prepare(`
     UPDATE api_keys SET
       label = ?, enabled = ?, expiresAt = ?, allowedModels = ?, allowedCombos = ?,
-      requestLimit = ?, tokenLimit = ?
+      requestLimit = ?, tokenLimit = ?, rpmLimit = ?
     WHERE id = ?
   `).run(
     updated.label,
@@ -958,6 +1000,7 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
     JSON.stringify(updated.allowedCombos),
     updated.requestLimit,
     updated.tokenLimit,
+    updated.rpmLimit,
     id
   );
   return updated;

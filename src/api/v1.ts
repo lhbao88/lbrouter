@@ -55,6 +55,11 @@ v1.use("*", async (c, next) => {
   // is valid, it has just spent its allowance.
   if (result.rejection) {
     const { message, type, status } = REJECTION_RESPONSES[result.rejection];
+    // An RPM rejection carries how long to wait, so a well-behaved client backs
+    // off instead of retrying into the same closed window.
+    if (result.rejection === "rpm_limit" && result.retryAfter) {
+      c.header("Retry-After", String(result.retryAfter));
+    }
     if (c.req.path === "/v1/messages") {
       return jsonError({ type: "error", error: { type, message } }, status);
     }
@@ -79,6 +84,11 @@ const REJECTION_RESPONSES: Record<
   },
   token_limit: {
     message: "This API key has reached its token limit.",
+    type: "rate_limit_error",
+    status: 429,
+  },
+  rpm_limit: {
+    message: "This API key has exceeded its per-minute request limit. Slow down and retry.",
     type: "rate_limit_error",
     status: 429,
   },

@@ -653,6 +653,12 @@ export interface ApiKey {
   /** Hard caps on lifetime use. null = unlimited. */
   requestLimit: number | null;
   tokenLimit: number | null;
+  /**
+   * Requests permitted per rolling minute. null = unlimited. Unlike the lifetime
+   * caps above, this throttles a burst rather than exhausting the key: the
+   * counter is per-process and resets after the window elapses.
+   */
+  rpmLimit: number | null;
   /** Running total of prompt+completion tokens, for the tokenLimit check. */
   tokensUsed: number;
   /**

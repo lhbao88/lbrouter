@@ -1629,6 +1629,7 @@ function readKeyPolicy(data: Record<string, any>): ApiKeyPolicy {
   if ("allowedCombos" in data) policy.allowedCombos = data.allowedCombos;
   if ("requestLimit" in data) policy.requestLimit = data.requestLimit ?? null;
   if ("tokenLimit" in data) policy.tokenLimit = data.tokenLimit ?? null;
+  if ("rpmLimit" in data) policy.rpmLimit = data.rpmLimit ?? null;
   return policy;
 }
 

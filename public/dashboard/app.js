@@ -2568,6 +2568,9 @@ function keyCard(key) {
   if (key.tokenLimit != null) {
     limits.push(`${formatCount(key.tokensUsed)}/${formatCount(key.tokenLimit)} tokens`);
   }
+  if (key.rpmLimit != null) {
+    limits.push(`${key.rpmLimit}/min`);
+  }
 
   const scope = [];
   if (key.allowedModels?.length) scope.push(`${key.allowedModels.length} model${key.allowedModels.length === 1 ? "" : "s"}`);
@@ -2696,6 +2699,15 @@ async function keyPolicyForm({ title, submitLabel, key }) {
       placeholder: "Leave blank for unlimited",
       hint: "Optional. Total prompt+completion tokens this key may ever use.",
     },
+    {
+      name: "rpmLimit",
+      label: "Requests per minute",
+      type: "number",
+      min: 1,
+      value: key?.rpmLimit ?? undefined,
+      placeholder: "Leave blank for unlimited",
+      hint: "Optional. Maximum requests this key may make in any 60-second window. Separate from the lifetime request limit above.",
+    },
   ];
 
   const values = await Modal.form(title, fields, { submitLabel });
@@ -2717,6 +2729,7 @@ async function keyPolicyForm({ title, submitLabel, key }) {
     allowedCombos,
     requestLimit: values.requestLimit == null ? null : values.requestLimit,
     tokenLimit: values.tokenLimit == null ? null : values.tokenLimit,
+    rpmLimit: values.rpmLimit == null ? null : values.rpmLimit,
   };
 }
 
