@@ -21,24 +21,37 @@
  * the exact-string dictionary, so the fixed words translate and the number rides
  * along.
  *
- * Enabled languages: English (the source) and Simplified Chinese. Adding another
- * is one more dictionary object; nothing else changes.
+ * Enabled languages: English (the source), Simplified Chinese, and Vietnamese.
+ * Each non-English language is one dictionary object (STRINGS_<lang> plus its
+ * PATTERNS_<lang>); translateCore() picks the one matching the active language.
+ * Adding another is one more pair of those tables and an entry in LANGS.
  */
 (function () {
   "use strict";
 
   var LANG_KEY = "brouter_lang";
-  var LANGS = ["en", "zh"];
-  /** The label a toggle shows: the language you would switch *to*. */
-  var TOGGLE_LABEL = { en: "中文", zh: "EN" };
-  var TOGGLE_TITLE = { en: "Switch to Chinese", zh: "Switch to English" };
+  var LANGS = ["en", "zh", "vi"];
+  /**
+   * Toggle labels cycle en → zh → vi → en. Each shows the name of the language
+   * it switches *to*, written in that language's own script, so it is always
+   * legible to whoever is looking at it.
+   */
+  var CYCLE_NEXT = { en: "zh", zh: "vi", vi: "en" };
+  var LANG_NAME = { en: "EN", zh: "中文", vi: "Tiếng Việt" };
+  var LANG_TITLE = {
+    en: "Switch language",
+    zh: "切换语言",
+    vi: "Đổi ngôn ngữ",
+  };
+  /** The tag <html lang> should carry, so the page announces itself correctly. */
+  var LANG_TAG = { en: "en", zh: "zh-CN", vi: "vi" };
 
   var listeners = [];
 
   // ── Dictionaries ─────────────────────────────────────────────────────────
   // Exact English string → translation. Keys are the trimmed text exactly as it
   // appears in the markup or the templates.
-  var STRINGS = {
+  var STRINGS_ZH = {
     // ── Shared / chrome ──
     "Switch colour theme": "切换配色主题",
     "Switch to Chinese": "切换到中文",
@@ -984,7 +997,7 @@
 
   // Interpolated strings: the fixed words translate, the data rides through.
   // Each entry is [RegExpString, replacement]; the regex is built once below.
-  var PATTERNS = [
+  var PATTERNS_ZH = [
     // Portal metrics and tables
     ["^(\\S+) failed$", "$1 次失败"],
     ["^(\\S+) all-time · (\\S+) requests$", "历史累计 $1 · $2 次请求"],
@@ -1077,11 +1090,1028 @@
     ["^(\\S+) — (\\S+)$", null]
   ];
 
-  var COMPILED = [];
-  for (var i = 0; i < PATTERNS.length; i++) {
-    var p = PATTERNS[i];
-    if (p[1] === null) continue; // placeholder/disabled
-    try { COMPILED.push([new RegExp(p[0]), p[1]]); } catch (e) { /* skip bad regex */ }
+  // ── Vietnamese dictionary (built up in Object.assign blocks below) ───────
+  var STRINGS_VI = {};
+  var PATTERNS_VI = [
+    ["^(\\S+) failed$", "$1 lỗi"],
+    ["^(\\S+) all-time · (\\S+) requests$", "tổng cộng $1 · $2 yêu cầu"],
+    ["^~?(\\d+) days$", "~$1 ngày"],
+    ["^~(\\d+) days$", "~$1 ngày"],
+    ["^(\\$[\\d.,]+)/day$", "$1/ngày"],
+    ["^Last 30 days$", "30 ngày qua"],
+    ["^Last 30 days · (\\S+) failed$", "30 ngày qua · $1 lỗi"],
+    ["^Your current burn of (\\$[\\d.,]+)/day, (\\$[\\d.,]+) is about a week.$", ""],
+    ["^Showing (\\S+)–(\\S+) of (\\S+) requests$", "Hiển thị $1–$2 trong $3 yêu cầu"],
+    ["^([\\d.,]+) in$", "input $1"],
+    ["^([\\d.,]+) out$", "output $1"],
+    ["^([\\d.,]+) in · ([\\d.,]+) out$", "input $1 · output $2"],
+    ["^([\\d.,]+) in · ([\\d.,]+) out · ([\\d.,]+) cache read$", "input $1 · output $2 · $3 đọc bộ đệm"],
+    ["^([\\d.,]+) in · ([\\d.,]+) out · ([\\d.,]+) cache write$", "input $1 · output $2 · $3 ghi bộ đệm"],
+    ["^([\\d.,]+) in · ([\\d.,]+) out · ([\\d.,]+) cache read · ([\\d.,]+) cache write$", "input $1 · output $2 · $3 đọc bộ đệm · $4 ghi bộ đệm"],
+    ["^([\\d.,]+) in · ([\\d.,]+) out · ([\\d.,]+) cached$", "input $1 · output $2 · $3 đệm"],
+    ["^([\\d.,]+) in · ([\\d.,]+) out · ([\\d.,]+) cached · ([\\d.,]+) written$", "input $1 · output $2 · $3 đệm · $4 ghi"],
+    ["^([\\d.,]+) in · ([\\d.,]+) out · ([\\d.,]+) written$", "input $1 · output $2 · $3 ghi"],
+    ["^Cache saved (\\S+) · (\\d+)% off$", "Bộ đệm tiết kiệm $1 · giảm $2%"],
+    ["^(\\S+) credited back$", "đã hoàn lại $1"],
+    ["^\\+(\\S+) (friend|friends) joined$", "$1 bạn đã tham gia"],
+    ["^(\\d+) friends? joined$", "$1 bạn đã tham gia"],
+    ["^Just now$", "Vừa xong"],
+    ["^(\\d+)m ago$", "$1 phút trước"],
+    ["^(\\d+)h ago$", "$1 giờ trước"],
+    ["^(\\S+) over 30 days$", "$1 trong 30 ngày"],
+    ["^(\\S+) in grants and welcome credit$", "$1 từ tín dụng tặng và chào mừng"],
+    ["^(\\S+) added to your balance.$", "Đã cộng $1 vào số dư của bạn."],
+    ["^Paid models · (\\S+) credited back$", "Mô hình trả phí · đã hoàn lại $1"],
+    ["^Every account starts", null],
+    ["^Balance (\\S+) — view wallet$", "Số dư $1 — xem ví"],
+    ["^Copy this id: (\\S+)$", "Sao chép ID này: $1"],
+    ["^Copied (.+)$", "Đã sao chép $1"],
+    ["^Continue with (.+)$", "Tiếp tục với $1"],
+    ["^Theme: (\\w+) — click for the next one$", "Giao diện: $1 — nhấp để đổi"],
+    ["^(\\d+) tokens$", "$1 token"],
+    ["^(\\S+) of (\\S+) enabled$", "đã bật $1 / $2"],
+    ["^(\\d+) of (\\d+) models$", "$1 / $2 mô hình"],
+    ["^(\\d+) models?$", "$1 mô hình"],
+    ["^‹ All providers$", "‹ Mọi nhà cung cấp"],
+    ["^(\\d+) connections? · (\\d+) accounts? · (\\d+) API keys?$", "$1 kết nối · $2 tài khoản · $3 khóa API"],
+    ["^(\\d+) connections? · (\\d+) accounts?$", "$1 kết nối · $2 tài khoản"],
+    ["^(\\d+) connections? · (\\d+) API keys?$", "$1 kết nối · $2 khóa API"],
+    ["^weight ([\\d.]+) · priority (\\d+)$", "trọng số $1 · ưu tiên $2"],
+    ["^pacing (.*) \\(custom\\)$", "giãn cách $1 (tùy chỉnh)"],
+    ["^pacing (.*)$", "giãn cách $1"],
+    ["^(\\d+)% ok over (\\d+) req$", "$1% thành công / $2 yêu cầu"],
+    ["^~(\\d+)ms$", "~$1ms"],
+    ["^via (.+)$", "qua $1"],
+    ["^key (.+)$", "khóa $1"],
+    ["^\\+(\\d+) more$", "+$1 nữa"],
+    ["^(\\d+) at a time$", "$1 cùng lúc"],
+    ["^judge: (.+)$", "trọng tài: $1"],
+    ["^· joined (.+)$", "· tham gia $1"],
+    ["^Add credit — (.+)$", "Nạp tín dụng — $1"],
+    ["^Manage — (.+)$", "Quản lý — $1"],
+    ["^Edit (.+)$", "Sửa $1"],
+    ["^Edit @(.+)$", "Sửa @$1"],
+    ["^Usage · (.+)$", "Mức dùng · $1"],
+    ["^to (.+)\\.$", "tới $1."],
+    ["^Requests, tokens and spend · (.+)$", "Yêu cầu, token và chi tiêu · $1"],
+    ["^At your current burn of (.+)/day, (.+) is about a week\\.$", "Với tốc độ tiêu $1/ngày hiện tại, $2 là khoảng một tuần."],
+    ["^sticky (\\d+)$", "dính $1"],
+    ["^(\\d+) requests?$", "$1 yêu cầu"],
+    ["^(\\d+) combos?$", "$1 tổ hợp"],
+    ["^(\\d+) connections?$", "$1 kết nối"],
+    ["^(\\d+) accounts?$", "$1 tài khoản"],
+    ["^(\\d+) API keys?$", "$1 khóa API"],
+    ["^(\\d+) keys?$", "$1 khóa"],
+    ["^Copy this id: @(\\S+)$", "Sao chép ID này: @$1"],
+    ["^@(\\S+) published.$", "Đã phát hành @$1."],
+    ["^Created @(\\S+).$", "Đã tạo @$1."],
+    ["^Renamed to @(\\S+).$", "Đã đổi tên thành @$1."],
+    ["^Works — (\\S+) replied in (\\d+)ms.$", "Chạy được — $1 phản hồi trong $2ms."],
+    ["^(\\S+) replied in (\\d+)ms.$", "$1 phản hồi trong $2ms."],
+    ["^Found (\\d+) models.$", "Tìm thấy $1 mô hình."],
+    ["^Removed (\\d+) entries.$", "Đã xóa $1 mục."],
+    ["^New balance: (\\S+)$", "Số dư mới: $1"],
+    ["^Sent to (\\d+) of (\\d+)( \\(\\d+ failed\\))?.$", "Đã gửi tới $1 / $2$3."],
+    ["^(\\$[\\d.]+) added to your balance.$", "Đã cộng $1 vào số dư của bạn."],
+    ["^Balance (\\S+) · joined (\\S+)$", "Số dư $1 · tham gia $2"],
+    ["^Requests \\((\\d+)\\)$", "Yêu cầu ($1)"],
+    ["^@(\\S+)$", "@$1"],
+    ["^e-?mail (.+)$", "email $1"],
+    ["^Sent by (.+)$", "Gửi bởi $1"],
+    ["^(\\d+)Ms$", "$1ms"],
+    ["^HTTP (\\d+) · model (.+)$", "HTTP $1 · mô hình $2"],
+    ["^HTTP (\\d+)$", "HTTP $1"],
+    ["^(\\S+) — (\\S+)$", null],
+  ];
+
+  // ── Vietnamese — chrome / shared ─────────────────────────────────────────
+  Object.assign(STRINGS_VI, {
+    "Switch colour theme": "Đổi giao diện màu",
+    "Switch to Chinese": "Chuyển sang tiếng Trung",
+    "Switch to English": "Chuyển sang tiếng Anh",
+    "Overview": "Tổng quan",
+    "Build": "Xây dựng",
+    "API keys": "Khóa API",
+    "API key": "Khóa API",
+    "Models": "Mô hình",
+    "Playground": "Sân thử",
+    "Billing": "Thanh toán",
+    "Usage": "Mức dùng",
+    "Wallet": "Ví",
+    "Referral": "Giới thiệu",
+    "Account": "Tài khoản",
+    "Settings": "Cài đặt",
+    "Credit": "Số dư",
+    "Sign out": "Đăng xuất",
+    "Sign in": "Đăng nhập",
+    "Sign up": "Đăng ký",
+    "Get started": "Bắt đầu",
+    "Docs": "Tài liệu",
+    "Terms": "Điều khoản",
+    "Privacy": "Quyền riêng tư",
+    "Pricing": "Bảng giá",
+    "How it works": "Cách hoạt động",
+    "Loading…": "Đang tải…",
+    "Save": "Lưu",
+    "Cancel": "Hủy",
+    "Close": "Đóng",
+    "Confirm": "Xác nhận",
+    "Delete": "Xóa",
+    "Edit": "Sửa",
+    "Test": "Kiểm tra",
+    "Testing…": "Đang kiểm tra…",
+    "Refresh": "Làm mới",
+    "Create key": "Tạo khóa",
+    "Copy": "Sao chép",
+    "Copy key": "Sao chép khóa",
+    "Done": "Xong",
+    "Enable": "Bật",
+    "Disable": "Tắt",
+    "Enabled": "Đã bật",
+    "Disabled": "Đã tắt",
+    "Save changes": "Lưu thay đổi",
+    "Save profile": "Lưu hồ sơ",
+    "Save alert": "Lưu cảnh báo",
+    "Nothing changed.": "Không có thay đổi nào.",
+    "Something went wrong": "Đã xảy ra lỗi",
+    "Remove from the combo": "Xóa khỏi tổ hợp",
+    "Move up": "Di chuyển lên",
+    "Move down": "Di chuyển xuống",
+    "Nothing selected yet.": "Chưa chọn mục nào.",
+    "Nothing to choose from yet.": "Chưa có gì để chọn.",
+    "Filter…": "Lọc…",
+    "Close dialog": "Đóng hộp thoại",
+    "Network": "Mạng",
+    "network": "mạng",
+    "On": "Bật",
+    "Off": "Tắt",
+    "Free": "Miễn phí",
+    "free": "miễn phí",
+    "paid": "trả phí",
+    "Paid": "Đã trả",
+    "Pending": "Chờ xử lý",
+    "Approved": "Đã duyệt",
+    "Declined": "Bị từ chối",
+    "Rejected": "Bị từ chối",
+    "Failed": "Thất bại",
+    "Failing": "Đang lỗi",
+    "Healthy": "Bình thường",
+    "Degraded": "Suy giảm",
+    "Idle": "Nhàn rỗi",
+    "Unused": "Chưa dùng",
+    "Unavailable": "Không khả dụng",
+    "Ready": "Sẵn sàng",
+    "Refunded": "Đã hoàn tiền",
+    "Cancelled": "Đã hủy",
+    "Not completed": "Chưa hoàn tất",
+    "Awaiting payment": "Chờ thanh toán",
+    "Active": "Hoạt động",
+    "Expired": "Đã hết hạn",
+    "Working": "Hoạt động tốt",
+    "Untested": "Chưa kiểm tra",
+    "disabled": "đã tắt",
+    "hidden": "ẩn",
+    "admin": "quản trị",
+    "test": "thử",
+    "Live": "Trực tiếp",
+    "Not configured": "Chưa cấu hình",
+    "Test mode": "Chế độ thử",
+    "Started": "Đã bắt đầu",
+
+    // ── Landing (portal) ──
+    "Live gateway ·": "Cổng trực tuyến ·",
+    "models online": "mô hình trực tuyến",
+    "One endpoint,": "Một điểm cuối,",
+    "every model.": "mọi mô hình.",
+    "Point your OpenAI or Anthropic client at a single URL and route to any model behind it. Automatic failover, per-token billing, and one key to rotate — not forty.":
+      "Trỏ ứng dụng OpenAI hoặc Anthropic của bạn vào một URL duy nhất và định tuyến tới mọi mô hình phía sau. Tự động chuyển đổi dự phòng, tính phí theo token, và một khóa để luân chuyển — không phải bốn mươi.",
+    "OpenAI, Anthropic & Responses compatible": "Tương thích OpenAI, Anthropic & Responses",
+    "No card required to start": "Không cần thẻ để bắt đầu",
+    "Cancel by deleting your key": "Hủy bằng cách xóa khóa của bạn",
+    "one call, any provider": "một lệnh gọi, mọi nhà cung cấp",
+    "your app": "ứng dụng của bạn",
+    "Spend today": "Chi tiêu hôm nay",
+    "Models published": "Mô hình đã phát hành",
+    "Paid models": "Mô hình trả phí",
+    "Paid model": "Mô hình trả phí",
+    "Free models": "Mô hình miễn phí",
+    "Free model": "Mô hình miễn phí",
+    "API surfaces": "Bề mặt API",
+    "Three lines to production": "Ba dòng để lên production",
+    "No SDK to learn, no proxy to run, no provider keys in your app.":
+      "Không cần học SDK, không cần chạy proxy, không đặt khóa nhà cung cấp trong ứng dụng.",
+    "Create a key": "Tạo khóa",
+    "Sign up and mint a key. Attach the models it may reach, or leave it open to everything published.":
+      "Đăng ký và tạo khóa. Gắn các mô hình mà khóa được phép dùng, hoặc để mở cho mọi mô hình đã phát hành.",
+    "Point your client": "Trỏ ứng dụng của bạn",
+    "Change one URL. Existing OpenAI and Anthropic SDKs work unchanged — just swap the base URL and key.":
+      "Đổi một URL. SDK OpenAI và Anthropic hiện có vẫn chạy nguyên — chỉ cần thay base URL và khóa.",
+    "Ship and watch": "Phát hành và theo dõi",
+    "Failover, retries and per-token accounting happen at the gateway. Watch spend and latency in the portal.":
+      "Chuyển đổi dự phòng, thử lại và tính toán theo token đều diễn ra tại cổng. Theo dõi chi tiêu và độ trễ trong cổng thông tin.",
+    "Before": "Trước",
+    "After": "Sau",
+    "Every provider, one catalogue": "Mọi nhà cung cấp, một danh mục",
+    "Combos route across the providers below with failover, so one dead endpoint never becomes your outage.":
+      "Tổ hợp định tuyến qua các nhà cung cấp bên dưới với chuyển đổi dự phòng, nên một điểm cuối chết không bao giờ thành sự cố của bạn.",
+    "Built for the parts that hurt": "Xây cho những chỗ đau đầu",
+    "The gateway handles the failure modes, the metering and the keys.":
+      "Cổng xử lý các chế độ lỗi, việc đo lường và các khóa.",
+    "Bring any client": "Dùng bất kỳ ứng dụng nào",
+    "OpenAI Chat Completions, the Responses API, and Anthropic Messages all land on the same gateway. No SDK changes.":
+      "OpenAI Chat Completions, Responses API và Anthropic Messages đều đổ về cùng một cổng. Không cần đổi SDK.",
+    "Routing that fails over": "Định tuyến có chuyển đổi dự phòng",
+    "Bundle models into a combo with fallback, round-robin, weighted or fusion strategies. A failing endpoint is skipped, not surfaced.":
+      "Gộp các mô hình thành tổ hợp với chiến lược dự phòng, luân phiên, có trọng số hoặc hợp nhất. Điểm cuối lỗi sẽ bị bỏ qua chứ không hiện ra cho bạn.",
+    "Metered per token": "Đo theo token",
+    "A credit wallet priced per model, with spend, tokens and latency logged per request and per key.":
+      "Ví tín dụng định giá theo từng mô hình, ghi lại chi tiêu, token và độ trễ theo mỗi yêu cầu và mỗi khóa.",
+    "Keys you control": "Khóa do bạn kiểm soát",
+    "Scope a key to specific models, set request and token caps, rotate it in one click, and see what each key spent.":
+      "Giới hạn khóa cho những mô hình cụ thể, đặt hạn mức yêu cầu và token, luân chuyển bằng một cú nhấp, và xem mỗi khóa đã chi bao nhiêu.",
+    "Prompt caching preserved": "Giữ nguyên bộ đệm prompt",
+    "Cache breakpoints survive the hop, and cached tokens are billed at their own rate — a cache read costs a fraction of fresh input — so the saving is visible on every request.":
+      "Các điểm ngắt bộ đệm được giữ qua chặng trung gian, và token đã đệm được tính giá riêng — một lần đọc bộ đệm chỉ tốn một phần nhỏ so với input mới — nên khoản tiết kiệm hiện rõ trên mỗi yêu cầu.",
+    "Usage you can audit": "Mức dùng có thể kiểm toán",
+    "Filter the request log by model, key and outcome, then export the whole filtered history as CSV for your own books.":
+      "Lọc nhật ký yêu cầu theo mô hình, khóa và kết quả, rồi xuất toàn bộ lịch sử đã lọc ra CSV để lưu sổ của bạn.",
+    "Pay for tokens, nothing else": "Chỉ trả tiền cho token, không gì khác",
+    "No subscription, no per-seat fee, no minimum. Prices are per million tokens and shown up front.":
+      "Không thuê bao, không phí theo người dùng, không mức tối thiểu. Giá tính theo triệu token và hiển thị rõ ngay từ đầu.",
+    "Every account starts with welcome credit. Run out and paid models pause — free models keep working, and nothing is charged without a balance.":
+      "Mỗi tài khoản bắt đầu với tín dụng chào mừng. Dùng hết thì mô hình trả phí tạm dừng — mô hình miễn phí vẫn chạy, và không có khoản phí nào khi số dư bằng không.",
+    "Questions": "Câu hỏi",
+    "Do I need to change my code?": "Tôi có cần đổi mã không?",
+    "Usually one line. Set the base URL to your gateway and use a": "Thường chỉ một dòng. Đặt base URL về cổng của bạn và dùng một",
+    "key. OpenAI and Anthropic SDKs work as they are; if you call the REST API directly, the request shape is unchanged.":
+      "khóa. SDK OpenAI và Anthropic dùng nguyên như cũ; nếu bạn gọi thẳng REST API, cấu trúc yêu cầu không đổi.",
+    "What happens when a provider goes down?": "Điều gì xảy ra khi một nhà cung cấp sập?",
+    "A combo lists several models. If one fails, the request is retried against the next before your client ever sees an error, and the failed endpoint is cooled down rather than retried into the ground.":
+      "Một tổ hợp liệt kê nhiều mô hình. Nếu một cái lỗi, yêu cầu được thử lại với cái kế tiếp trước khi ứng dụng của bạn thấy lỗi, và điểm cuối lỗi bị tạm nghỉ thay vì thử lại đến cùng.",
+    "How is usage billed?": "Mức dùng được tính phí thế nào?",
+    "Per token, at the price shown for each model — input and output priced separately. Spend is written to your ledger per request, and the portal shows it by model, by key and by day.":
+      "Theo token, với giá hiển thị cho từng mô hình — input và output tính riêng. Chi tiêu được ghi vào sổ theo mỗi yêu cầu, và cổng thông tin hiển thị theo mô hình, theo khóa và theo ngày.",
+    "Can I limit what a key reaches?": "Tôi có thể giới hạn phạm vi của khóa không?",
+    "Yes. Scope a key to specific models and set request or token caps. Each key's spend is tracked separately, so a runaway script is identifiable from the portal.":
+      "Có. Giới hạn khóa cho những mô hình cụ thể và đặt hạn mức yêu cầu hoặc token. Chi tiêu mỗi khóa được theo dõi riêng, nên một script chạy loạn có thể nhận ra từ cổng thông tin.",
+    "Is my prompt data stored?": "Dữ liệu prompt của tôi có được lưu không?",
+    "Requests are logged as metadata — model, tokens, status, latency, cost. Prompt and completion text is not retained. See the":
+      "Yêu cầu được ghi dưới dạng siêu dữ liệu — mô hình, token, trạng thái, độ trễ, chi phí. Nội dung prompt và câu trả lời không được lưu. Xem",
+    "privacy policy": "chính sách quyền riêng tư",
+    "What if I need more credit?": "Nếu tôi cần thêm tín dụng thì sao?",
+    "Request a top-up from the Wallet tab. The operator reviews it and your balance is credited; you can also set a low-balance email alert so it never runs dry unannounced.":
+      "Yêu cầu nạp tiền từ tab Ví. Người vận hành sẽ duyệt và cộng vào số dư của bạn; bạn cũng có thể đặt cảnh báo email khi số dư thấp để không bao giờ cạn mà không biết.",
+    "Credit is prepaid and non-refundable, including unspent balance. This gateway is a personal project, not a company — see the":
+      "Tín dụng là trả trước và không hoàn lại, kể cả số dư chưa dùng. Cổng này là một dự án cá nhân, không phải công ty — xem",
+    "Is this a company?": "Đây có phải là một công ty không?",
+    "No. lbrouter is run by one individual as a personal project — no staff, no support desk, no service-level commitment. It is offered as-is because it is useful, not as a business. Questions go to":
+      "Không. lbrouter do một cá nhân vận hành như một dự án cá nhân — không nhân viên, không bộ phận hỗ trợ, không cam kết mức dịch vụ. Nó được cung cấp nguyên trạng vì hữu ích, không như một doanh nghiệp. Thắc mắc gửi tới",
+    "Can I get a refund?": "Tôi có được hoàn tiền không?",
+    "No. Credit is prepaid and non-refundable, including an unspent balance and any credit left when an account is closed. Full detail is in the":
+      "Không. Tín dụng là trả trước và không hoàn lại, kể cả số dư chưa dùng và mọi tín dụng còn lại khi đóng tài khoản. Chi tiết đầy đủ ở",
+    "Contact": "Liên hệ",
+    "is a personal project run by one individual — not a company.":
+      "là một dự án cá nhân do một người vận hành — không phải công ty.",
+    "Credit is prepaid and non-refundable.": "Tín dụng là trả trước và không hoàn lại.",
+    "Contact:": "Liên hệ:",
+    "Start routing in a minute.": "Bắt đầu định tuyến trong một phút.",
+    "Create an account, mint a key, change one URL.": "Tạo tài khoản, tạo khóa, đổi một URL.",
+    "Create free account": "Tạo tài khoản miễn phí",
+
+    // ── Auth ──
+    "← Back to home": "← Về trang chủ",
+    "Welcome back": "Chào mừng trở lại",
+    "Sign in to manage your keys and credit.": "Đăng nhập để quản lý khóa và số dư của bạn.",
+    "or with email": "hoặc bằng email",
+    "Name": "Tên",
+    "Email": "Email",
+    "Password": "Mật khẩu",
+    "Remember me": "Ghi nhớ tôi",
+    "Forgot password?": "Quên mật khẩu?",
+    "🎁 You were invited — sign up to claim your bonus credit.":
+      "🎁 Bạn được mời — đăng ký để nhận tín dụng thưởng.",
+    "New here?": "Lần đầu tới đây?",
+    "Already have an account?": "Đã có tài khoản?",
+    "Create an account": "Tạo tài khoản",
+    "Create your account": "Tạo tài khoản của bạn",
+    "Start routing to every model with one key.": "Bắt đầu định tuyến tới mọi mô hình chỉ với một khóa.",
+    "Create account": "Tạo tài khoản",
+    "One endpoint, every model": "Một điểm cuối, mọi mô hình",
+    "Point your OpenAI or Anthropic client at lbrouter, pick a model combo, and pay only for what you route.":
+      "Trỏ ứng dụng OpenAI hoặc Anthropic của bạn vào lbrouter, chọn một tổ hợp mô hình, và chỉ trả cho những gì bạn định tuyến.",
+    "Continue with Google": "Tiếp tục với Google",
+    "Continue with Github": "Tiếp tục với GitHub",
+    "Continue with GitHub": "Tiếp tục với GitHub",
+  });
+
+  // ── Vietnamese — portal body ─────────────────────────────────────────────
+  Object.assign(STRINGS_VI, {
+    // Overview
+    "Account overview": "Tổng quan tài khoản",
+    "Balance, usage over the last 24 hours, and where to go next.":
+      "Số dư, mức dùng trong 24 giờ qua, và nên làm gì tiếp theo.",
+    "Credit balance": "Số dư tín dụng",
+    "Empty": "Đã cạn",
+    "Low — top up soon": "Thấp — sắp nạp thêm",
+    "Burn rate ·": "Tốc độ tiêu ·",
+    "Runway ·": "Dùng được ·",
+    "Add funds": "Nạp tiền",
+    "Requests": "Yêu cầu",
+    "Tokens": "Token",
+    "Spend": "Chi tiêu",
+    "Recent activity": "Hoạt động gần đây",
+    "View all": "Xem tất cả",
+    "When": "Thời gian",
+    "Model": "Mô hình",
+    "Status": "Trạng thái",
+    "No requests yet": "Chưa có yêu cầu",
+    "Your first call will appear here. The example below is ready to paste.":
+      "Lệnh gọi đầu tiên của bạn sẽ xuất hiện ở đây. Ví dụ bên dưới sẵn sàng để dán.",
+    "First request": "Yêu cầu đầu tiên",
+    "First request — create a key to begin": "Yêu cầu đầu tiên — tạo một khóa để bắt đầu",
+    "Create an API key": "Tạo khóa API",
+
+    // API keys
+    "Keys authenticate your clients. Each carries the models attached to it, and its secret is displayed once, at creation.":
+      "Khóa xác thực ứng dụng của bạn. Mỗi khóa mang các mô hình được gắn vào nó, và secret chỉ hiển thị một lần, khi tạo.",
+    "No keys yet": "Chưa có khóa",
+    "Create a key, attach a model, and start routing.": "Tạo khóa, gắn mô hình, và bắt đầu định tuyến.",
+    "All public models": "Mọi mô hình công khai",
+    "Rotate": "Luân chuyển",
+    "Last used": "Dùng lần cuối",
+    "Last 30 days": "30 ngày qua",
+    "never": "chưa bao giờ",
+    "Name the key and pick which models it may call. Leave everything unchecked to allow every public model.":
+      "Đặt tên khóa và chọn những mô hình nó được gọi. Để trống tất cả để cho phép mọi mô hình công khai.",
+    "Label": "Nhãn",
+    "Unchecked = all public models.": "Không chọn = mọi mô hình công khai.",
+    "Key created": "Đã tạo khóa",
+    "This is the only time the secret is shown. Store it in your secret manager before closing.":
+      "Đây là lần duy nhất secret được hiển thị. Lưu nó vào trình quản lý secret trước khi đóng.",
+    "Key copied to clipboard.": "Đã sao chép khóa vào clipboard.",
+    "Attach models": "Gắn mô hình",
+    "The key can call any model checked here. Leave all unchecked to allow every public model.":
+      "Khóa có thể gọi mọi mô hình được chọn ở đây. Để trống tất cả để cho phép mọi mô hình công khai.",
+    "Model access updated.": "Đã cập nhật quyền truy cập mô hình.",
+    "Rotate this key?": "Luân chuyển khóa này?",
+    "The old secret stops working immediately. You'll get a new one to copy.":
+      "Secret cũ ngừng hoạt động ngay lập tức. Bạn sẽ nhận một khóa mới để sao chép.",
+    "Delete this key?": "Xóa khóa này?",
+    "Any app using it will stop working. This can't be undone.":
+      "Mọi ứng dụng dùng nó sẽ ngừng hoạt động. Không thể hoàn tác.",
+    "Key deleted. Requests using it will now fail.": "Đã xóa khóa. Các yêu cầu dùng nó giờ sẽ thất bại.",
+    "No request through this key yet.": "Chưa có yêu cầu nào qua khóa này.",
+    "Failures": "Số lỗi",
+    "Latency": "Độ trễ",
+    "No models are published yet. Ask the admin to publish a combo.":
+      "Chưa có mô hình nào được phát hành. Hãy nhờ quản trị viên phát hành một tổ hợp.",
+    "No models are published yet.": "Chưa có mô hình nào được phát hành.",
+    "My key": "Khóa của tôi",
+
+    // Catalog (portal)
+    "Shared models you can attach to an API key, with their prices and live health.":
+      "Các mô hình chia sẻ bạn có thể gắn vào khóa API, kèm giá và tình trạng trực tiếp.",
+    "No models published": "Chưa phát hành mô hình",
+    "The operator has not shared any models yet. They will appear here as soon as they do.":
+      "Người vận hành chưa chia sẻ mô hình nào. Chúng sẽ xuất hiện ở đây ngay khi có.",
+    "Input": "Input",
+    "Output": "Output",
+    "No charge for this model": "Mô hình này không tính phí",
+    "Model id": "ID mô hình",
+    "Try it": "Thử ngay",
+    "Copy the id to use in a request": "Sao chép ID để dùng trong yêu cầu",
+    "Billing default — the operator has not set this cache price.":
+      "Mặc định tính phí — người vận hành chưa đặt giá bộ đệm này.",
+    "Cache read": "Đọc bộ đệm",
+    "Cache write": "Ghi bộ đệm",
+    "Copied": "Đã sao chép",
+    "Copy this id:": "Sao chép ID này:",
+
+    // Playground (portal)
+    "Try a model without writing any code.": "Thử một mô hình mà không cần viết mã.",
+    "The operator hasn't shared any models yet.": "Người vận hành chưa chia sẻ mô hình nào.",
+    "Send a message through the gateway to any shared model — no code, no key to pick.":
+      "Gửi tin nhắn qua cổng tới bất kỳ mô hình chia sẻ nào — không cần mã, không cần chọn khóa.",
+    "Billed to your credit on a paid model · free models cost nothing.":
+      "Trừ vào tín dụng với mô hình trả phí · mô hình miễn phí không tốn phí.",
+    "Type a message below to try the model.": "Nhập tin nhắn bên dưới để thử mô hình.",
+    "Say hello…": "Nói xin chào…",
+    "Send": "Gửi",
+    "This model is paid and your balance is empty — switch to a free model, or top up on the Wallet tab.":
+      "Mô hình này trả phí và số dư của bạn đang cạn — hãy chuyển sang mô hình miễn phí, hoặc nạp thêm ở tab Ví.",
+    "Request failed.": "Yêu cầu thất bại.",
+    "(empty response)": "(phản hồi rỗng)",
+
+    // Usage (portal)
+    "Filters": "Bộ lọc",
+    "Date range": "Khoảng thời gian",
+    "24 hours": "24 giờ",
+    "7 days": "7 ngày",
+    "30 days": "30 ngày",
+    "Custom": "Tùy chỉnh",
+    "From": "Từ",
+    "To": "Đến",
+    "Key": "Khóa",
+    "All models": "Mọi mô hình",
+    "All keys": "Mọi khóa",
+    "All": "Tất cả",
+    "Successful": "Thành công",
+    "Download CSV": "Tải CSV",
+    "Spend by model": "Chi tiêu theo mô hình",
+    "Spend by key": "Chi tiêu theo khóa",
+    "Per day": "Theo ngày",
+    "Request log": "Nhật ký yêu cầu",
+    "No activity in this period. Widen the date range or clear the filters.":
+      "Không có hoạt động trong khoảng này. Hãy mở rộng khoảng ngày hoặc xóa bộ lọc.",
+    "No requests match these filters": "Không có yêu cầu nào khớp bộ lọc",
+    "Previous": "Trước",
+    "Next": "Tiếp",
+    "Preparing…": "Đang chuẩn bị…",
+    "Preparing your download.": "Đang chuẩn bị bản tải xuống của bạn.",
+    "Paid models only": "Chỉ mô hình trả phí",
+    "No activity in this period.": "Không có hoạt động trong khoảng này.",
+
+    // Wallet (portal)
+    "Balance, burn rate, and every credit movement.": "Số dư, tốc độ tiêu, và mọi biến động tín dụng.",
+    "no billable activity": "không có hoạt động tính phí",
+    "Your balance is at or below the": "Số dư của bạn đang ở hoặc dưới mức",
+    "alert you set. Paid models will pause if it reaches zero; free models keep working.":
+      "cảnh báo bạn đã đặt. Mô hình trả phí sẽ tạm dừng nếu về không; mô hình miễn phí vẫn chạy.",
+    "Added": "Đã nạp",
+    "Billed": "Đã trừ",
+    "all-time": "tổng cộng",
+    "in grants and welcome credit": "từ tín dụng tặng và chào mừng",
+    "over 30 days": "trong 30 ngày",
+    "Paid models ·": "Mô hình trả phí ·",
+    "credited back": "đã hoàn lại",
+    "Transactions": "Giao dịch",
+    "Type": "Loại",
+    "Note": "Ghi chú",
+    "Amount": "Số tiền",
+    "Balance": "Số dư",
+    "Receipt": "Biên lai",
+    "No transactions yet. Credit added to your account will appear here.":
+      "Chưa có giao dịch. Tín dụng nạp vào tài khoản sẽ xuất hiện ở đây.",
+    "Top-up": "Nạp tiền",
+    "Adjustment": "Điều chỉnh",
+    "Welcome credit": "Tín dụng chào mừng",
+    "Date": "Ngày",
+    "Reference": "Tham chiếu",
+    "Balance after": "Số dư sau",
+    "Transaction ID": "ID giao dịch",
+    "no reference": "không tham chiếu",
+    "Top-up requests": "Yêu cầu nạp tiền",
+    "Send the operator a top-up request. Your balance is credited when they approve it, and you are emailed either way.":
+      "Gửi người vận hành một yêu cầu nạp tiền. Số dư được cộng khi họ duyệt, và bạn sẽ nhận email dù kết quả thế nào.",
+    "Quick amounts": "Số tiền nhanh",
+    "Amount (USD)": "Số tiền (USD)",
+    "Message (optional)": "Tin nhắn (tùy chọn)",
+    "Anything the operator should know": "Bất cứ điều gì người vận hành cần biết",
+    "Submit request": "Gửi yêu cầu",
+    "Request submitted — you will be emailed once it is reviewed.":
+      "Đã gửi yêu cầu — bạn sẽ nhận email sau khi được xem xét.",
+    "Enter an amount greater than zero.": "Nhập số tiền lớn hơn không.",
+    "Online payments": "Thanh toán trực tuyến",
+    "Card (Waffo)": "Thẻ (Waffo)",
+    "Card (Stripe)": "Thẻ (Stripe)",
+    "PayPal": "PayPal",
+    "Partly refunded": "Hoàn tiền một phần",
+    "Credit to buy (USD)": "Tín dụng cần mua (USD)",
+    "Pay with": "Thanh toán bằng",
+    "Continue to payment": "Tiếp tục thanh toán",
+    "Ask the operator for credit": "Nhờ người vận hành cấp tín dụng",
+    "Can't pay online?": "Không thanh toán trực tuyến được?",
+    "Any tax the provider adds is shown on its page; your wallet receives the full amount chosen.":
+      "Mọi khoản thuế nhà cung cấp thêm vào đều hiển thị trên trang của họ; ví của bạn nhận đủ số tiền đã chọn.",
+    "Pay online and the credit lands on your wallet as soon as the payment provider confirms it — usually within seconds.":
+      "Thanh toán trực tuyến và tín dụng vào ví ngay khi nhà cung cấp thanh toán xác nhận — thường trong vài giây.",
+    "Choose an amount and a payment method.": "Chọn số tiền và phương thức thanh toán.",
+    "Could not start the payment.": "Không thể bắt đầu thanh toán.",
+    "Payment cancelled — nothing was charged.": "Đã hủy thanh toán — không có khoản phí nào.",
+    "Confirming your PayPal payment…": "Đang xác nhận thanh toán PayPal của bạn…",
+    "Waiting for the payment provider to confirm…": "Đang chờ nhà cung cấp thanh toán xác nhận…",
+    "The payment did not go through — nothing was charged.":
+      "Thanh toán không thành công — không có khoản phí nào.",
+    "Still waiting on the payment provider — the credit will appear here as soon as they confirm it.":
+      "Vẫn đang chờ nhà cung cấp thanh toán — tín dụng sẽ xuất hiện ở đây ngay khi họ xác nhận.",
+
+    // Settings (portal)
+    "Account details, billing alerts, and sign-in security.":
+      "Chi tiết tài khoản, cảnh báo thanh toán và bảo mật đăng nhập.",
+    "Profile": "Hồ sơ",
+    "Display name": "Tên hiển thị",
+    "Your name": "Tên của bạn",
+    "Contact the operator to change the address on this account.":
+      "Liên hệ người vận hành để đổi địa chỉ email của tài khoản này.",
+    "Account ID": "ID tài khoản",
+    "Member since": "Thành viên từ",
+    "Low-balance alert": "Cảnh báo số dư thấp",
+    "We email you when your balance falls below this amount, once per dip.":
+      "Chúng tôi gửi email cho bạn khi số dư xuống dưới mức này, mỗi lần xuống chỉ một lần.",
+    "We email you when your balance falls below this amount, once per dip. Leave blank to turn the alert off.":
+      "Chúng tôi gửi email cho bạn khi số dư xuống dưới mức này, mỗi lần xuống chỉ một lần. Để trống để tắt cảnh báo.",
+    "Leave blank to turn the alert off.": "Để trống để tắt cảnh báo.",
+    "Threshold (USD)": "Ngưỡng (USD)",
+    "Sign-in": "Đăng nhập",
+    "Your password is used to sign in to this portal. Rotating your API keys is separate, under API keys.":
+      "Mật khẩu của bạn dùng để đăng nhập cổng này. Việc luân chuyển khóa API là riêng, trong mục Khóa API.",
+    "You signed in with a social account. Setting a password also lets you sign in with your email address.":
+      "Bạn đã đăng nhập bằng tài khoản mạng xã hội. Đặt mật khẩu cũng cho phép đăng nhập bằng địa chỉ email.",
+    "Current password": "Mật khẩu hiện tại",
+    "New password": "Mật khẩu mới",
+    "Confirm new password": "Xác nhận mật khẩu mới",
+    "At least 8 characters": "Ít nhất 8 ký tự",
+    "Change password": "Đổi mật khẩu",
+    "Set password": "Đặt mật khẩu",
+    "Profile saved.": "Đã lưu hồ sơ.",
+    "Alert saved.": "Đã lưu cảnh báo.",
+    "Alert turned off.": "Đã tắt cảnh báo.",
+    "Password updated.": "Đã cập nhật mật khẩu.",
+    "Password must be at least 8 characters.": "Mật khẩu phải có ít nhất 8 ký tự.",
+    "The passwords don't match.": "Mật khẩu không khớp.",
+  });
+
+  // ── Vietnamese — referral, modals, admin shell ──────────────────────────
+  Object.assign(STRINGS_VI, {
+    "The referral programme is not enabled on this gateway.":
+      "Chương trình giới thiệu chưa được bật trên cổng này.",
+    "Not available": "Không khả dụng",
+    "Share your link. When someone signs up with it, both accounts are credited.":
+      "Chia sẻ liên kết của bạn. Khi ai đó đăng ký bằng liên kết, cả hai tài khoản đều được cộng tín dụng.",
+    "You've earned": "Bạn đã kiếm được",
+    "friend": "bạn",
+    "friends joined": "bạn đã tham gia",
+    "Your invite link": "Liên kết mời của bạn",
+    "Your friend gets": "Bạn của bạn nhận được",
+    "and you get": "và bạn nhận được",
+    "when they sign up.": "khi họ đăng ký.",
+    "You get": "Bạn nhận được",
+    "in credit for each friend who signs up.": "tín dụng cho mỗi bạn đăng ký.",
+    "in credit when they sign up with your link.": "tín dụng khi họ đăng ký bằng liên kết của bạn.",
+    "Copy link": "Sao chép liên kết",
+    "Or share your code:": "Hoặc chia sẻ mã của bạn:",
+    "Only genuine sign-ups count: a new account from an IP address you have already referred from is recorded but earns no credit.":
+      "Chỉ đăng ký thật mới được tính: tài khoản mới từ địa chỉ IP mà bạn đã từng giới thiệu sẽ được ghi lại nhưng không được cộng tín dụng.",
+    "Accounts you have referred": "Các tài khoản bạn đã giới thiệu",
+    "Joined": "Tham gia",
+    "Reward": "Thưởng",
+    "No referrals yet. Share your link to get started.": "Chưa có lượt giới thiệu. Chia sẻ liên kết để bắt đầu.",
+    "Invite link copied": "Đã sao chép liên kết mời",
+    "not counted": "không được tính",
+
+    // Modals / misc
+    "We sent a code to": "Chúng tôi đã gửi mã tới",
+    "Enter it to activate your account.": "Nhập mã để kích hoạt tài khoản.",
+    "Confirm your email": "Xác nhận email của bạn",
+    "Verification code": "Mã xác minh",
+    "Resend code": "Gửi lại mã",
+    "Verify": "Xác minh",
+    "Enter the code from your email.": "Nhập mã từ email của bạn.",
+    "A new code is on its way.": "Mã mới đang được gửi tới.",
+    "Reset your password": "Đặt lại mật khẩu",
+    "Enter your email and we'll send a reset code.": "Nhập email của bạn và chúng tôi sẽ gửi mã đặt lại.",
+    "Send reset code": "Gửi mã đặt lại",
+    "Enter your email.": "Nhập email của bạn.",
+    "If that account exists, a reset code is on its way.":
+      "Nếu tài khoản đó tồn tại, mã đặt lại đang được gửi tới.",
+    "Set a new password": "Đặt mật khẩu mới",
+    "Paste the code from your email and choose a new password.":
+      "Dán mã từ email của bạn và chọn mật khẩu mới.",
+    "Reset code": "Mã đặt lại",
+    "code from email": "mã từ email",
+    "Set password & sign in": "Đặt mật khẩu & đăng nhập",
+    "Enter the reset code from your email.": "Nhập mã đặt lại từ email của bạn.",
+    "Signed in": "Đã đăng nhập",
+
+    // Error / state
+    "Could not load this page": "Không thể tải trang này",
+    "The request failed.": "Yêu cầu thất bại.",
+    "Try again": "Thử lại",
+    "No models published yet — check back soon.": "Chưa phát hành mô hình nào — hãy quay lại sau.",
+    "/ M in": "/ triệu input",
+    "/ M out": "/ triệu output",
+    "per M in/out": "mỗi triệu input/output",
+
+    // Admin dashboard — shell
+    "Enter the admin password to continue.": "Nhập mật khẩu quản trị để tiếp tục.",
+    "Admin password": "Mật khẩu quản trị",
+    "Wrong password.": "Sai mật khẩu.",
+    "Session expired — sign in again.": "Phiên đã hết hạn — đăng nhập lại.",
+    "Reload everything": "Tải lại tất cả",
+    "Connect an app": "Kết nối ứng dụng",
+    "Connections": "Kết nối",
+    "Combos": "Tổ hợp",
+    "API Keys": "Khóa API",
+    "Catalog": "Danh mục",
+    "Users": "Người dùng",
+    "Payments": "Thanh toán",
+    "Proxies": "Proxy",
+  });
+
+  // ── Vietnamese — admin connections / add-key ────────────────────────────
+  Object.assign(STRINGS_VI, {
+    "connections live": "kết nối trực tuyến",
+    "cooling down": "đang tạm nghỉ",
+    "need a key": "cần khóa",
+    "combos": "tổ hợp",
+    "requests (24h)": "yêu cầu (24h)",
+    "success rate": "tỷ lệ thành công",
+    "No connections yet": "Chưa có kết nối",
+    "Add an API key, or sign in to an account that includes model access.":
+      "Thêm một khóa API, hoặc đăng nhập vào tài khoản có quyền truy cập mô hình.",
+    "Add your first API key": "Thêm khóa API đầu tiên",
+    "Try another name, or clear the search to see everything.":
+      "Thử tên khác, hoặc xóa tìm kiếm để xem tất cả.",
+    "All providers": "Mọi nhà cung cấp",
+    "Edit endpoint": "Sửa điểm cuối",
+    "Add API key": "Thêm khóa API",
+    "Add account": "Thêm tài khoản",
+    "ready": "sẵn sàng",
+    "cooling": "tạm nghỉ",
+    "failing": "lỗi",
+    "no key": "không khóa",
+    "connection": "kết nối",
+    "connections": "kết nối",
+    "model": "mô hình",
+    "models": "mô hình",
+    "Endpoints": "Điểm cuối",
+    "No credential": "Không có thông tin xác thực",
+    "Cooling down": "Đang tạm nghỉ",
+    "Account": "Tài khoản",
+    "Re-sign in": "Đăng nhập lại",
+    "No usable credential stored. Edit this connection and enter the key again.":
+      "Không có thông tin xác thực dùng được. Sửa kết nối này và nhập lại khóa.",
+    "Clear now": "Xóa ngay",
+    "not tested individually": "chưa kiểm tra riêng",
+    "tested ok": "kiểm tra đạt",
+    "test failed": "kiểm tra thất bại",
+    "via": "qua",
+    "key": "khóa",
+    "weight": "trọng số",
+    "priority": "độ ưu tiên",
+    "never used": "chưa dùng",
+    "req": "yêu cầu",
+
+    // Add key modal
+    "Add an API key": "Thêm khóa API",
+    "Provider": "Nhà cung cấp",
+    "Endpoint name (optional)": "Tên điểm cuối (tùy chọn)",
+    "Model prefix": "Tiền tố mô hình",
+    "Endpoint": "Điểm cuối",
+    "Endpoint URL": "URL điểm cuối",
+    "API key (optional)": "Khóa API (tùy chọn)",
+    "Label (optional)": "Nhãn (tùy chọn)",
+    "Weight": "Trọng số",
+    "Add connection": "Thêm kết nối",
+    "Enter a new endpoint": "Nhập điểm cuối mới",
+    "Pick a provider.": "Chọn một nhà cung cấp.",
+    "Choose a saved endpoint or enter a new endpoint URL.":
+      "Chọn một điểm cuối đã lưu hoặc nhập URL điểm cuối mới.",
+    "The endpoint must start with http:// or https://": "Điểm cuối phải bắt đầu bằng http:// hoặc https://",
+    "Enter this provider's endpoint URL.": "Nhập URL điểm cuối của nhà cung cấp này.",
+    "Enter the API key.": "Nhập khóa API.",
+    "Connection added.": "Đã thêm kết nối.",
+    "Test it now?": "Kiểm tra ngay?",
+    "lbrouter can send one tiny request to confirm the key works, then pull the list of models this account can use.":
+      "lbrouter có thể gửi một yêu cầu nhỏ để xác nhận khóa hoạt động, rồi lấy danh sách mô hình mà tài khoản này dùng được.",
+    "Test and scan models": "Kiểm tra và quét mô hình",
+    "Later": "Để sau",
+    "Could not add connection": "Không thể thêm kết nối",
+    "Endpoint saved.": "Đã lưu điểm cuối.",
+    "Could not save the endpoint": "Không thể lưu điểm cuối",
+    "Save endpoint": "Lưu điểm cuối",
+    "Enter the endpoint URL.": "Nhập URL điểm cuối.",
+    "Endpoint name": "Tên điểm cuối",
+  });
+
+  // ── Vietnamese — admin edit/test/oauth/combos ───────────────────────────
+  Object.assign(STRINGS_VI, {
+    "Edit connection": "Sửa kết nối",
+    "Replace API key": "Thay khóa API",
+    "Leave blank to keep the current key": "Để trống để giữ khóa hiện tại",
+    "Priority": "Độ ưu tiên",
+    "Request pacing": "Giãn cách yêu cầu",
+    "Max concurrent requests": "Số yêu cầu đồng thời tối đa",
+    "Minimum gap between requests (ms)": "Khoảng cách tối thiểu giữa các yêu cầu (ms)",
+    "Extra random gap (ms)": "Khoảng ngẫu nhiên thêm (ms)",
+    "Route through proxies": "Định tuyến qua proxy",
+    "Proxy selection": "Chọn proxy",
+    "No proxies configured.": "Chưa cấu hình proxy.",
+    "Untick every proxy to send traffic direct.": "Bỏ chọn mọi proxy để gửi lưu lượng trực tiếp.",
+    "Saved.": "Đã lưu.",
+    "Could not save": "Không thể lưu",
+    "saved": "đã lưu",
+    "Test failed": "Kiểm tra thất bại",
+    "Unknown error": "Lỗi không xác định",
+    "Add manually": "Thêm thủ công",
+    "Scan from provider": "Quét từ nhà cung cấp",
+    "Only enabled models are routed to and offered when building a combo. Testing one sends it a real one-word request on this connection.":
+      "Chỉ các mô hình được bật mới được định tuyến tới và hiện ra khi tạo tổ hợp. Kiểm tra một mô hình sẽ gửi một yêu cầu thật một từ trên kết nối này.",
+    "Filter by id…": "Lọc theo id…",
+    "No models yet.": "Chưa có mô hình.",
+    "Nothing matches": "Không có mục nào khớp",
+    "Remove this model?": "Xóa mô hình này?",
+    "Use Disable to keep it in the list.": "Dùng Tắt để giữ nó trong danh sách.",
+    "Used the built-in list": "Đã dùng danh sách có sẵn",
+    "Enter models": "Nhập mô hình",
+    "One model id per line": "Mỗi dòng một ID mô hình",
+    "Save models": "Lưu mô hình",
+    "Could not save models": "Không thể lưu mô hình",
+    "Cooldown cleared.": "Đã xóa tạm nghỉ.",
+    "Delete connection?": "Xóa kết nối?",
+    "and its stored credential will be removed.": "và thông tin xác thực đã lưu sẽ bị xóa.",
+    "Deleted.": "Đã xóa.",
+
+    // OAuth
+    "No account logins available": "Không có đăng nhập tài khoản nào",
+    "None of the configured providers support OAuth sign-in.":
+      "Không nhà cung cấp nào đã cấu hình hỗ trợ đăng nhập OAuth.",
+    "Sign in with an account": "Đăng nhập bằng tài khoản",
+    "Start sign-in": "Bắt đầu đăng nhập",
+    "Could not start sign-in": "Không thể bắt đầu đăng nhập",
+    "Paste the URL you were redirected to.": "Dán URL bạn được chuyển hướng tới.",
+    "Signed in — connection created.": "Đã đăng nhập — đã tạo kết nối.",
+    "Sign-in failed": "Đăng nhập thất bại",
+
+    // Combos
+    "No combos yet": "Chưa có tổ hợp",
+    "A combo bundles several models behind one name, with a routing strategy of your choice.":
+      "Tổ hợp gộp nhiều mô hình sau một tên, với chiến lược định tuyến do bạn chọn.",
+    "Create a combo": "Tạo tổ hợp",
+    "judge:": "trọng tài:",
+    "Copy id": "Sao chép ID",
+    "New combo": "Tổ hợp mới",
+    "Strategy": "Chiến lược",
+    "Models in this combo": "Mô hình trong tổ hợp này",
+    "Priority order": "Thứ tự ưu tiên",
+    "Judge model (fusion only)": "Mô hình trọng tài (chỉ hợp nhất)",
+    "Sticky requests (round-robin only)": "Yêu cầu dính (chỉ luân phiên)",
+    "Note (optional)": "Ghi chú (tùy chọn)",
+    "What is this combo for?": "Tổ hợp này dùng để làm gì?",
+    "Create combo": "Tạo tổ hợp",
+    "Give the combo a name.": "Đặt tên cho tổ hợp.",
+    "Select at least one model.": "Chọn ít nhất một mô hình.",
+    "Could not save combo": "Không thể lưu tổ hợp",
+    "Tick the models to include. The order they run in is set in the list below.":
+      "Chọn các mô hình cần đưa vào. Thứ tự chạy được đặt trong danh sách bên dưới.",
+    "Tick a model above to add it.": "Chọn một mô hình ở trên để thêm vào.",
+    "Traffic weights": "Trọng số lưu lượng",
+    "Save weights": "Lưu trọng số",
+    "Weights saved.": "Đã lưu trọng số.",
+    "Could not save weights": "Không thể lưu trọng số",
+    "Model costs": "Chi phí mô hình",
+    "Save costs": "Lưu chi phí",
+    "Costs saved.": "Đã lưu chi phí.",
+    "Could not save costs": "Không thể lưu chi phí",
+    "Delete combo?": "Xóa tổ hợp?",
+    "Could not load models": "Không thể tải mô hình",
+    "No models to combine": "Không có mô hình để gộp",
+    "Add a connection first, then scan or enter its models. Those models become the choices here.":
+      "Thêm một kết nối trước, rồi quét hoặc nhập các mô hình của nó. Những mô hình đó sẽ thành các lựa chọn ở đây.",
+    "Currently in this combo": "Hiện có trong tổ hợp này",
+    "Fallback — first that works": "Dự phòng — cái đầu tiên chạy được",
+    "Round-robin — take turns": "Luân phiên — lần lượt",
+    "Weighted — share by capacity": "Có trọng số — chia theo năng lực",
+    "Fusion — ask all, judge best": "Hợp nhất — hỏi tất cả, chọn tốt nhất",
+    "Cheapest — lowest cost that works": "Rẻ nhất — chi phí thấp nhất mà vẫn chạy được",
+  });
+
+  // ── Vietnamese — admin keys / settings / usage ──────────────────────────
+  Object.assign(STRINGS_VI, {
+    "OpenAI-Compatible": "Tương thích OpenAI",
+    "Anthropic-Compatible": "Tương thích Anthropic",
+    "Base URL": "Base URL",
+    "Chat endpoint": "Điểm cuối chat",
+    "Responses endpoint": "Điểm cuối Responses",
+    "Messages endpoint": "Điểm cuối messages",
+    "Model field": "Trường mô hình",
+    "No API keys yet": "Chưa có khóa API",
+    "Create one and put it in your app's OpenAI API key field.":
+      "Tạo một khóa và đặt vào trường OpenAI API key của ứng dụng.",
+    "Rotate & copy": "Luân chuyển & sao chép",
+    "Expires in (days)": "Hết hạn sau (ngày)",
+    "Leave blank to never expire": "Để trống để không hết hạn",
+    "Limit to models / combos": "Giới hạn cho mô hình / tổ hợp",
+    "Request limit": "Hạn mức yêu cầu",
+    "Leave blank for unlimited": "Để trống để không giới hạn",
+    "Token limit": "Hạn mức token",
+    "Add a connection or combo first to scope a key.":
+      "Thêm kết nối hoặc tổ hợp trước để giới hạn khóa.",
+    "Optional. Leave everything unchecked to allow all models and combos.":
+      "Tùy chọn. Để trống tất cả để cho phép mọi mô hình và tổ hợp.",
+    "Your new API key": "Khóa API mới của bạn",
+    "Copy it now — it cannot be shown again.": "Sao chép ngay — không thể hiển thị lại.",
+    "Copied to clipboard.": "Đã sao chép vào clipboard.",
+    "Rotate API key?": "Luân chuyển khóa API?",
+    "Rotate and copy": "Luân chuyển và sao chép",
+    "Your replacement API key": "Khóa API thay thế của bạn",
+    "Delete API key?": "Xóa khóa API?",
+    "Any app still using this key will immediately get 401 errors.":
+      "Mọi ứng dụng còn dùng khóa này sẽ nhận lỗi 401 ngay lập tức.",
+    "Connect an app to lbrouter": "Kết nối ứng dụng với lbrouter",
+    "lbrouter supports both OpenAI Chat Completions and Anthropic Messages clients.":
+      "lbrouter hỗ trợ cả ứng dụng OpenAI Chat Completions và Anthropic Messages.",
+    "a key from the API Keys tab": "một khóa từ tab Khóa API",
+
+    // Settings / proxies
+    "Applied immediately — no restart needed.": "Áp dụng ngay — không cần khởi động lại.",
+    "Send a test email": "Gửi email thử",
+    "Confirm your SMTP settings deliver. Uses the saved values — save first if you just changed them.":
+      "Xác nhận cài đặt SMTP của bạn gửi được. Dùng các giá trị đã lưu — hãy lưu trước nếu bạn vừa đổi.",
+    "Send test": "Gửi thử",
+    "Enter an address first.": "Nhập địa chỉ trước.",
+    "Sending…": "Đang gửi…",
+    "Sent — check the inbox.": "Đã gửi — kiểm tra hộp thư.",
+    "Settings saved.": "Đã lưu cài đặt.",
+    "The server did not report any settings.": "Máy chủ không báo cáo cài đặt nào.",
+    "No proxies": "Không có proxy",
+    "Proxies are optional. Add one if a provider is blocked from your network, or to give an account a stable egress IP.":
+      "Proxy là tùy chọn. Thêm một cái nếu nhà cung cấp bị chặn từ mạng của bạn, hoặc để cấp cho tài khoản một IP ra cố định.",
+    "Add a proxy": "Thêm proxy",
+    "Proxy URL": "URL proxy",
+    "Name (optional)": "Tên (tùy chọn)",
+    "Bypass list (optional)": "Danh sách bỏ qua (tùy chọn)",
+    "Add proxy": "Thêm proxy",
+    "Proxy added.": "Đã thêm proxy.",
+    "Proxy test failed": "Kiểm tra proxy thất bại",
+    "Delete proxy?": "Xóa proxy?",
+    "Connections using it will fall back to a direct connection.":
+      "Các kết nối dùng nó sẽ chuyển sang kết nối trực tiếp.",
+    "Could not delete": "Không thể xóa",
+    "Could not add proxy": "Không thể thêm proxy",
+    "inactive": "không hoạt động",
+    "never tested": "chưa kiểm tra",
+
+    // Usage
+    "Live updates on — this tab reloads every 5s.": "Đã bật cập nhật trực tiếp — tab này tải lại mỗi 5 giây.",
+    "requests": "yêu cầu",
+    "avg latency": "độ trễ trung bình",
+    "input tokens": "token input",
+    "cache read": "đọc bộ đệm",
+    "cache write": "ghi bộ đệm",
+    "cache hit rate": "tỷ lệ trúng bộ đệm",
+    "cache saved": "bộ đệm tiết kiệm",
+    "output tokens": "token output",
+    "failures": "số lỗi",
+    "By provider": "Theo nhà cung cấp",
+    "By model": "Theo mô hình",
+    "By key": "Theo khóa",
+    "(no key)": "(không khóa)",
+    "No data yet": "Chưa có dữ liệu",
+    "Once an app calls lbrouter, every request shows up here with its provider, latency and tokens.":
+      "Khi một ứng dụng gọi lbrouter, mọi yêu cầu hiện ra ở đây kèm nhà cung cấp, độ trễ và token.",
+    "Clear the usage log?": "Xóa nhật ký mức dùng?",
+    "Statistics will restart from zero. Connections and combos are untouched.":
+      "Số liệu thống kê sẽ bắt đầu lại từ đầu. Kết nối và tổ hợp không bị ảnh hưởng.",
+    "Clear log": "Xóa nhật ký",
+    "(deleted key)": "(khóa đã xóa)",
+  });
+
+  // ── Vietnamese — catalog/users/payments + static panel copy ─────────────
+  Object.assign(STRINGS_VI, {
+    "Nothing published yet": "Chưa phát hành gì",
+    "Publish a combo to make it a model your portal users can attach to a key.":
+      "Phát hành một tổ hợp để biến nó thành mô hình mà người dùng cổng có thể gắn vào khóa.",
+    "Free to use": "Miễn phí sử dụng",
+    "combo deleted": "tổ hợp đã xóa",
+    "Unpublish": "Hủy phát hành",
+    "Publish a combo": "Phát hành tổ hợp",
+    "Display title": "Tiêu đề hiển thị",
+    "Description": "Mô tả",
+    "Access": "Quyền truy cập",
+    "Paid (charge credit)": "Trả phí (trừ tín dụng)",
+    "Visibility": "Hiển thị",
+    "Public — listed to users": "Công khai — hiện cho người dùng",
+    "Hidden — not listed": "Ẩn — không hiện",
+    "Input price (USD per 1M tokens)": "Giá input (USD / 1 triệu token)",
+    "Output price (USD per 1M tokens)": "Giá output (USD / 1 triệu token)",
+    "Cache read price (USD per 1M tokens)": "Giá đọc bộ đệm (USD / 1 triệu token)",
+    "Cache write price (USD per 1M tokens)": "Giá ghi bộ đệm (USD / 1 triệu token)",
+    "Publish": "Phát hành",
+    "Users will see this as a model they can attach to a key.":
+      "Người dùng sẽ thấy nó như một mô hình có thể gắn vào khóa.",
+    "Unpublish this combo?": "Hủy phát hành tổ hợp này?",
+    "Unpublished.": "Đã hủy phát hành.",
+    "Could not publish": "Không thể phát hành",
+    "No portal accounts yet": "Chưa có tài khoản cổng nào",
+    "Email users": "Gửi email cho người dùng",
+    "Add credit": "Nạp tín dụng",
+    "Apply": "Áp dụng",
+    "Enter a non-zero amount.": "Nhập số tiền khác không.",
+    "Manage": "Quản lý",
+    "joined": "tham gia",
+    "No recipients": "Không có người nhận",
+    "No user has an email address yet.": "Chưa người dùng nào có địa chỉ email.",
+    "Send to": "Gửi tới",
+    "Selected users…": "Người dùng đã chọn…",
+    "Recipients": "Người nhận",
+    "Subject": "Tiêu đề",
+    "Message": "Tin nhắn",
+    "Enter a subject.": "Nhập tiêu đề.",
+    "Write a message.": "Viết tin nhắn.",
+    "Pick at least one recipient.": "Chọn ít nhất một người nhận.",
+    "Could not send": "Không thể gửi",
+    "Role": "Vai trò",
+    "User": "Người dùng",
+    "Admin": "Quản trị",
+    "User updated.": "Đã cập nhật người dùng.",
+    "Could not update user": "Không thể cập nhật người dùng",
+    "Could not adjust credit": "Không thể điều chỉnh tín dụng",
+    "No requests": "Không có yêu cầu",
+    "Credit requests from portal users show up here.": "Yêu cầu tín dụng từ người dùng cổng hiện ra ở đây.",
+    "Approve": "Duyệt",
+    "Reject": "Từ chối",
+    "Approve top-up": "Duyệt nạp tiền",
+    "Reject request": "Từ chối yêu cầu",
+    "Note to the user (optional)": "Ghi chú cho người dùng (tùy chọn)",
+    "Approve & credit": "Duyệt & cộng tín dụng",
+    "Approved and credited.": "Đã duyệt và cộng tín dụng.",
+    "Request rejected.": "Đã từ chối yêu cầu.",
+    "Could not resolve": "Không thể xử lý",
+    "Webhook URL:": "URL webhook:",
+    "Copy URL": "Sao chép URL",
+    "Recent webhook deliveries": "Các lần giao webhook gần đây",
+    "No online payments yet": "Chưa có thanh toán trực tuyến",
+    "Checkouts started from the portal show up here, including ones that were abandoned or failed.":
+      "Các lần thanh toán khởi tạo từ cổng hiện ra ở đây, kể cả những lần bị bỏ dở hoặc thất bại.",
+    "Received": "Đã nhận",
+    "Event": "Sự kiện",
+    "Outcome": "Kết quả",
+    "Charged": "Đã thu",
+    "Credited": "Đã cộng",
+    "Could not load requests:": "Không thể tải yêu cầu:",
+    "Could not load users:": "Không thể tải người dùng:",
+    "Could not load the catalog:": "Không thể tải danh mục:",
+    "Could not load payments:": "Không thể tải thanh toán:",
+    "Everyone with an email": "Mọi người có email",
+    "no email (social login)": "không email (đăng nhập mạng xã hội)",
+    "Current balance:": "Số dư hiện tại:",
+    "Enter a positive amount to top up, or a negative amount to deduct.":
+      "Nhập số dương để nạp, hoặc số âm để trừ.",
+    ". Enter a positive amount to top up, or a negative amount to deduct.":
+      ". Nhập số dương để nạp, hoặc số âm để trừ.",
+    "The user is told their request was declined.": "Người dùng được thông báo yêu cầu đã bị từ chối.",
+    "This credits": "Khoản này cộng",
+
+    // Static panel copy (admin)
+    "Each connection is one account or API key. Pick a provider to open its keys, and add several for one provider to have lbrouter balance across them.":
+      "Mỗi kết nối là một tài khoản hoặc một khóa API. Chọn một nhà cung cấp để mở các khóa của nó, và thêm nhiều khóa cho một nhà cung cấp để lbrouter cân bằng giữa chúng.",
+    "A combo is a virtual model. Call it as": "Tổ hợp là một mô hình ảo. Gọi nó như sau",
+    "and lbrouter routes across the models inside it.": "và lbrouter định tuyến qua các mô hình bên trong nó.",
+    "Search providers…": "Tìm nhà cung cấp…",
+    "Search providers": "Tìm nhà cung cấp",
+    "Sort: Name (A–Z)": "Sắp xếp: Tên (A–Z)",
+    "Sort: Newest added": "Sắp xếp: Mới thêm nhất",
+    "Sort: Oldest added": "Sắp xếp: Cũ nhất",
+    "Sort providers": "Sắp xếp nhà cung cấp",
+    "Sign in with account": "Đăng nhập bằng tài khoản",
+    "Keys your own apps use to call lbrouter. They are stored hashed, so a key is shown only once.":
+      "Khóa mà ứng dụng của bạn dùng để gọi lbrouter. Chúng được lưu dưới dạng băm, nên khóa chỉ hiển thị một lần.",
+    "Publish combos to the user portal. A published combo is a \"model\" your users can attach to a key — free, or paid by the token.":
+      "Phát hành tổ hợp lên cổng người dùng. Một tổ hợp đã phát hành là một \"mô hình\" mà người dùng có thể gắn vào khóa — miễn phí, hoặc trả theo token.",
+    "Portal accounts. Top up a user's credit, change their role, or disable an account.":
+      "Tài khoản cổng. Nạp tín dụng cho người dùng, đổi vai trò, hoặc vô hiệu hóa tài khoản.",
+    "Credit requests from portal users. Approve to credit their wallet, or reject with a note. They're emailed the outcome.":
+      "Yêu cầu tín dụng từ người dùng cổng. Duyệt để cộng vào ví của họ, hoặc từ chối kèm ghi chú. Họ được email báo kết quả.",
+    "Show only requests awaiting a decision": "Chỉ hiện yêu cầu đang chờ quyết định",
+    "Pending only": "Chỉ chờ xử lý",
+    "Checkouts opened through PayPal, Stripe and Waffo, and what happened to each. Credit moves only when the provider confirms the payment; nothing here can change a wallet.":
+      "Các lần thanh toán mở qua PayPal, Stripe và Waffo, và kết quả của từng lần. Tín dụng chỉ chuyển khi nhà cung cấp xác nhận thanh toán; không gì ở đây có thể thay đổi ví.",
+    "Optional. Assign a proxy to a connection to route that account's traffic through it.":
+      "Tùy chọn. Gán một proxy cho kết nối để định tuyến lưu lượng của tài khoản đó qua nó.",
+    "Requests routed through lbrouter, newest first.": "Yêu cầu được định tuyến qua lbrouter, mới nhất trước.",
+    "Reload this tab every few seconds while it is open": "Tải lại tab này vài giây một lần khi đang mở",
+    "Last 24 hours": "24 giờ qua",
+    "Last 7 days": "7 ngày qua",
+    "Last 30 days": "30 ngày qua",
+    "Management": "Quản lý",
+    "Use the Anthropic Messages API and set": "Dùng Anthropic Messages API và đặt",
+    "Combo": "Tổ hợp",
+    "Cache": "Bộ đệm",
+    "Error": "Lỗi",
+    "In": "Input",
+
+    // Settings groups (server-provided)
+    "General": "Chung",
+    "User portal": "Cổng người dùng",
+    "Email (SMTP)": "Email (SMTP)",
+    "Payments": "Thanh toán",
+  });
+
+  // Per-language tables, keyed by language code. English has none: it is the
+  // source, so a lookup in "en" always returns the string unchanged.
+  var STRINGS = { zh: STRINGS_ZH, vi: STRINGS_VI };
+  var PATTERNS = { zh: PATTERNS_ZH, vi: PATTERNS_VI };
+
+  var COMPILED = {};
+  for (var lk in PATTERNS) {
+    if (!Object.prototype.hasOwnProperty.call(PATTERNS, lk)) continue;
+    COMPILED[lk] = [];
+    for (var i = 0; i < PATTERNS[lk].length; i++) {
+      var p = PATTERNS[lk][i];
+      if (p[1] === null) continue; // placeholder/disabled
+      try { COMPILED[lk].push([new RegExp(p[0]), p[1]]); } catch (e) { /* skip bad regex */ }
+    }
   }
 
   // ── Core ─────────────────────────────────────────────────────────────────
@@ -1092,7 +2122,9 @@
   } catch (e) { /* storage denied: English for this session */ }
 
   function translateCore(core) {
-    var hit = STRINGS[core];
+    var table = STRINGS[LANG];
+    if (!table) return core; // "en" (or an unknown tag): the source itself
+    var hit = table[core];
     if (hit !== undefined) return hit;
     // Multi-line markup (a paragraph wrapped across source lines) carries
     // internal newlines and indentation; collapse them so the lookup matches the
@@ -1100,19 +2132,20 @@
     // restore-to-English path.
     var norm = core.replace(/\s+/g, " ").trim();
     if (norm !== core) {
-      hit = STRINGS[norm];
+      hit = table[norm];
       if (hit !== undefined) return hit;
     }
-    for (var i = 0; i < COMPILED.length; i++) {
-      var re = COMPILED[i][0];
-      if (re.test(norm)) return norm.replace(re, COMPILED[i][1]);
+    var rules = COMPILED[LANG] || [];
+    for (var i = 0; i < rules.length; i++) {
+      var re = rules[i][0];
+      if (re.test(norm)) return norm.replace(re, rules[i][1]);
     }
     // A short data-free phrase embedded in a larger string ("3 ready",
     // "2 cooling") — translate the trailing word so a badge built from a count
     // still reads in the target language without a pattern for every count.
     var tail = /^(\d+)\s+([A-Za-z]+)$/.exec(norm);
     if (tail) {
-      var w = STRINGS[tail[2]] !== undefined ? STRINGS[tail[2]] : (STRINGS[tail[2].toLowerCase()] || null);
+      var w = table[tail[2]] !== undefined ? table[tail[2]] : (table[tail[2].toLowerCase()] || null);
       if (w !== null) return tail[1] + " " + w;
     }
     return core;
@@ -1210,12 +2243,15 @@
 
   function updateToggles() {
     var els = document.querySelectorAll("[data-lang-toggle]");
+    var next = CYCLE_NEXT[LANG];
+    var label = LANG_NAME[next];
+    var title = LANG_TITLE[LANG];
     for (var i = 0; i < els.length; i++) {
-      els[i].textContent = TOGGLE_LABEL[LANG];
-      els[i].setAttribute("title", TOGGLE_TITLE[LANG]);
-      els[i].setAttribute("aria-label", TOGGLE_TITLE[LANG]);
+      els[i].textContent = label;
+      els[i].setAttribute("title", title);
+      els[i].setAttribute("aria-label", title);
     }
-    document.documentElement.lang = LANG === "zh" ? "zh-CN" : "en";
+    document.documentElement.lang = LANG_TAG[LANG] || "en";
   }
 
   function applyLang(lang, persist) {

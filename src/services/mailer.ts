@@ -19,12 +19,14 @@ export function isEmailConfigured(): boolean {
 }
 
 /**
- * Pick a message from an English/Chinese pair. A null or unknown locale falls
- * back to English, so an account that never chose a language — and every
- * admin-side mail (test, broadcast) — reads exactly as before.
+ * Pick a message by locale from an English / Chinese / Vietnamese triple. A null
+ * or unknown locale falls back to English, so an account that never chose a
+ * language — and every admin-side mail (test, broadcast) — reads as before.
  */
-function pick(locale: string | null | undefined, en: string, zh: string): string {
-  return locale === "zh" ? zh : en;
+function pick(locale: string | null | undefined, en: string, zh: string, vi: string): string {
+  if (locale === "zh") return zh;
+  if (locale === "vi") return vi;
+  return en;
 }
 
 /** Send one mail; returns true on success, false (logged) on any failure. */
@@ -118,11 +120,15 @@ export async function sendVerification(to: string, code: string, locale?: string
     `欢迎使用 ${brand}！\n\n` +
       `你的验证码是：${code}\n\n` +
       `请在注册页面输入该验证码以激活账户。验证码 15 分钟后失效。\n\n` +
-      `如果你没有注册账户，请忽略此邮件。`
+      `如果你没有注册账户，请忽略此邮件。`,
+    `Chào mừng tới ${brand}!\n\n` +
+      `Mã xác minh của bạn là: ${code}\n\n` +
+      `Nhập mã này ở trang đăng ký để kích hoạt tài khoản. Mã hết hạn sau 15 phút.\n\n` +
+      `Nếu bạn không tạo tài khoản, hãy bỏ qua email này.`
   );
   const html = layout(
     brand,
-    pick(locale, "Confirm your email", "确认你的邮箱"),
+    pick(locale, "Confirm your email", "确认你的邮箱", "Xác nhận email của bạn"),
     pick(
       locale,
       `<p>Welcome to ${escapeHtml(brand)}! Enter this code to activate your account:</p>` +
@@ -130,10 +136,18 @@ export async function sendVerification(to: string, code: string, locale?: string
         `<p class="muted">It expires in 15 minutes. If you didn't sign up, ignore this email.</p>`,
       `<p>欢迎使用 ${escapeHtml(brand)}！请输入以下验证码以激活账户：</p>` +
         codeBlock(code) +
-        `<p class="muted">验证码 15 分钟后失效。如果这不是你本人注册，请忽略此邮件。</p>`
+        `<p class="muted">验证码 15 分钟后失效。如果这不是你本人注册，请忽略此邮件。</p>`,
+      `<p>Chào mừng tới ${escapeHtml(brand)}! Nhập mã này để kích hoạt tài khoản:</p>` +
+        codeBlock(code) +
+        `<p class="muted">Mã hết hạn sau 15 phút. Nếu bạn không đăng ký, hãy bỏ qua email này.</p>`
     )
   );
-  return deliver(to, pick(locale, `${brand}: your verification code`, `${brand}：你的验证码`), text, html);
+  return deliver(
+    to,
+    pick(locale, `${brand}: your verification code`, `${brand}：你的验证码`, `${brand}: mã xác minh của bạn`),
+    text,
+    html
+  );
 }
 
 export async function sendPasswordReset(to: string, code: string, locale?: string | null): Promise<boolean> {
@@ -148,11 +162,15 @@ export async function sendPasswordReset(to: string, code: string, locale?: strin
     `你的 ${brand} 账户请求了重置密码。\n\n` +
       `你的重置验证码是：${code}\n\n` +
       `打开以下链接设置新密码（或手动输入验证码）：\n${link}\n\n` +
-      `验证码 30 分钟后失效。如果这不是你本人操作，请忽略此邮件——你的密码不会改变。`
+      `验证码 30 分钟后失效。如果这不是你本人操作，请忽略此邮件——你的密码不会改变。`,
+    `Có yêu cầu đặt lại mật khẩu cho tài khoản ${brand} của bạn.\n\n` +
+      `Mã đặt lại của bạn là: ${code}\n\n` +
+      `Mở liên kết này để đặt mật khẩu mới (hoặc nhập mã thủ công):\n${link}\n\n` +
+      `Mã hết hạn sau 30 phút. Nếu bạn không yêu cầu, hãy bỏ qua email này — mật khẩu của bạn không đổi.`
   );
   const html = layout(
     brand,
-    pick(locale, "Reset your password", "重置你的密码"),
+    pick(locale, "Reset your password", "重置你的密码", "Đặt lại mật khẩu"),
     pick(
       locale,
       `<p>A password reset was requested for your ${escapeHtml(brand)} account.</p>` +
@@ -162,10 +180,19 @@ export async function sendPasswordReset(to: string, code: string, locale?: strin
       `<p>你的 ${escapeHtml(brand)} 账户请求了重置密码。</p>` +
         codeBlock(code) +
         `<p><a class="btn" href="${escapeHtml(link)}">设置新密码</a></p>` +
-        `<p class="muted">验证码 30 分钟后失效。如果这不是你本人操作，请忽略此邮件。</p>`
+        `<p class="muted">验证码 30 分钟后失效。如果这不是你本人操作，请忽略此邮件。</p>`,
+      `<p>Có yêu cầu đặt lại mật khẩu cho tài khoản ${escapeHtml(brand)} của bạn.</p>` +
+        codeBlock(code) +
+        `<p><a class="btn" href="${escapeHtml(link)}">Đặt mật khẩu mới</a></p>` +
+        `<p class="muted">Mã hết hạn sau 30 phút. Nếu bạn không yêu cầu, hãy bỏ qua email này.</p>`
     )
   );
-  return deliver(to, pick(locale, `${brand}: reset your password`, `${brand}：重置你的密码`), text, html);
+  return deliver(
+    to,
+    pick(locale, `${brand}: reset your password`, `${brand}：重置你的密码`, `${brand}: đặt lại mật khẩu`),
+    text,
+    html
+  );
 }
 
 /** Tell the support inbox a user has asked for a top-up. */
@@ -199,7 +226,12 @@ export async function sendTopupResolved(
   locale?: string | null
 ): Promise<boolean> {
   const brand = brandName();
-  const verb = pick(locale, approved ? "approved" : "declined", approved ? "已批准" : "已拒绝");
+  const verb = pick(
+    locale,
+    approved ? "approved" : "declined",
+    approved ? "已批准" : "已拒绝",
+    approved ? "đã được duyệt" : "đã bị từ chối"
+  );
   const text = pick(
     locale,
     `Your top-up request of $${amountUsd.toFixed(2)} was ${verb}.\n` +
@@ -207,11 +239,14 @@ export async function sendTopupResolved(
       (approved ? `\nThe credit is now on your account.` : ""),
     `你的充值申请（$${amountUsd.toFixed(2)}）${verb}。\n` +
       (note ? `\n备注：${note}\n` : "") +
-      (approved ? `\n额度已充入你的账户。` : "")
+      (approved ? `\n额度已充入你的账户。` : ""),
+    `Yêu cầu nạp tiền $${amountUsd.toFixed(2)} của bạn ${verb}.\n` +
+      (note ? `\nGhi chú: ${note}\n` : "") +
+      (approved ? `\nTín dụng đã được cộng vào tài khoản của bạn.` : "")
   );
   const html = layout(
     brand,
-    pick(locale, `Top-up ${verb}`, `充值${verb}`),
+    pick(locale, `Top-up ${verb}`, `充值${verb}`, `Nạp tiền ${verb}`),
     pick(
       locale,
       `<p>Your top-up request of <b>$${amountUsd.toFixed(2)}</b> was <b>${verb}</b>.</p>` +
@@ -219,10 +254,18 @@ export async function sendTopupResolved(
         (approved ? `<p class="muted">The credit is now on your account.</p>` : ""),
       `<p>你的充值申请（<b>$${amountUsd.toFixed(2)}</b>）<b>${verb}</b>。</p>` +
         (note ? `<blockquote>${escapeHtml(note)}</blockquote>` : "") +
-        (approved ? `<p class="muted">额度已充入你的账户。</p>` : "")
+        (approved ? `<p class="muted">额度已充入你的账户。</p>` : ""),
+      `<p>Yêu cầu nạp tiền <b>$${amountUsd.toFixed(2)}</b> của bạn <b>${verb}</b>.</p>` +
+        (note ? `<blockquote>${escapeHtml(note)}</blockquote>` : "") +
+        (approved ? `<p class="muted">Tín dụng đã được cộng vào tài khoản của bạn.</p>` : "")
     )
   );
-  return deliver(to, pick(locale, `${brand}: top-up ${verb}`, `${brand}：充值${verb}`), text, html);
+  return deliver(
+    to,
+    pick(locale, `${brand}: top-up ${verb}`, `${brand}：充值${verb}`, `${brand}: nạp tiền ${verb}`),
+    text,
+    html
+  );
 }
 
 /** Warn a user their wallet has dropped below the threshold they set. */
@@ -239,11 +282,13 @@ export async function sendLowBalance(
     `Your ${brand} credit balance is low: $${balanceUsd.toFixed(2)} (below your $${thresholdUsd.toFixed(2)} alert).\n\n` +
       `Top up to avoid interruptions to paid models:\n${portal}\n`,
     `你的 ${brand} 余额偏低：$${balanceUsd.toFixed(2)}（低于你设置的 $${thresholdUsd.toFixed(2)} 提醒阈值）。\n\n` +
-      `请充值以免付费模型中断：\n${portal}\n`
+      `请充值以免付费模型中断：\n${portal}\n`,
+    `Số dư tín dụng ${brand} của bạn đang thấp: $${balanceUsd.toFixed(2)} (dưới ngưỡng cảnh báo $${thresholdUsd.toFixed(2)} của bạn).\n\n` +
+      `Hãy nạp thêm để tránh gián đoạn các mô hình trả phí:\n${portal}\n`
   );
   const html = layout(
     brand,
-    pick(locale, "Your credit is running low", "你的余额偏低"),
+    pick(locale, "Your credit is running low", "你的余额偏低", "Tín dụng của bạn sắp cạn"),
     pick(
       locale,
       `<p>Your balance is <b>$${balanceUsd.toFixed(2)}</b>, below the <b>$${thresholdUsd.toFixed(2)}</b> alert you set.</p>` +
@@ -251,10 +296,18 @@ export async function sendLowBalance(
         `<p class="muted">You'll get this reminder once until you top up again.</p>`,
       `<p>你的余额为 <b>$${balanceUsd.toFixed(2)}</b>，低于你设置的 <b>$${thresholdUsd.toFixed(2)}</b> 提醒阈值。</p>` +
         `<p><a class="btn" href="${escapeHtml(portal)}">为钱包充值</a></p>` +
-        `<p class="muted">在你再次充值之前，此提醒只会发送一次。</p>`
+        `<p class="muted">在你再次充值之前，此提醒只会发送一次。</p>`,
+      `<p>Số dư của bạn là <b>$${balanceUsd.toFixed(2)}</b>, dưới ngưỡng cảnh báo <b>$${thresholdUsd.toFixed(2)}</b> bạn đã đặt.</p>` +
+        `<p><a class="btn" href="${escapeHtml(portal)}">Nạp tiền vào ví</a></p>` +
+        `<p class="muted">Bạn sẽ nhận nhắc nhở này một lần cho tới khi nạp thêm.</p>`
     )
   );
-  return deliver(to, pick(locale, `${brand}: low credit balance`, `${brand}：余额偏低`), text, html);
+  return deliver(
+    to,
+    pick(locale, `${brand}: low credit balance`, `${brand}：余额偏低`, `${brand}: số dư tín dụng thấp`),
+    text,
+    html
+  );
 }
 
 // ── Templating ─────────────────────────────────────────────────────────────

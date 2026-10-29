@@ -109,6 +109,8 @@ check("PATCH /me stores a chosen locale", setZh.locale === "zh", `got ${setZh.lo
 check("locale survives a re-read", (await (await portalReq("/me", {}, userToken)).json()).locale === "zh");
 const badLocale = await (await portalReq("/me", { method: "PATCH", body: JSON.stringify({ locale: "fr" }) }, userToken)).json();
 check("an unknown locale is rejected to null, not stored", badLocale.locale === null);
+const setVi = await (await portalReq("/me", { method: "PATCH", body: JSON.stringify({ locale: "vi" }) }, userToken)).json();
+check("PATCH /me accepts Vietnamese", setVi.locale === "vi", `got ${setVi.locale}`);
 await portalReq("/me", { method: "PATCH", body: JSON.stringify({ locale: "en" }) }, userToken);
 
 // A locale supplied at registration rides into the account.

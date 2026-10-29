@@ -104,6 +104,18 @@ function isBodyError(v: any): v is { __error: string } {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** UI/email languages the client ships, matching public/i18n.js. */
+const SUPPORTED_LOCALES = ["en", "zh", "vi"];
+
+/**
+ * Normalise a requested locale to one the UI can actually render. An unknown or
+ * missing value becomes null ("never chosen"), so a bad client cannot leave the
+ * account on a language the interface has no strings for.
+ */
+function normaliseLocale(value: unknown): string | null {
+  return typeof value === "string" && SUPPORTED_LOCALES.includes(value) ? value : null;
+}
+
 /**
  * The client's IP, for rate limiting and referral de-duplication.
  *
@@ -291,7 +303,7 @@ portal.post("/register", async (c) => {
   const mustVerify = requireEmailVerification() && isEmailConfigured();
   // A language chosen on the sign-up screen rides into the account so the very
   // first (verification) email is already in the right language.
-  const locale = data.locale === "en" || data.locale === "zh" ? data.locale : null;
+  const locale = normaliseLocale(data.locale);
   const user = createUser({ email, passwordHash, displayName, emailVerified: !mustVerify, locale });
 
   // Attach a referral if a valid code was supplied. Done at account creation
@@ -652,7 +664,7 @@ portal.patch("/me", async (c) => {
    * locale the UI cannot render. `null` clears the choice back to "browser's".
    */
   if ("locale" in data) {
-    patch.locale = data.locale === "en" || data.locale === "zh" ? data.locale : null;
+    patch.locale = normaliseLocale(data.locale);
   }
 
   /**
