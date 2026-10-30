@@ -197,13 +197,13 @@
         </div>
         <div class="panel-actions">
           <label class="live-toggle" title="Reload this tab every few seconds while it is open">
-            <input type="checkbox" id="usageLive" onchange="setUsageLive(this.checked)">
+            <input type="checkbox" id="usageLive" checked onchange="setUsageLive(this.checked)">
             <span class="live-dot" aria-hidden="true"></span>
             Live
           </label>
           <select id="usageRange" onchange="loadUsage()">
-            <option value="24">Last 24 hours</option>
-            <option value="168" selected>Last 7 days</option>
+            <option value="24" selected>Last 24 hours</option>
+            <option value="168">Last 7 days</option>
             <option value="720">Last 30 days</option>
           </select>
           <button class="btn btn-ghost" onclick="clearUsage()">Clear log</button>
@@ -228,8 +228,8 @@
         </div>
       </div>
 
-      <div id="usageBreakdown" class="usage-breakdown"></div>
       <div id="usageList"></div>
+      <div id="usageBreakdown" class="usage-breakdown"></div>
     </section>
   </main>
 </div>

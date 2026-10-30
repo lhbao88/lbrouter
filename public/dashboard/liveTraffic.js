@@ -66,7 +66,12 @@
       ok: cssVar("--ok", "#22c55e"),
       err: cssVar("--err", "#ef4444"),
       warn: cssVar("--warn", "#f59e0b"),
-      node: cssVar("--text-faint", "#6b7280"),
+      // Node dots and their labels need to read clearly against the card, so
+      // they use the normal text colour and a bright inner dot rather than the
+      // faint grey the earlier version washed out with.
+      node: cssVar("--text", "#e5e7eb"),
+      nodeDot: cssVar("--text-dim", "#9ca3af"),
+      label: cssVar("--text-dim", "#9ca3af"),
       line: cssVar("--border-strong", "#333a4d"),
     };
   }
@@ -154,7 +159,7 @@
       t: 0,
       speed: opts.speed,
       color,
-      size: opts.kind === "done" ? 2.6 : 2.2,
+      size: opts.kind === "done" ? 3.1 : 2.6,
       kind: opts.kind,
       returnLeg: opts.kind === "done",
     });
@@ -170,11 +175,11 @@
     live.lastFrame = now;
     const decay = Math.exp(-dt / 600); // node glow relaxes over ~0.6s
 
-    // Spokes: a faint line from hub to each node.
+    // Spokes: a clear line from hub to each node.
     ctx.lineWidth = 1;
     for (const node of live.nodes.values()) {
       ctx.strokeStyle = palette.line;
-      ctx.globalAlpha = 0.18;
+      ctx.globalAlpha = 0.4;
       ctx.beginPath();
       ctx.moveTo(live.cx, live.cy);
       ctx.lineTo(node.x, node.y);
@@ -182,54 +187,64 @@
     }
     ctx.globalAlpha = 1;
 
-    // Hub: a soft glow disc plus a solid core.
-    const rHub = Math.max(16, live.radius * 0.16);
-    const grd = ctx.createRadialGradient(live.cx, live.cy, 0, live.cx, live.cy, rHub * 2.6);
-    grd.addColorStop(0, hexA(palette.hub, 0.45));
+    // Hub: a soft accent glow behind a solid rounded core with a bright centre
+    // ring and dot — a "router node", never the two-bar pause glyph it used to
+    // draw, which read as a button sitting under the animation.
+    const rHub = Math.max(15, live.radius * 0.15);
+    const grd = ctx.createRadialGradient(live.cx, live.cy, 0, live.cx, live.cy, rHub * 3.2);
+    grd.addColorStop(0, hexA(palette.hub, 0.28));
     grd.addColorStop(1, hexA(palette.hub, 0));
     ctx.fillStyle = grd;
     ctx.beginPath();
-    ctx.arc(live.cx, live.cy, rHub * 2.6, 0, TAU);
+    ctx.arc(live.cx, live.cy, rHub * 3.2, 0, TAU);
     ctx.fill();
 
     ctx.fillStyle = palette.hub;
-    roundRect(ctx, live.cx - rHub * 0.6, live.cy - rHub * 0.6, rHub * 1.2, rHub * 1.2, rHub * 0.32);
+    roundRect(ctx, live.cx - rHub, live.cy - rHub, rHub * 2, rHub * 2, rHub * 0.5);
     ctx.fill();
-    // The "lb" mark reads as a glyph-free monogram: two bars.
+    // Bright ring + centre dot.
+    ctx.strokeStyle = "#fff";
+    ctx.globalAlpha = 0.9;
+    ctx.lineWidth = Math.max(1.5, rHub * 0.14);
+    ctx.beginPath();
+    ctx.arc(live.cx, live.cy, rHub * 0.55, 0, TAU);
+    ctx.stroke();
     ctx.fillStyle = "#fff";
-    ctx.globalAlpha = 0.92;
-    const bw = rHub * 0.13;
-    const bh = rHub * 0.62;
-    ctx.fillRect(live.cx - rHub * 0.22, live.cy - bh / 2, bw, bh);
-    ctx.fillRect(live.cx + rHub * 0.09, live.cy - bh / 2, bw, bh);
+    ctx.globalAlpha = 0.95;
+    ctx.beginPath();
+    ctx.arc(live.cx, live.cy, rHub * 0.2, 0, TAU);
+    ctx.fill();
     ctx.globalAlpha = 1;
 
     // Nodes: glow halo (scaled by residual glow) + dot + label.
-    ctx.font = "11px -apple-system, system-ui, sans-serif";
+    ctx.font = "600 12px -apple-system, system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const node of live.nodes.values()) {
       node.glow *= decay;
       if (node.glow > 0.01) {
-        const ng = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, 26);
-        ng.addColorStop(0, hexA(palette.ok, 0.5 * node.glow));
+        const ng = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, 28);
+        ng.addColorStop(0, hexA(palette.ok, 0.55 * node.glow));
         ng.addColorStop(1, hexA(palette.ok, 0));
         ctx.fillStyle = ng;
         ctx.beginPath();
-        ctx.arc(node.x, node.y, 26, 0, TAU);
+        ctx.arc(node.x, node.y, 28, 0, TAU);
         ctx.fill();
       }
-      ctx.fillStyle = palette.node;
-      ctx.globalAlpha = 0.85;
+      // A solid node dot with a subtle dark rim so it stands off the spokes.
+      ctx.fillStyle = palette.nodeDot;
       ctx.beginPath();
-      ctx.arc(node.x, node.y, 3.2, 0, TAU);
+      ctx.arc(node.x, node.y, 4.5, 0, TAU);
       ctx.fill();
-      ctx.globalAlpha = 1;
-      // Label just outside the node.
-      const lx = node.x + (node.x - live.cx) * 0.14;
-      const ly = node.y + (node.y - live.cy) * 0.14;
       ctx.fillStyle = palette.node;
-      ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, 2.4, 0, TAU);
+      ctx.fill();
+      // Label just outside the node, legible.
+      const lx = node.x + (node.x - live.cx) * 0.16;
+      const ly = node.y + (node.y - live.cy) * 0.16;
+      ctx.fillStyle = palette.label;
+      ctx.globalAlpha = 0.95;
       ctx.fillText(shortLabel(node.label), lx, ly);
       ctx.globalAlpha = 1;
     }
@@ -238,9 +253,9 @@
     live.ripples = live.ripples.filter((rip) => now - rip.born < 900);
     for (const rip of live.ripples) {
       const age = (now - rip.born) / 900;
-      const rr = 6 + age * 26;
-      ctx.strokeStyle = hexA(rip.ok ? palette.ok : palette.err, (1 - age) * 0.6);
-      ctx.lineWidth = 1.5;
+      const rr = 7 + age * 30;
+      ctx.strokeStyle = hexA(rip.ok ? palette.ok : palette.err, (1 - age) * 0.85);
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(rip.x, rip.y, rr, 0, TAU);
       ctx.stroke();
@@ -274,9 +289,9 @@
       const x = p.fromX + (p.toX - p.fromX) * p.t;
       const y = p.fromY + (p.toY - p.fromY) * p.t;
       // Trail: a short segment trailing the head.
-      const tx = p.fromX + (p.toX - p.fromX) * Math.max(0, p.t - 0.12);
-      const ty = p.fromY + (p.toY - p.fromY) * Math.max(0, p.t - 0.12);
-      ctx.strokeStyle = hexA(p.color, 0.55);
+      const tx = p.fromX + (p.toX - p.fromX) * Math.max(0, p.t - 0.14);
+      const ty = p.fromY + (p.toY - p.fromY) * Math.max(0, p.t - 0.14);
+      ctx.strokeStyle = hexA(p.color, 0.85);
       ctx.lineWidth = p.size;
       ctx.beginPath();
       ctx.moveTo(tx, ty);
@@ -285,7 +300,7 @@
       // Head.
       ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.arc(x, y, p.size * 0.9, 0, TAU);
+      ctx.arc(x, y, p.size * 1.05, 0, TAU);
       ctx.fill();
       keep.push(p);
     }
