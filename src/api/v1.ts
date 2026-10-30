@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
 import { getCatalogEntry, getPublishedCatalog, hasCredit } from "../store/userRepos.js";
+import { resolvedPublicUrl } from "../settings.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
@@ -297,7 +298,9 @@ export async function routeRequest(
         return jsonError(
           {
             error: {
-              message: "Your credit balance is empty. Top up your wallet to keep using paid models.",
+              message:
+                "Your credit has run out. Top up your wallet to keep using paid models: " +
+                `${resolvedPublicUrl()}/app#wallet`,
               type: "insufficient_credit",
             },
           },

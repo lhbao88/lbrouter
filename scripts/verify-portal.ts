@@ -275,6 +275,20 @@ check("debit clamps at zero, not negative", walletAfter.balanceMicros === 0, `go
 const txs = userRepos.getTransactions(userId);
 check("a debit ledger row was written", txs.some((t) => t.type === "debit"));
 check("credit is now exhausted", userRepos.hasCredit(userId) === false);
+
+// With the wallet empty, a paid-combo request is refused with a 402 that says
+// what is wrong and where to top up.
+{
+  const drained = await app.request("/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${keyBody.key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "@paidcombo", messages: [{ role: "user", content: "hi" }] }),
+  });
+  const drainedBody = await drained.json() as any;
+  check("a paid request with no credit is a 402", drained.status === 402, `got ${drained.status}`);
+  check("...explained as credit running out", drainedBody?.error?.type === "insufficient_credit");
+  check("...and points at the top-up page", /top up/i.test(drainedBody?.error?.message) && drainedBody.error.message.includes("/app#wallet"), drainedBody?.error?.message);
+}
 // The billing hook also accrues spend against the key's own budget.
 check(
   "a paid request accrues spend against the key",
