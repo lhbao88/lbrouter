@@ -7,6 +7,7 @@ import { ensureFreshConnection } from "../oauth/refresh.js";
 import { updateConnection, recordConnectionProbe, getConnectionById } from "../store/repos.js";
 import { enabledModels, mergeScannedModels } from "./models.js";
 import { translateRequest } from "../translate/index.js";
+import { isCloudflareAiUrl, withoutCloudflareAccount } from "../net/cloudflare.js";
 
 export interface TestResult {
   success: boolean;
@@ -363,6 +364,23 @@ function resolveModelsUrl(connection: Connection, registryUrl?: string): string 
       return url.toString();
     }
 
+    /**
+     * Cloudflare Workers AI has no `/models`: its catalogue is
+     * `/ai/models/search`, and the OpenAI-shaped `/ai/v1/models` beside the
+     * chat endpoint answers `405 GET not supported for requested URI`.
+     *
+     * A Cloudflare key can be added as a plain OpenAI-compatible endpoint (the
+     * chat URL is OpenAI-shaped, so nothing forces the dedicated provider), and
+     * those connections must still scan. Detected from the path rather than the
+     * provider id so it also fixes connections created before the provider
+     * existed.
+     */
+    if (/\/accounts\/[^/]+\/ai\/v1\//.test(url.pathname)) {
+      url.pathname = url.pathname.replace(/\/ai\/v1\/.*$/, "/ai/models/search");
+      url.search = "";
+      return url.toString();
+    }
+
     // ".../v1/chat/completions" or ".../v1/messages" → ".../v1/models";
     // anything else just gets "/models" appended to the path it already has.
     // The latter is the Anthropic-compatible endpoint form.
@@ -416,7 +434,15 @@ export async function discoverModels(
         : { models: entry.models, source: "registry", error: "Provider returned no models" };
     }
 
-    const headers = executor.buildHeaders(credentials, false);
+    /**
+     * A Cloudflare connection may hold `account_id:api_token`, where only the
+     * token is the credential — the account id lives in the URL. Built by hand
+     * here rather than through `execute`, this scan would otherwise send the
+     * whole string and be refused.
+     */
+    const wire = isCloudflareAiUrl(modelsUrl) ? withoutCloudflareAccount(credentials) : credentials;
+
+    const headers = executor.buildHeaders(wire, false);
     delete headers["Content-Type"];
 
     const response = await proxyFetch(
@@ -454,12 +480,13 @@ export async function discoverModels(
 /**
  * Providers disagree on the shape of a model list: OpenAI-style uses
  * `{data:[{id}]}`, Anthropic uses `{data:[{id,display_name}]}`, Gemini uses
- * `{models:[{name:"models/x",displayName}]}`.
+ * `{models:[{name:"models/x",displayName}]}`, and Cloudflare's catalogue nests
+ * the array under `{result:[{name,task}]}`.
  */
 function normaliseModelList(payload: any): ModelInfo[] {
   const raw: any[] = Array.isArray(payload)
     ? payload
-    : payload?.data ?? payload?.models ?? [];
+    : payload?.data ?? payload?.models ?? payload?.result ?? [];
 
   const models: ModelInfo[] = [];
   const seen = new Set<string>();

@@ -8,6 +8,7 @@ import {
   TransportConfigError,
 } from "../net/proxyFetch.js";
 import { getSettings } from "../settings.js";
+import { isCloudflareAiUrl, withoutCloudflareAccount } from "../net/cloudflare.js";
 
 export class BaseExecutor {
   protected provider: string;
@@ -267,7 +268,14 @@ export class BaseExecutor {
     // Some endpoints need an auth pre-flight before a single header can be built.
     const ready = await this.prepareCredentials(credentials, proxyConfig);
     const transformedBody = this.transformRequest(model, body, stream, ready);
-    const headers = { ...this.buildHeaders(ready, stream, transformedBody), ...(extraHeaders ?? {}) };
+    /**
+     * A key pasted as `account_id:api_token` carries half its information in the
+     * URL's own account segment; sending the whole string as the bearer is
+     * rejected. Done in one place here so no executor has to know, and only for
+     * Cloudflare — every other provider's key is passed through untouched.
+     */
+    const wire = isCloudflareAiUrl(url) ? withoutCloudflareAccount(ready) : ready;
+    const headers = { ...this.buildHeaders(wire, stream, transformedBody), ...(extraHeaders ?? {}) };
     const { requestTimeoutMs, streamTimeoutMs } = getSettings();
 
     /**

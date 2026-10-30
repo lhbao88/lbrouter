@@ -696,6 +696,41 @@ check(
   check("each endpoint's models carry its own prefix", alphaGroup?.models?.[0]?.value === "alpha/deepseek-v4.1-flash" && betaGroup?.models?.[0]?.value === "beta/deepseek-v4.1-flash", `${alphaGroup?.models?.[0]?.value} | ${betaGroup?.models?.[0]?.value}`);
   check("so the same model id is two distinct entries", alphaGroup?.models?.[0]?.value !== betaGroup?.models?.[0]?.value);
 
+  /**
+   * A failed scan must leave the connection's model list exactly as it was.
+   *
+   * Reported from production: Cloudflare ids were typed by hand, Scan was
+   * pressed, and the list went empty. `discoverModels` reports
+   * `source: "registry"` when the catalogue could not be read, and merging that
+   * fallback over the connection replaced the operator's ids with the registry's
+   * (empty) curated set. Only a real `provider` answer may overwrite the list.
+   */
+  const manual = await req("/api/connections", {
+    method: "POST",
+    body: JSON.stringify({
+      provider: "cloudflare",
+      label: "cf-manual",
+      credentials: { apiKey: "acct:tok" },
+      models: [{ id: "@cf/meta/llama-3.1-8b-instruct", name: "Llama 3.1 8B Instruct" }],
+    }),
+  });
+  check("a connection may be created with hand-typed models", manual.status === 201, `got ${manual.status}`);
+  const manualConn = await manual.json();
+
+  // Point it at a host that cannot answer a catalogue GET, so the scan falls
+  // back to the registry list — the failing case, reproduced offline.
+  repos.updateConnection(manualConn.id, { baseUrl: "http://127.0.0.1:9/cannot/serve" });
+  const scanBody = await (await req(`/api/connections/${manualConn.id}/models/refresh`, { method: "POST" })).json();
+  const keptModels = repos.getConnectionById(manualConn.id)?.models ?? [];
+  check("a scan that read nothing reports a non-provider source", scanBody.source !== "provider", String(scanBody.source));
+  check(
+    "it keeps the hand-typed model instead of erasing it",
+    keptModels.length === 1 && keptModels[0]?.id === "@cf/meta/llama-3.1-8b-instruct",
+    JSON.stringify(keptModels)
+  );
+  check("and the response echoes that kept list", scanBody.models?.length === 1, JSON.stringify(scanBody.models));
+  repos.deleteConnection(manualConn.id);
+
   // A prefix may not steal a registry alias, or `groq/llama-…` becomes ambiguous.
   const clash = await req("/api/connections", {
     method: "POST",

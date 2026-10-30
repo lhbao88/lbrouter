@@ -1678,9 +1678,12 @@ async function refreshModels(id, quiet) {
     if (result.source === "provider") {
       Toast.ok(`Found ${result.models.length} models.`);
     } else if (!quiet) {
+      // Nothing was read, so nothing was written: the list below is the one the
+      // connection already had, which is why the wording no longer claims a
+      // "built-in list" replaced it.
       await Modal.info(
-        "Used the built-in list",
-        `<p>This provider did not return a usable model list, so lbrouter kept its built-in list of ${result.models.length} models.</p>` +
+        "Scan failed — your models were kept",
+        `<p>This provider did not return a usable model list, so the ${result.models.length} model${result.models.length === 1 ? "" : "s"} already on this connection ${result.models.length === 1 ? "was" : "were"} left unchanged.</p>` +
           (result.error ? `<div class="card-error">${Modal.escape(result.error)}</div>` : "")
       );
     }

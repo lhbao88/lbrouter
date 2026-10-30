@@ -199,5 +199,49 @@ const CREDS = { apiKey: "acct-123:tok-456" } as any;
   deleteConnection(conn.id);
 }
 
+/**
+ * ── The same host reached as a plain OpenAI-compatible endpoint ────────────
+ *
+ * This is the shape the production report had: Cloudflare added as a generic
+ * "OpenAI-compatible" connection, key pasted as `account_id:api_token`, base URL
+ * pointing at `/ai/v1/chat/completions`. Nothing about that connection says
+ * "Cloudflare", so the scan appended `/models` and got the 405, and the key was
+ * sent verbatim. Both are fixed by recognising the URL, not the provider id.
+ */
+{
+  const conn = createConnection({
+    provider: "custom",
+    label: "cf-as-compatible",
+    authType: "apikey",
+    credentials: { apiKey: "acct-777:tok-666" },
+    baseUrl: "https://api.cloudflare.com/client/v4/accounts/acct-777/ai/v1/chat/completions",
+    models: [],
+  });
+
+  let scanPath = "";
+  cf.intercept({
+    path: (p: string) => {
+      scanPath = p;
+      return p.includes("/ai/models/search");
+    },
+    method: "GET",
+    headers: { authorization: "Bearer tok-666" },
+  }).reply(200, {
+    success: true,
+    result: [{ name: "@cf/meta/llama-3.1-8b-instruct", task: { name: "Text Generation" } }],
+  });
+
+  const scan = await discoverModels(conn);
+  check(
+    "a compatible connection on Cloudflare scans /ai/models/search",
+    scanPath.includes("/accounts/acct-777/ai/models/search"),
+    scanPath
+  );
+  check("...and succeeds", scan.source === "provider", `${scan.source}: ${scan.error ?? ""}`);
+  check("the scanned model is kept", scan.models.some((m) => m.id === "@cf/meta/llama-3.1-8b-instruct"));
+
+  deleteConnection(conn.id);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);

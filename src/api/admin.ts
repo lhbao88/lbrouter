@@ -801,6 +801,21 @@ admin.post("/connections/:id/models/refresh", async (c) => {
   try {
     const { discoverModels } = await import("../services/connectionTest.js");
     const result = await discoverModels(connection);
+    /**
+     * A scan that found nothing must not erase what the user typed by hand.
+     *
+     * `discoverModels` reports `source: "registry"` whenever the provider's
+     * catalogue could not be read — a wrong path, a rejected key, a 405. That
+     * list is a *fallback*, not the provider's answer, and merging it over the
+     * connection replaced the operator's own ids with the registry's (often
+     * empty) curated set. From the outside that is a scan silently deleting
+     * models. Only a `provider` result is authoritative; anything else leaves
+     * the stored list alone and reports the error to the caller instead.
+     */
+    if (result.source !== "provider") {
+      return c.json({ ...result, models: connection.models });
+    }
+
     // A rescan is an update, not a reset: whatever was switched off stays off.
     const models = mergeScannedModels(result.models, connection.models);
     updateConnection(connection.id, { models });
