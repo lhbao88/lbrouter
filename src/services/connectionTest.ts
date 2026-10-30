@@ -8,6 +8,7 @@ import { updateConnection, recordConnectionProbe, getConnectionById } from "../s
 import { enabledModels, mergeScannedModels } from "./models.js";
 import { translateRequest } from "../translate/index.js";
 import { isCloudflareAiUrl, withoutCloudflareAccount } from "../net/cloudflare.js";
+import { fetchCloudflareCatalog } from "./cloudflareCatalog.js";
 
 export interface TestResult {
   success: boolean;
@@ -435,14 +436,25 @@ export async function discoverModels(
     }
 
     /**
-     * A Cloudflare connection may hold `account_id:api_token`, where only the
-     * token is the credential — the account id lives in the URL. Built by hand
-     * here rather than through `execute`, this scan would otherwise send the
-     * whole string and be refused.
+     * A Cloudflare key added as a plain OpenAI-compatible connection takes its
+     * own path: the account id lives in the URL, only the token is the
+     * credential, and the catalogue needs `name` rather than the UUID `id` plus
+     * a text-generation filter. Reusing `fetchCloudflareCatalog` keeps this in
+     * step with the dedicated provider instead of maintaining the same rules
+     * twice.
      */
-    const wire = isCloudflareAiUrl(modelsUrl) ? withoutCloudflareAccount(credentials) : credentials;
+    if (isCloudflareAiUrl(modelsUrl)) {
+      const token = withoutCloudflareAccount(credentials);
+      const catalog = await fetchCloudflareCatalog(
+        { token: (token.accessToken || token.apiKey) as string, url: modelsUrl },
+        proxyConfig
+      );
+      return catalog.length > 0
+        ? { models: catalog, source: "provider" }
+        : { models: entry.models, source: "registry", error: "Provider returned no models" };
+    }
 
-    const headers = executor.buildHeaders(wire, false);
+    const headers = executor.buildHeaders(credentials, false);
     delete headers["Content-Type"];
 
     const response = await proxyFetch(
@@ -481,7 +493,7 @@ export async function discoverModels(
  * Providers disagree on the shape of a model list: OpenAI-style uses
  * `{data:[{id}]}`, Anthropic uses `{data:[{id,display_name}]}`, Gemini uses
  * `{models:[{name:"models/x",displayName}]}`, and Cloudflare's catalogue nests
- * the array under `{result:[{name,task}]}`.
+ * the array under `{result:[{id,name,task}]}`.
  */
 function normaliseModelList(payload: any): ModelInfo[] {
   const raw: any[] = Array.isArray(payload)
@@ -493,7 +505,7 @@ function normaliseModelList(payload: any): ModelInfo[] {
 
   for (const item of raw) {
     if (!item) continue;
-    const rawId = typeof item === "string" ? item : item.id || item.name || item.model;
+    const rawId = typeof item === "string" ? item : modelIdOf(item);
     if (typeof rawId !== "string" || rawId.length === 0) continue;
 
     // Gemini prefixes ids with "models/".
@@ -509,4 +521,24 @@ function normaliseModelList(payload: any): ModelInfo[] {
 
   // Chat-capable models first, then alphabetical, so pickers show useful ids up top.
   return models.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * Which field of a catalogue row is the model's *address*.
+ *
+ * `id` is the obvious answer and is right for most providers, but Cloudflare's
+ * catalogue gives each row a UUID `id` and keeps the address in `name`
+ * (`@cf/meta/llama-3.1-8b-instruct`). Taking `id` there produced 73 entries that
+ * looked like model names and were really UUIDs, so every test — and every
+ * request routed to one — came back `No such model`.
+ *
+ * A model address almost always contains a slash (a vendor prefix or a path),
+ * which a UUID never does, so a slash-bearing candidate wins over a bare one.
+ * When none has a slash the order stays `id`, then `name`, then `model`, which
+ * is what every other provider needs.
+ */
+function modelIdOf(item: any): string | undefined {
+  const candidates = [item.id, item.name, item.model, item.slug]
+    .filter((value): value is string => typeof value === "string" && value.length > 0);
+  return candidates.find((value) => value.includes("/")) ?? candidates[0];
 }

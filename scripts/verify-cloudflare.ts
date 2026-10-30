@@ -124,18 +124,38 @@ const CREDS = { apiKey: "acct-123:tok-456" } as any;
   );
 }
 
-// ── the scan reads `result` and keeps only chat models ─────────────────────
+// ── the scan reads `result`, takes `name`, and keeps only chat models ──────
+//
+// The rows are shaped as Cloudflare really returns them: `id` is a UUID and
+// `name` is the address. Reading `id` produced 73 "models" that no request
+// could be routed to — every test answered `No such model` for a UUID.
 {
   cf.intercept({
-    path: "/client/v4/accounts/acct-123/ai/models/search",
+    path: (p: string) => p.startsWith("/client/v4/accounts/acct-123/ai/models/search"),
     method: "GET",
   }).reply(200, {
     success: true,
     result: [
-      { name: "@cf/meta/llama-3.1-8b-instruct", task: { name: "Text Generation" } },
-      { name: "@cf/baai/bge-large-en-v1.5", task: { name: "Text Embeddings" } },
-      { name: "@cf/stabilityai/stable-diffusion-xl-base-1.0", task: { name: "Text-to-Image" } },
-      { name: "@cf/qwen/qwen2.5-coder-32b-instruct", task: { name: "Text Generation" } },
+      {
+        id: "01564c52-8717-47dc-8efd-907a2c0b1f11",
+        name: "@cf/meta/llama-3.1-8b-instruct",
+        task: { name: "Text Generation" },
+      },
+      {
+        id: "01bc2fb0-4bca-4598-b985-d2584a3f46c0",
+        name: "@cf/baai/bge-large-en-v1.5",
+        task: { name: "Text Embeddings" },
+      },
+      {
+        id: "02c16efa-29f5-4304-8e6c-3d18889f8750",
+        name: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+        task: { name: "Text-to-Image" },
+      },
+      {
+        id: "06455e78-19f7-487b-93cd-c05a3dd07813",
+        name: "@cf/qwen/qwen2.5-coder-32b-instruct",
+        task: { name: "Text Generation" },
+      },
     ],
   });
 
@@ -146,11 +166,12 @@ const CREDS = { apiKey: "acct-123:tok-456" } as any;
   );
 
   const ids = (models ?? []).map((m) => m.id);
-  check("the chat models are returned", ids.includes("@cf/meta/llama-3.1-8b-instruct"), ids.join(", "));
+  check("the address comes from `name`, not the UUID `id`", ids.includes("@cf/meta/llama-3.1-8b-instruct"), ids.join(", "));
+  check("no UUID is mistaken for a model id", !ids.some((id) => /^[0-9a-f-]{36}$/i.test(id)), ids.join(", "));
   check("a second chat model too", ids.includes("@cf/qwen/qwen2.5-coder-32b-instruct"));
-  check("embeddings are dropped", !ids.includes("@cf/baai/bge-large-en-v1.5"));
+  check("embeddings are dropped", !ids.some((id) => id.includes("bge-large")));
   check("image models are dropped", !ids.some((id) => id.includes("stable-diffusion")));
-  check("a scan with no separator-less key is not the case here", (models ?? []).length === 2, `${models?.length} models`);
+  check("exactly the two chat models survive", (models ?? []).length === 2, `${models?.length} models`);
 }
 
 // ── the scan without the account id refuses rather than 404s ───────────────
@@ -228,7 +249,13 @@ const CREDS = { apiKey: "acct-123:tok-456" } as any;
     headers: { authorization: "Bearer tok-666" },
   }).reply(200, {
     success: true,
-    result: [{ name: "@cf/meta/llama-3.1-8b-instruct", task: { name: "Text Generation" } }],
+    result: [
+      {
+        id: "1161560b-87f9-4795-afb3-a905cf21bcf8",
+        name: "@cf/meta/llama-3.1-8b-instruct",
+        task: { name: "Text Generation" },
+      },
+    ],
   });
 
   const scan = await discoverModels(conn);
@@ -238,9 +265,46 @@ const CREDS = { apiKey: "acct-123:tok-456" } as any;
     scanPath
   );
   check("...and succeeds", scan.source === "provider", `${scan.source}: ${scan.error ?? ""}`);
-  check("the scanned model is kept", scan.models.some((m) => m.id === "@cf/meta/llama-3.1-8b-instruct"));
+  check("the scanned model is kept, by name not UUID", scan.models.some((m) => m.id === "@cf/meta/llama-3.1-8b-instruct"), JSON.stringify(scan.models));
 
   deleteConnection(conn.id);
+}
+
+/**
+ * ── A catalogue larger than one page ──────────────────────────────────────
+ *
+ * `/ai/models/search` paginates, and the real catalogue is several hundred
+ * rows. A scan that read only page one would silently hide most of the
+ * account's models, which looks like "the provider has few models" rather than
+ * like a bug.
+ */
+{
+  const firstPage = Array.from({ length: 100 }, (_, i) => ({
+    id: `uuid-${i}`,
+    name: `@cf/test/model-${i}`,
+    task: { name: "Text Generation" },
+  }));
+  const secondPage = [
+    { id: "uuid-last", name: "@cf/test/only-on-page-two", task: { name: "Text Generation" } },
+  ];
+
+  cf.intercept({
+    path: (p: string) => p.includes("/accounts/acct-123/ai/models/search") && /[?&]page=1\b/.test(p),
+    method: "GET",
+  }).reply(200, { success: true, result: firstPage });
+  cf.intercept({
+    path: (p: string) => p.includes("/accounts/acct-123/ai/models/search") && /[?&]page=2\b/.test(p),
+    method: "GET",
+  }).reply(200, { success: true, result: secondPage });
+
+  const models = await exec.fetchModels(
+    CREDS,
+    null,
+    "https://api.cloudflare.com/client/v4/accounts/{account}/ai/models/search"
+  );
+  const ids = (models ?? []).map((m) => m.id);
+  check("the second page is read too", ids.includes("@cf/test/only-on-page-two"), `${ids.length} models`);
+  check("and the first page is not lost", ids.includes("@cf/test/model-0"));
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

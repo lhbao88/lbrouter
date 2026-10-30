@@ -1,6 +1,6 @@
 import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
 import { BaseExecutor } from "./base.js";
-import { proxyFetch } from "../net/proxyFetch.js";
+import { fetchCloudflareCatalog } from "../services/cloudflareCatalog.js";
 
 /**
  * Cloudflare Workers AI.
@@ -94,61 +94,6 @@ export class CloudflareExecutor extends BaseExecutor {
     }
 
     const url = modelsUrl.replace("{account}", encodeURIComponent(parsed.accountId));
-    const response = await proxyFetch(
-      url,
-      {
-        method: "GET",
-        headers: { Authorization: `Bearer ${parsed.token}`, Accept: "application/json" },
-        signal: AbortSignal.timeout(30_000),
-      },
-      proxyConfig
-    );
-
-    if (!response.ok) {
-      const detail = (await response.text().catch(() => "")).slice(0, 200);
-      throw new Error(`Cloudflare model catalogue failed (HTTP ${response.status}): ${detail}`);
-    }
-
-    const payload = (await response.json()) as any;
-    // `result` for the account catalogue; `data` on the marketplace variant.
-    const rows: any[] = Array.isArray(payload) ? payload : payload?.result ?? payload?.data ?? [];
-
-    const models: ModelInfo[] = [];
-    const seen = new Set<string>();
-    for (const item of rows) {
-      const id = typeof item === "string" ? item : item?.name || item?.id;
-      if (typeof id !== "string" || !id || seen.has(id)) continue;
-      // Only chat-capable text models belong in a completions router; Workers AI
-      // lists embeddings, image and speech models beside them and picking one
-      // would fail every request.
-      if (!looksChatCapable(item)) continue;
-      seen.add(id);
-      models.push({ id, name: prettyName(id) });
-    }
-
-    return models.sort((a, b) => a.id.localeCompare(b.id));
+    return fetchCloudflareCatalog({ token: parsed.token, url }, proxyConfig);
   }
-}
-
-/**
- * Whether a catalogue row is a text-generation model.
- *
- * Cloudflare tags each entry with `task.name` (`Text Generation`, `Text
- * Embeddings`, `Text-to-Image`, ...). When the field is absent the id is used as
- * a fallback so an older response shape still yields the obvious chat ids.
- */
-function looksChatCapable(item: any): boolean {
-  if (!item || typeof item !== "object") return true;
-  const task = item?.task?.name ?? item?.task ?? item?.type;
-  if (typeof task === "string") {
-    return /text\s*generation|chat/i.test(task);
-  }
-  const id = String(item?.name ?? item?.id ?? "");
-  return !/embed|rerank|stable-diffusion|whisper|tts|bge|flux|aura|img|img2img|text-to/i.test(id);
-}
-
-/** `@cf/meta/llama-3.1-8b-instruct` → `llama 3.1 8b instruct`. */
-function prettyName(id: string): string {
-  const tail = id.replace(/^@[^/]+\//, "").replace(/[-_]/g, " ");
-  return tail.charAt(0).toUpperCase() + tail.slice(1);
 }
