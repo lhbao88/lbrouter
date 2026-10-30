@@ -2748,16 +2748,22 @@ function cachePriceHtml(model) {
 
 // ── Modal helpers ──────────────────────────────────────────────────────────
 
-function modal({ title, sub, fields, confirmLabel, onConfirm, wide, info }) {
+function modal({ title, sub, fields, confirmLabel, onConfirm, wide, info, icon, tone }) {
   const root = $("#modalRoot");
   // An "info" modal has nothing to cancel — it shows one dismissing button.
   const actions = info
     ? `<button type="submit" class="btn btn-primary">${esc(confirmLabel || "Close")}</button>`
     : `<button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
        <button type="submit" class="btn btn-primary">${esc(confirmLabel)}</button>`;
+  // An optional leading badge gives a status modal (error/notice) a focal point
+  // instead of a bare heading; `tone` colours the badge ring and glyph.
+  const badge = icon
+    ? `<div class="modal-badge modal-badge-${tone || "accent"}" aria-hidden="true">${icon}</div>`
+    : "";
   root.innerHTML = `
     <div class="modal-backdrop" id="modalBackdrop">
-      <div class="modal${wide ? " modal-wide" : ""}" role="dialog" aria-modal="true">
+      <div class="modal${wide ? " modal-wide" : ""}${icon ? " modal-status" : ""}" role="dialog" aria-modal="true">
+        ${badge}
         <h3>${esc(title)}</h3>
         ${sub ? `<p class="modal-sub">${esc(sub)}</p>` : ""}
         <form id="modalForm">${fields}<div class="modal-error" id="modalError"></div>
@@ -2770,6 +2776,31 @@ function modal({ title, sub, fields, confirmLabel, onConfirm, wide, info }) {
     e.preventDefault();
     $("#modalError").textContent = "";
     try { await onConfirm(); } catch (err) { $("#modalError").textContent = err.message; }
+  });
+}
+
+const ICON_ALERT = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="13"/><line x1="12" y1="16.5" x2="12" y2="16.6"/></svg>';
+
+/**
+ * A sign-in failure, shown as a proper modal rather than a bare server page.
+ *
+ * Reached from the OAuth callback's `#error=` fragment: the raw HTML page it used
+ * to render was a dead end, so the message now comes back to the SPA and is
+ * dressed like every other notice here.
+ */
+function showErrorModal(message) {
+  modal({
+    title: "Sign-in failed",
+    sub: message || "Something went wrong signing you in. Please try again.",
+    fields: "",
+    confirmLabel: "Try again",
+    info: true,
+    icon: ICON_ALERT,
+    tone: "danger",
+    onConfirm: async () => {
+      closeModal();
+      showAuth("login");
+    },
   });
 }
 
@@ -2789,6 +2820,16 @@ window.closeModal = closeModal;
     history.replaceState(null, "", location.pathname);
     onAuthenticated(token);
     return;
+  }
+
+  // A social login the server could not complete comes back as #error=<message>.
+  // Capture it now; it is shown in a modal further down, once the login screen is
+  // populated with social buttons and branding, rather than the raw page the
+  // callback used to render.
+  let oauthErrorMsg = "";
+  if (location.hash.startsWith("#error=")) {
+    oauthErrorMsg = decodeURIComponent(location.hash.slice("#error=".length));
+    history.replaceState(null, "", location.pathname);
   }
 
   // A payment provider sending the buyer back lands on /?payment=…; take that
@@ -2817,6 +2858,16 @@ window.closeModal = closeModal;
   setAuthMode(
     state.pendingReferral && state.meta?.referralEnabled && registrationEnabled() ? "register" : "login"
   );
+
+  // A failed social login: now that the login screen is fully built (social
+  // buttons, branding), open the notice modal over it.
+  if (oauthErrorMsg) {
+    state.authMode = "login";
+    setAuthMode("login");
+    showAuth("login");
+    showErrorModal(oauthErrorMsg);
+    return;
+  }
 
   // A password-reset email links to /#reset=<code> — open the reset screen with
   // the code prefilled rather than treating it as a login.

@@ -490,16 +490,20 @@ portal.get("/oauth/:provider/start", (c) => {
  * OAuth redirect target. Finishes the login, then bounces to the portal with the
  * session token in the URL fragment (`/app#token=…`), which the SPA reads and
  * stores. A fragment never reaches the server or the logs.
+ *
+ * Failures take the same route: a `#error=` fragment back to the portal, which
+ * shows it in a proper modal. Rendering a bare HTML page here was the ugliest
+ * thing in the flow — a dead end with one "return" link.
  */
 portal.get("/oauth/:provider/callback", async (c) => {
   const provider = c.req.param("provider") as OAuthProviderId;
-  if (provider !== "google" && provider !== "github") return c.html(errorPage("Unknown provider"));
+  if (provider !== "google" && provider !== "github") return oauthError(c, "Unknown sign-in provider.");
 
   const code = c.req.query("code");
   const state = c.req.query("state");
   const err = c.req.query("error_description") || c.req.query("error");
-  if (err) return c.html(errorPage(err));
-  if (!code || !state) return c.html(errorPage("Missing code or state"));
+  if (err) return oauthError(c, err);
+  if (!code || !state) return oauthError(c, "The sign-in response was incomplete. Please try again.");
 
   try {
     const profile = await completeLogin(provider, code, state);
@@ -511,24 +515,27 @@ portal.get("/oauth/:provider/callback", async (c) => {
       getUserByOAuth(provider, profile.providerUserId) ||
       (profile.email ? getUserByEmail(profile.email) : null);
     if (!returning && !registrationEnabled()) {
-      return c.html(errorPage(`New sign-ups are closed. ${signupDisabledNotice()}`));
+      return oauthError(c, `New sign-ups are closed. ${signupDisabledNotice()}`);
     }
     const user = findOrCreateOAuthUser(provider, profile.providerUserId, profile.email, profile.displayName);
-    if (user.disabled) return c.html(errorPage("This account is disabled."));
+    if (user.disabled) return oauthError(c, "This account has been disabled.");
     const token = issueToken(user);
     // Redirect with the token in the fragment; the portal app stores it and cleans the URL.
     return c.redirect(`${resolvedPublicUrl()}/#token=${encodeURIComponent(token)}`);
   } catch (error: any) {
-    return c.html(errorPage(error.message || "Sign-in failed"));
+    return oauthError(c, error.message || "Sign-in failed. Please try again.");
   }
 });
 
-function errorPage(message: string): string {
-  const safe = String(message).replace(/[<>&]/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[ch]!));
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Sign-in failed</title>
-<style>body{font-family:system-ui;background:#0b0d12;color:#e6e9ef;display:grid;place-items:center;height:100vh;margin:0}
-.card{max-width:28rem;padding:2rem;text-align:center}a{color:#7aa2ff}</style></head>
-<body><div class="card"><h1>Sign-in failed</h1><p>${safe}</p><p><a href="/app">Return to the portal</a></p></div></body></html>`;
+/**
+ * Bounce an OAuth failure back to the portal SPA, which renders it in a modal.
+ *
+ * The message rides in the URL fragment (never sent to the server or logged),
+ * and the portal clears it from the address bar as soon as it is shown.
+ */
+function oauthError(c: Context, message: string): Response {
+  const text = String(message || "Sign-in failed. Please try again.");
+  return c.redirect(`${resolvedPublicUrl()}/#error=${encodeURIComponent(text)}`);
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

@@ -794,6 +794,37 @@ for (const path of ["/docs", "/terms", "/privacy"]) {
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 22. A failed social login returns to the portal as an #error fragment, not a
+//     bare HTML page — the SPA renders it in a proper modal.
+// ────────────────────────────────────────────────────────────────────────────────
+
+function callbackRedirect(location: string): string {
+  // The callback 302s to the SPA with the message in the fragment. Assert on the
+  // Location header + decoded message rather than following the redirect (there
+  // is no browser here to run the SPA).
+  const loc = location;
+  const frag = loc.includes("#error=") ? decodeURIComponent(loc.slice(loc.indexOf("#error=") + 7)) : "";
+  return frag;
+}
+
+{
+  const misplaced = await app.request("/api/portal/oauth/google/callback");
+  check("a callback with no code/state is a redirect, not an HTML page", misplaced.status === 302, String(misplaced.status));
+  const loc = misplaced.headers.get("location") || "";
+  check("...to the portal with an #error fragment", loc.includes("#error="), loc);
+  check("...carrying a readable message", callbackRedirect(loc).length > 0 && !loc.includes("<html"), loc);
+
+  const denied = await app.request("/api/portal/oauth/github/callback?error=access_denied&error_description=User%20denied");
+  const deniedLoc = denied.headers.get("location") || "";
+  check("a provider error is bounced back too", denied.status === 302 && deniedLoc.includes("#error="), deniedLoc);
+  check("...with the provider's description", callbackRedirect(deniedLoc).includes("User denied"), deniedLoc);
+
+  const unknown = await app.request("/api/portal/oauth/facebook/callback?code=x&state=y");
+  const unknownLoc = unknown.headers.get("location") || "";
+  check("an unknown provider bounces back rather than 404ing the browser", unknown.status === 302 && unknownLoc.includes("#error="), unknownLoc);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 
 console.log(`\n${pass} passed, ${fail} failed`);
 // Close the DB handle before removing the dir, or Windows refuses to delete the
