@@ -1259,6 +1259,8 @@ export function getUsageByKey(userId: string, sinceHours = 24 * 30): any[] {
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
         COALESCE(SUM(
           CASE WHEN c.access = 'paid' THEN
             (u.promptTokens * c.priceInputPerMTokensMicros
@@ -1299,6 +1301,8 @@ export function getKeyUsageDetail(userId: string, keyId: string, limit = 100): a
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
         COALESCE(SUM(
           CASE WHEN c.access = 'paid' THEN
             (u.promptTokens * c.priceInputPerMTokensMicros
@@ -1314,7 +1318,8 @@ export function getKeyUsageDetail(userId: string, keyId: string, limit = 100): a
 
   const logs = db
     .prepare(`
-      SELECT ts, combo, model, status, latencyMs, promptTokens, completionTokens, error
+      SELECT ts, combo, model, status, latencyMs, promptTokens, completionTokens,
+             cacheReadTokens, cacheWriteTokens, error
       FROM usage WHERE apiKeyId = ? ORDER BY ts DESC LIMIT ?
     `)
     .all(keyId, safe);
@@ -1326,6 +1331,8 @@ export function getKeyUsageDetail(userId: string, keyId: string, limit = 100): a
       failures: totals?.failures ?? 0,
       promptTokens: totals?.promptTokens ?? 0,
       completionTokens: totals?.completionTokens ?? 0,
+      cacheReadTokens: totals?.cacheReadTokens ?? 0,
+      cacheWriteTokens: totals?.cacheWriteTokens ?? 0,
       spendMicros: Math.round(totals?.spendMicros ?? 0),
     },
     logs,

@@ -995,7 +995,15 @@ portal.get("/keys/usage", (c) => {
       lastUsedAt: r.lastUsedAt ?? null,
       requests: r.requests ?? 0,
       failures: r.failures ?? 0,
-      tokens: (r.promptTokens ?? 0) + (r.completionTokens ?? 0),
+      // Cache tokens count toward the total, matching the Usage tab's headline
+      // figure. Summing only prompt+completion made a key that read a large
+      // cached prefix look like it had used a fraction of what the tab showed —
+      // the same traffic, two very different numbers.
+      tokens:
+        (r.promptTokens ?? 0) +
+        (r.completionTokens ?? 0) +
+        (r.cacheReadTokens ?? 0) +
+        (r.cacheWriteTokens ?? 0),
       spendUsd: microsToUsd(r.spendMicros ?? 0),
     }))
   );
@@ -1021,6 +1029,8 @@ portal.get("/keys/:id/usage", (c) => {
       failures: detail.totals.failures,
       promptTokens: detail.totals.promptTokens,
       completionTokens: detail.totals.completionTokens,
+      cacheReadTokens: detail.totals.cacheReadTokens,
+      cacheWriteTokens: detail.totals.cacheWriteTokens,
       spendUsd: microsToUsd(detail.totals.spendMicros),
     },
     logs: detail.logs,

@@ -522,16 +522,29 @@ conn.prepare(`
   INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `).run("u3", new Date().toISOString(), "paid-test", "m", "p", "c1", 500, 300, 0, 0, keyId);
+// A row carrying prompt-cache tokens, whose total must fold into the key's
+// token figure the same way the Usage tab's headline does. Without this the
+// card and the tab disagreed: a key that read a large cached prefix showed a
+// fraction of the tokens the tab counted.
+conn.prepare(`
+  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, apiKeyId)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`).run("u4", new Date().toISOString(), "fleet-test", "m", "p", "c1", 200, 90, 200, 100, 7000, 300, keyId);
 
 const byKey = await (await portalReq("/keys/usage", {}, userToken)).json();
 const mine = byKey.find((r: any) => r.id === keyId);
-check("per-key rollup lists the key with its requests", mine?.requests === 3, `got ${mine?.requests}`);
-check("...counts tokens", mine?.tokens === 3500, `got ${mine?.tokens}`);
+check("per-key rollup lists the key with its requests", mine?.requests === 4, `got ${mine?.requests}`);
+check("...counts tokens including cache reads and writes", mine?.tokens === 3500 + 200 + 100 + 7000 + 300, `got ${mine?.tokens}`);
 check("...and prices only the paid combo", mine?.spendUsd === 0.009, `got ${mine?.spendUsd}`);
 
 const detail = await (await portalReq(`/keys/${keyId}/usage`, {}, userToken)).json();
 check("key detail totals count failures", detail.totals.failures === 1, `got ${detail.totals.failures}`);
-check("key detail logs the recent calls", detail.logs.length === 3);
+check("key detail logs the recent calls", detail.logs.length === 4);
+check(
+  "key detail exposes cache tokens for the same total",
+  detail.totals.cacheReadTokens === 7000 && detail.totals.cacheWriteTokens === 300,
+  `got ${detail.totals.cacheReadTokens}/${detail.totals.cacheWriteTokens}`
+);
 check("key detail never leaks the key hash", JSON.stringify(detail).includes("keyHash") === false);
 
 // Another user must not be able to read this key's detail.

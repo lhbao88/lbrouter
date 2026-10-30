@@ -1405,7 +1405,7 @@ function keyCard(k, usage) {
            without opening its detail view. -->
       <div class="key-stats">
         <div class="key-stat"><span>Requests</span><b>${num(usage?.requests ?? k.requestCount)}</b></div>
-        <div class="key-stat"><span>Tokens</span><b>${num(usage?.tokens ?? 0)}</b></div>
+        <div class="key-stat" title="All tokens billed: input, output, and prompt-cache reads/writes — the same total the Usage tab shows."><span>Tokens</span><b>${num(usage?.tokens ?? 0)}</b></div>
         <div class="key-stat"><span>Spend</span><b>${usd(usage?.spendUsd ?? 0)}</b></div>
         <div class="key-stat"><span>Last used</span><b title="${esc(k.lastUsedAt || "never")}">${relTime(k.lastUsedAt)}</b></div>
       </div>
@@ -1459,7 +1459,7 @@ window.openKeyDetail = async function (id) {
           <td class="muted">${relTime(l.ts)}</td>
           <td>${l.combo ? esc(catalogTitle(l.combo)) : `<span class="mono">${esc(l.model)}</span>`}</td>
           <td>${statusPill(l.status)}</td>
-          <td class="num">${num(l.promptTokens + l.completionTokens)}</td>
+          <td class="num">${num(tokenTotal(l))}</td>
           <td class="num">${num(l.latencyMs)}ms</td>
         </tr>`).join("")
     : `<tr><td colspan="5" class="muted" style="text-align:center;padding:1.4rem">No requests through this key yet.</td></tr>`;
@@ -1471,7 +1471,7 @@ window.openKeyDetail = async function (id) {
       <div class="stat-row">
         <div class="stat"><div class="stat-label">Requests</div><div class="stat-value">${num(t.requests)}</div></div>
         <div class="stat"><div class="stat-label">Failures</div><div class="stat-value">${num(t.failures)}</div></div>
-        <div class="stat"><div class="stat-label">Tokens</div><div class="stat-value">${num(t.promptTokens + t.completionTokens)}</div></div>
+        <div class="stat"><div class="stat-label">Tokens</div><div class="stat-value">${num(tokenTotal(t))}</div></div>
         <div class="stat"><div class="stat-label">Spend</div><div class="stat-value">${usd(t.spendUsd)}</div></div>
       </div>
       <div class="table-wrap" style="margin-top:1rem;max-height:22rem;overflow:auto">
