@@ -28,6 +28,7 @@ import {
   clearUsageLogs,
 } from "../store/repos.js";
 import type { ApiKeyPolicy } from "../store/repos.js";
+import { getLiveTraffic } from "../store/liveTraffic.js";
 import {
   describeSettings,
   getEffectiveSettings,
@@ -1722,6 +1723,19 @@ admin.get("/usage/summary", (c) => {
 });
 
 admin.delete("/usage", (c) => c.json({ deleted: clearUsageLogs() }));
+
+/**
+ * Live traffic for the Usage tab's animation: a small ring of the most recent
+ * request events, plus in-flight and rate counts.
+ *
+ * `since` is the previous poll's `cursor`, so a poller receives only events it
+ * has not drawn yet instead of the whole ring every couple of seconds.
+ */
+admin.get("/usage/live", (c) => {
+  const sinceParam = c.req.query("since");
+  const since = sinceParam !== undefined ? Number(sinceParam) : undefined;
+  return c.json(getLiveTraffic(Number.isFinite(since as number) ? (since as number) : undefined));
+});
 
 /** One-shot overview for the dashboard header. */
 admin.get("/stats", (c) => {

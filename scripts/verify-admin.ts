@@ -1544,6 +1544,50 @@ const collide = await req("/api/combos/admin-test-renamed", {
 check("renaming onto an existing combo is a 409", collide.status === 409, `got ${collide.status}`);
 
 // ────────────────────────────────────────────────────────────────────────────────
+// Live traffic — the Usage tab's animation feed
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  const liveStore = await import("../src/store/liveTraffic.js");
+  liveStore.resetLiveTraffic();
+
+  const first = await (await req("/api/usage/live")).json();
+  check("live traffic is empty before any request", Array.isArray(first?.events) && first.inFlight === 0);
+  const baselineCursor = first.cursor;
+
+  // An in-flight request appears at once, then settles with its outcome.
+  const seq = liveStore.beginLiveRequest({ provider: "openai", model: "gpt-x", combo: "@demo" });
+  const during = await (await req("/api/usage/live")).json();
+  check("an open request shows up as in flight", during.inFlight === 1);
+  const openEv = during.events.find((e: any) => e.inFlight);
+  check("...with its provider and model", openEv?.provider === "openai" && openEv?.model === "gpt-x");
+  check("...and its combo", openEv?.combo === "@demo");
+
+  liveStore.finishLiveRequest(seq, { status: 200, latencyMs: 123, tokens: 456 });
+  const after = await (await req(`/api/usage/live?since=${baselineCursor}`)).json();
+  const settled = after.events.find((e: any) => e.seq === seq);
+  check("the settled request is no longer in flight", settled?.inFlight === false);
+  check("...with its status and latency", settled?.status === 200 && settled?.latencyMs === 123);
+  check("...and its tokens", settled?.tokens === 456);
+  check("in-flight count drops once it settles", after.inFlight === 0);
+  check("recent rate counts the settled request", after.recentRate >= 1);
+
+  // The cursor lets a poller ask only for what it has not drawn yet.
+  const cursorNow = after.cursor;
+  liveStore.recordLiveEvent({ provider: "anthropic", model: "claude-x", status: 500, latencyMs: 80 });
+  const incremental = await (await req(`/api/usage/live?since=${cursorNow}`)).json();
+  check("since returns only newer events", incremental.events.length === 1 && incremental.events[0].provider === "anthropic");
+  check("a failed request is still a recorded event", incremental.events[0].status === 500);
+
+  // A bad `since` does not crash — it falls back to the whole ring.
+  const bad = await req("/api/usage/live?since=not-a-number");
+  const badBody = await bad.json();
+  check("a non-numeric since is tolerated", bad.status === 200 && Array.isArray(badBody.events));
+
+  liveStore.resetLiveTraffic();
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 // Cleanup
 // ────────────────────────────────────────────────────────────────────────────────
 

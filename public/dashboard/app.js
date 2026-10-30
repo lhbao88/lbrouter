@@ -194,6 +194,7 @@ function activateTab(name) {
   // The usage poll runs only while its tab is on screen, so every tab change
   // re-checks it — including the one that left Usage behind; see the function.
   syncUsageTicker();
+  syncLiveTrafficTicker();
 }
 
 document.querySelectorAll(".tab").forEach((tab) => {
@@ -3276,6 +3277,99 @@ function setUsageLive(on) {
  */
 document.addEventListener("visibilitychange", () => {
   syncUsageTicker({ immediate: !document.hidden });
+  syncLiveTrafficTicker({ immediate: !document.hidden });
+});
+
+// ── Live traffic animation ──────────────────────────────────────────────────
+
+/**
+ * The animated "Live traffic" card at the top of the Usage tab.
+ *
+ * It polls /api/usage/live on a short cadence (1s — fast enough to feel live,
+ * cheap because the server answers from an in-memory ring), feeds each batch to
+ * the canvas, and updates the in-flight counter. Like the usage ticker it only
+ * runs while the tab is on screen and the page is visible, so a tab left open
+ * overnight does not poll for nobody; and its render loop pauses with it so a
+ * hidden tab is not burning frames.
+ */
+const LIVE_TRAFFIC_MS = 1000;
+let liveTrafficTimer = null;
+let liveTrafficCursor = -1;
+
+function liveTrafficTabIsOpen() {
+  return document.getElementById("tab-usage")?.classList.contains("active") === true;
+}
+
+function syncLiveTrafficTicker({ immediate = false } = {}) {
+  const shouldRun = liveTrafficTabIsOpen() && !document.hidden && !!window.LiveTraffic;
+
+  clearInterval(liveTrafficTimer);
+  liveTrafficTimer = null;
+
+  if (!shouldRun) {
+    if (window.LiveTraffic) window.LiveTraffic.stop();
+    return;
+  }
+
+  if (window.LiveTraffic && !window.LiveTraffic.mounted) {
+    window.LiveTraffic.mount();
+    // A first fetch backfills the ring, so the view is not empty on open.
+    liveTrafficCursor = -1;
+  }
+  if (window.LiveTraffic) window.LiveTraffic.start();
+
+  if (immediate) pollLiveTraffic();
+  liveTrafficTimer = setInterval(pollLiveTraffic, LIVE_TRAFFIC_MS);
+}
+
+async function pollLiveTraffic() {
+  if (!liveTrafficTabIsOpen() || document.hidden) return syncLiveTrafficTicker();
+  try {
+    const since = liveTrafficCursor >= 0 ? `?since=${liveTrafficCursor}` : "";
+    const snapshot = await apiGet(`/usage/live${since}`);
+    liveTrafficCursor = snapshot.cursor;
+    if (window.LiveTraffic) {
+      window.LiveTraffic.ingest(snapshot.events, snapshot);
+      updateLiveTrafficBadge(snapshot.inFlight);
+    }
+  } catch (error) {
+    // A background poll that fails stays quiet; the ticker keeps trying, and a
+    // real auth failure is already handled centrally by api().
+    if (error.message !== "Unauthorized") {
+      // Stop on a hard error rather than hammering a broken endpoint.
+      clearInterval(liveTrafficTimer);
+      liveTrafficTimer = null;
+      if (window.LiveTraffic) window.LiveTraffic.stop();
+    }
+  }
+}
+
+function updateLiveTrafficBadge(inFlight) {
+  const countEl = document.getElementById("liveTrafficCount");
+  if (countEl) countEl.textContent = String(inFlight ?? 0);
+  const badge = document.getElementById("liveTrafficInline");
+  if (badge) badge.classList.toggle("on", (inFlight ?? 0) > 0);
+  const empty = document.getElementById("liveTrafficEmpty");
+  if (empty) {
+    // Hide the placeholder once anything has been drawn or is in flight.
+    const anyActivity = (inFlight ?? 0) > 0 || (window.LiveTraffic && window.LiveTraffic.particleCount > 0);
+    empty.classList.toggle("hidden", !!anyActivity);
+  }
+}
+
+/** Clicking the in-flight badge toggles the animation on or off. */
+document.addEventListener("click", (e) => {
+  const badge = e.target.closest && e.target.closest("#liveTrafficInline");
+  if (!badge) return;
+  if (liveTrafficTimer) {
+    clearInterval(liveTrafficTimer);
+    liveTrafficTimer = null;
+    if (window.LiveTraffic) window.LiveTraffic.stop();
+    Toast.show("Live traffic paused.", "info", 2000);
+  } else {
+    syncLiveTrafficTicker({ immediate: true });
+    Toast.show("Live traffic on.", "info", 2000);
+  }
 });
 
 async function loadUsage({ silent = false } = {}) {

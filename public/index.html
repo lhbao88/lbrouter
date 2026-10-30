@@ -210,6 +210,24 @@
         </div>
       </div>
       <div id="usageSummary" class="usage-summary"></div>
+
+      <!-- Live traffic: an animated canvas of requests leaving the hub. -->
+      <div class="live-traffic" id="liveTraffic">
+        <div class="live-traffic-head">
+          <div class="live-traffic-title">Live traffic</div>
+          <div class="live-traffic-status">
+            <button type="button" class="live-traffic-badge" id="liveTrafficInline" title="Toggle the live view">
+              <span class="live-dot" aria-hidden="true"></span>
+              <span id="liveTrafficCount">0</span> in flight
+            </button>
+          </div>
+        </div>
+        <div class="live-traffic-stage">
+          <canvas id="liveTrafficCanvas"></canvas>
+          <div class="live-traffic-empty" id="liveTrafficEmpty">Waiting for traffic — requests will appear here as they arrive.</div>
+        </div>
+      </div>
+
       <div id="usageBreakdown" class="usage-breakdown"></div>
       <div id="usageList"></div>
     </section>
@@ -220,6 +238,7 @@
 
 <script src="/i18n.js"></script>
 <script src="/dashboard/modal.js"></script>
+<script src="/dashboard/liveTraffic.js"></script>
 <script src="/dashboard/app.js"></script>
 </body>
 </html>

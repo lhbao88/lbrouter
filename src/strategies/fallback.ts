@@ -18,6 +18,7 @@ import {
   type FallbackScope,
 } from "./errors.js";
 import { updateConnection, logUsage, recordConnectionResult, getConnectionById } from "../store/repos.js";
+import { beginLiveRequest, finishLiveRequest } from "../store/liveTraffic.js";
 import { ensureFreshConnection, OAuthRefreshError } from "../oauth/refresh.js";
 import { getSettings } from "../settings.js";
 import { conversationKey, preferAffineGroups, rememberAffine, forgetAffine } from "./affinity.js";
@@ -141,6 +142,18 @@ export async function executeFallback(
     const affinityKey = keyFor(target);
     const startTime = Date.now();
 
+    /**
+     * A pulse on the live-traffic view the moment a request begins, settled
+     * when it ends. This is per *attempt* (one upstream call), which is what the
+     * animation should show — a combo that fails over visibly tries again. The
+     * completion is folded in by `record` below.
+     */
+    const liveSeq = beginLiveRequest({
+      provider: target.address ? target.address.split("/")[0] : target.provider,
+      model: targetLabel(target),
+      combo,
+    });
+
     const record = (
       status: number,
       latencyMs: number,
@@ -187,6 +200,12 @@ export async function executeFallback(
         // A client abort leaves health untouched: the upstream did its job.
         ok: ok || opts?.blameUpstream === false,
         latencyMs,
+      });
+      // Settle the live pulse so the view shows this attempt as finished.
+      finishLiveRequest(liveSeq, {
+        status,
+        latencyMs,
+        tokens: (usage?.promptTokens ?? 0) + (usage?.completionTokens ?? 0),
       });
     };
 
