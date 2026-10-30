@@ -446,10 +446,44 @@ function renderSocial() {
   }
 }
 
+/** Whether the admin has closed new sign-ups, per the last /meta we loaded. */
+function registrationEnabled() {
+  return state.meta?.registrationEnabled !== false;
+}
+
+/** The operator's "sign-ups are closed" wording, or a sensible default. */
+function signupClosedMessage() {
+  return state.meta?.registrationDisabledMessage || "Registration is temporarily disabled. Please check back later.";
+}
+
+/**
+ * Explain that registration is closed. Shown instead of the register form, or
+ * from the server's refusal on the rare chance the flag changed mid-session.
+ */
+function showRegistrationClosed() {
+  modal({
+    title: "Sign-ups are closed",
+    sub: signupClosedMessage(),
+    fields: "",
+    confirmLabel: "Sign in",
+    info: true,
+    onConfirm: async () => {
+      closeModal();
+      showAuth("login");
+    },
+  });
+}
+
 function showAuth(mode) {
   $("#landing")?.classList.add("hidden");
   $("#auth").classList.remove("hidden");
   $("#app").classList.add("hidden");
+  // With sign-ups closed, there is no register screen to show — say why instead.
+  if (mode === "register" && !registrationEnabled()) {
+    showAuth("login");
+    showRegistrationClosed();
+    return;
+  }
   if (mode === "login" || mode === "register") setAuthMode(mode);
 }
 window.showAuth = showAuth;
@@ -889,6 +923,11 @@ function setAuthMode(mode) {
   $("#nameField").hidden = !register;
   $("#switchPrompt").textContent = register ? "Already have an account?" : "New here?";
   $("#authToggle").textContent = register ? "Sign in" : "Create an account";
+  // When sign-ups are closed there is no account to create, so drop the toggle
+  // and the "New here?" prompt entirely rather than dangle a dead link.
+  const signupOpen = registrationEnabled();
+  $("#authToggle").hidden = !register && !signupOpen;
+  $("#switchPrompt").hidden = !register && !signupOpen;
   $("#authPassword").autocomplete = register ? "new-password" : "current-password";
   // Forgot-password and remember-me only make sense on the sign-in view.
   const authRow = document.querySelector(".auth-row");
@@ -899,7 +938,13 @@ function setAuthMode(mode) {
   $("#authError").textContent = "";
 }
 
-$("#authToggle").addEventListener("click", () => setAuthMode(state.authMode === "login" ? "register" : "login"));
+$("#authToggle").addEventListener("click", () => {
+  if (state.authMode === "login" && !registrationEnabled()) {
+    showRegistrationClosed();
+    return;
+  }
+  setAuthMode(state.authMode === "login" ? "register" : "login");
+});
 
 $("#forgotLink").addEventListener("click", () => openForgotPassword());
 
@@ -927,6 +972,9 @@ $("#authForm").addEventListener("submit", async (e) => {
   } catch (err) {
     // A login blocked purely for lack of verification: offer the code screen.
     if (err.verificationRequired) { openVerify(email, remember); return; }
+    // The server refused because sign-ups were closed after the page loaded:
+    // explain with the modal instead of a bare inline error.
+    if (err.registrationDisabled) { showRegistrationClosed(); return; }
     $("#authError").textContent = err.message;
   }
 });
@@ -2764,8 +2812,11 @@ window.closeModal = closeModal;
   // Fill the sign-in aside's sample curl with the real domain even before login,
   // and learn whether referral is on (for the register-view note).
   await loadMeta();
-  // A captured referral code opens the register view straight away.
-  setAuthMode(state.pendingReferral && state.meta?.referralEnabled ? "register" : "login");
+  // A captured referral code opens the register view straight away — unless the
+  // admin has closed sign-ups, in which case there is nothing to open.
+  setAuthMode(
+    state.pendingReferral && state.meta?.referralEnabled && registrationEnabled() ? "register" : "login"
+  );
 
   // A password-reset email links to /#reset=<code> — open the reset screen with
   // the code prefilled rather than treating it as a login.
@@ -2788,7 +2839,7 @@ window.closeModal = closeModal;
     // order is waiting on the Wallet tab after sign-in.
     showAuth("login");
     toast("Sign in to see whether your payment went through.");
-  } else if (state.pendingReferral && state.meta?.referralEnabled) {
+  } else if (state.pendingReferral && state.meta?.referralEnabled && registrationEnabled()) {
     // An invite link jumps straight to sign-up rather than the landing.
     showAuth("register");
   } else {

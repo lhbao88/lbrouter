@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice } from "../settings.js";
 import { trustProxy } from "../config.js";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -38,6 +38,7 @@ import {
   createUser,
   updateUser,
   findOrCreateOAuthUser,
+  getUserByOAuth,
   getWallet,
   adjustWallet,
   getTransactions,
@@ -250,6 +251,10 @@ portal.get("/meta", (c) => {
     referralEnabled: referral.enabled,
     referralRefereeRewardUsd: referral.refereeRewardUsd,
     referralReferrerRewardUsd: referral.referrerRewardUsd,
+    // So the portal hides the sign-up path when the admin has closed it, rather
+    // than letting a visitor fill a form that the server will refuse.
+    registrationEnabled: registrationEnabled(),
+    registrationDisabledMessage: signupDisabledNotice(),
     social: availableProviders(),
   });
 });
@@ -280,6 +285,11 @@ portal.get("/pricing", (c) => {
 portal.post("/register", async (c) => {
   const limited = rateLimit(c, registerLimiter);
   if (limited) return limited;
+  // Closed registration: refuse before touching the body, and flag it so the
+  // portal can show the "sign-ups are off" modal rather than a bare error.
+  if (!registrationEnabled()) {
+    return c.json({ error: signupDisabledNotice(), registrationDisabled: true }, 403);
+  }
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
@@ -493,6 +503,16 @@ portal.get("/oauth/:provider/callback", async (c) => {
 
   try {
     const profile = await completeLogin(provider, code, state);
+    // Registration can be closed only to NEW accounts: an existing account signs
+    // in as usual, and one linked to a known email is not "new" either. Only when
+    // the callback would create a fresh account do we turn the visitor away —
+    // otherwise an operator who closes sign-ups would lock existing social users out.
+    const returning =
+      getUserByOAuth(provider, profile.providerUserId) ||
+      (profile.email ? getUserByEmail(profile.email) : null);
+    if (!returning && !registrationEnabled()) {
+      return c.html(errorPage(`New sign-ups are closed. ${signupDisabledNotice()}`));
+    }
     const user = findOrCreateOAuthUser(provider, profile.providerUserId, profile.email, profile.displayName);
     if (user.disabled) return c.html(errorPage("This account is disabled."));
     const token = issueToken(user);

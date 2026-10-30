@@ -351,6 +351,19 @@ export function countAdmins(): number {
 // ────────────────────────────────────────────────────────────────────────────────
 
 /**
+ * The account already linked to a social identity, or null.
+ *
+ * Used to tell an ordinary social *sign-in* from a *sign-up* — so a closed
+ * registration can still let existing users back in.
+ */
+export function getUserByOAuth(provider: OAuthProviderId, providerUserId: string): User | null {
+  const row = getDb()
+    .prepare("SELECT userId FROM user_oauth WHERE provider = ? AND providerUserId = ?")
+    .get(provider, providerUserId) as any;
+  return row ? getUserById(row.userId) : null;
+}
+
+/**
  * Find the user behind a social identity, or link/create one.
  *
  * Order matters: an existing link wins; otherwise, if the social email matches a

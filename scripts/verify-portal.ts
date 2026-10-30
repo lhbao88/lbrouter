@@ -731,6 +731,63 @@ let meterKeyId = "";
 
 check("public /pricing needs no auth", (await portalReq("/pricing")).status === 200);
 check("meta carries brand + social", typeof (await (await portalReq("/meta")).json()).brandName === "string");
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 21. Admin can close new sign-ups, and it takes effect without a restart
+// ────────────────────────────────────────────────────────────────────────────────
+
+check("meta reports registration open by default", (await (await portalReq("/meta")).json()).registrationEnabled === true);
+
+// A known account created while open, so the "existing users still sign in"
+// check is not affected by the password-reset flows run earlier in this file.
+const keepEmail = "existing@example.com";
+const keepPassword = "hunter2hunter2";
+check(
+  "a baseline account registers while open",
+  (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: keepEmail, password: keepPassword }) })).status === 201
+);
+
+const closed = await adminReq("/settings", {
+  method: "PATCH",
+  body: JSON.stringify({ signupEnabled: false, signupDisabledMessage: "Doors are closed for maintenance." }),
+});
+check("admin can disable signup", closed.status === 200);
+
+const closedMeta = await (await portalReq("/meta")).json();
+check("meta reports registration closed", closedMeta.registrationEnabled === false);
+check("meta carries the operator's message", closedMeta.registrationDisabledMessage === "Doors are closed for maintenance.");
+
+const blocked = await portalReq("/register", {
+  method: "POST",
+  body: JSON.stringify({ email: "latecomer@example.com", password: "hunter2hunter2" }),
+});
+const blockedBody = await blocked.json();
+check("register is refused while closed", blocked.status === 403, `got ${blocked.status}`);
+check("refusal is flagged for the modal", blockedBody.registrationDisabled === true);
+check("refusal carries no account", !blockedBody.token && !blockedBody.user);
+check("the sign-up did not create an account", userRepos.getUserByEmail("latecomer@example.com") === null);
+
+// Existing accounts still sign in — closing sign-ups must not lock anyone out.
+check(
+  "an existing account can still sign in while closed",
+  (await portalReq("/login", { method: "POST", body: JSON.stringify({ email: keepEmail, password: keepPassword }) })).status === 200
+);
+
+// The default message is used when the operator leaves the field blank.
+await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ signupDisabledMessage: "" }) });
+const blankMsg = await (await portalReq("/meta")).json();
+check(
+  "...and a blank message falls back to a default",
+  typeof blankMsg.registrationDisabledMessage === "string" && blankMsg.registrationDisabledMessage.length > 0
+);
+
+// Re-open so later sections (which register fresh accounts) keep working.
+await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ signupEnabled: true }) });
+check("admin can re-open signup", (await (await portalReq("/meta")).json()).registrationEnabled === true);
+check(
+  "...and registration works again",
+  (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "reopened@example.com", password: "hunter2hunter2" }) })).status === 201
+);
 for (const path of ["/docs", "/terms", "/privacy"]) {
   const res = await app.request(path);
   check(`${path} serves an HTML page`, res.status === 200 && (await res.text()).includes("<html"));

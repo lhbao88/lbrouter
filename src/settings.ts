@@ -150,6 +150,23 @@ export const SETTING_DEFS: SettingDef[] = [
 
   // ── User portal: signups & social login ─────────────────────────────────────
   {
+    key: "signupEnabled",
+    label: "Allow new sign-ups",
+    help: "When off, new visitors cannot create an account: the register form is blocked and the sign-up link is replaced with a notice. Existing accounts can still sign in, including with Google/GitHub.",
+    type: "boolean",
+    default: true,
+    group: "User portal",
+  },
+  {
+    key: "signupDisabledMessage",
+    label: "Sign-up closed notice",
+    help: "The message shown to a visitor who tries to register while sign-ups are off. Leave blank for the default wording.",
+    type: "string",
+    default: "",
+    placeholder: "Registration is temporarily disabled. Please check back later.",
+    group: "User portal",
+  },
+  {
     key: "signupGrantUsd",
     label: "Signup credit",
     help: "Credit (USD) given to a brand-new account, so it can try a paid model before a top-up. 0 means no signup bonus.",
@@ -468,6 +485,8 @@ export interface Settings {
   promptCacheFirstTurn: boolean;
   cacheAffinityTtlSeconds: number;
   cacheAffinityMaxEntries: number;
+  signupEnabled: boolean;
+  signupDisabledMessage: string;
   signupGrantUsd: number;
   defaultUserRpmLimit: number;
   referralEnabled: boolean;
@@ -609,6 +628,8 @@ export function getSettings(): Settings {
     promptCacheFirstTurn: readBoolean("promptCacheFirstTurn"),
     cacheAffinityTtlSeconds: readNumber("cacheAffinityTtlSeconds"),
     cacheAffinityMaxEntries: readNumber("cacheAffinityMaxEntries"),
+    signupEnabled: readBoolean("signupEnabled"),
+    signupDisabledMessage: readString("signupDisabledMessage"),
     signupGrantUsd: readNumber("signupGrantUsd"),
     defaultUserRpmLimit: readNumber("defaultUserRpmLimit"),
     referralEnabled: readBoolean("referralEnabled"),
@@ -771,6 +792,17 @@ export function defaultUserRpmLimit(): number | null {
 /** Whether new email/password accounts must verify their address before sign-in. */
 export function requireEmailVerification(): boolean {
   return getSettings().requireEmailVerification;
+}
+
+/** Whether a visitor may create a new account. Off closes registration only — existing users still sign in. */
+export function registrationEnabled(): boolean {
+  return getSettings().signupEnabled;
+}
+
+/** The message shown to a visitor who tries to register while sign-ups are off. */
+export function signupDisabledNotice(): string {
+  const stored = getSettings().signupDisabledMessage?.trim();
+  return stored || "Registration is temporarily disabled. Please check back later.";
 }
 
 /** The brand name shown in emails and on the portal. */
