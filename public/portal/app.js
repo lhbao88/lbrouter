@@ -164,7 +164,7 @@ async function loadMeta() {
 /**
  * Fill the sign-in aside's sample curl with the real base URL, so a signed-out
  * visitor sees the actual domain rather than the "https://…" placeholder. Uses
- * the same @deepseek-v4.1-flash example model as the placeholder.
+ * the same deepseek-v4.1-flash example model as the placeholder.
  */
 function updateAsideCode() {
   const base = state.meta?.baseUrl || `${location.origin}/v1`;
@@ -173,14 +173,14 @@ function updateAsideCode() {
     aside.textContent =
       `curl ${base}/chat/completions \\\n` +
       `  -H "Authorization: Bearer br_…" \\\n` +
-      `  -d '{"model":"@deepseek-v4.1-flash","messages":[…]}'`;
+      `  -d '{"model":"deepseek-v4.1-flash","messages":[…]}'`;
   }
   const landing = document.getElementById("landingCode");
   if (landing) {
     landing.textContent =
       `curl ${base}/chat/completions \\\n` +
       `  -H "Authorization: Bearer br_…" \\\n` +
-      `  -d '{"model":"@deepseek-v4.1-flash",\n` +
+      `  -d '{"model":"deepseek-v4.1-flash",\n` +
       `       "messages":[{"role":"user",\n` +
       `                    "content":"Hello"}]}'`;
   }
@@ -1249,7 +1249,7 @@ async function renderOverview(target) {
 
   const firstKey = keys[0];
   const base = state.meta?.baseUrl || `${location.origin}/v1`;
-  const model = catalog[0]?.comboName ? `@${catalog[0].comboName}` : "@deepseek-v4.1-flash";
+  const model = catalog[0]?.comboName ? catalog[0].comboName : "deepseek-v4.1-flash";
   const keyToken = firstKey ? firstKey.keyPreview : "br_…";
 
   const u = m.usage.last24;
@@ -1783,7 +1783,7 @@ async function renderCatalog(target) {
           <div class="model-call">
             <span class="model-call-label">Model id</span>
             <button class="model-call-id" onclick="copyModelId(this, '${esc(c.comboName)}')" title="Copy the id to use in a request">
-              <code>@${esc(c.comboName)}</code>
+              <code>${esc(c.comboName)}</code>
               <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V3.6a1.6 1.6 0 0 0-1.6-1.6H3.6A1.6 1.6 0 0 0 2 3.6v5.3a1.6 1.6 0 0 0 1.6 1.6h1.9"/></svg>
             </button>
           </div>` : ""}
@@ -1812,9 +1812,16 @@ async function renderCatalog(target) {
  * belongs there rather than making them switch tabs and find it again in a
  * dropdown.
  */
-/** Copy a model id, since it is the string a client actually sends. */
+/**
+ * Copy a model id, since it is the string a client actually sends.
+ *
+ * The id is copied bare (no `@`): the router resolves a bare name to its combo
+ * just as it does the `@name` form (see verify-gateway "a combo resolves without
+ * the @ sigil"), so the user gets the cleaner string that also matches every
+ * OpenAI-style client's model field without a leading sigil to trip over.
+ */
 window.copyModelId = async function (btn, comboName) {
-  const id = `@${comboName}`;
+  const id = comboName;
   try {
     await navigator.clipboard.writeText(id);
     toast(`Copied ${id}`);

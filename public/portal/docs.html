@@ -56,7 +56,7 @@
 
   <main class="doc-body">
     <h1>Documentation</h1>
-    <p>lbrouter is an OpenAI-, Anthropic- and Responses-compatible gateway. Point any existing client at it, use one of your API keys, and call a shared model by its <code>@name</code>.</p>
+    <p>lbrouter is an OpenAI-, Anthropic- and Responses-compatible gateway. Point any existing client at it, use one of your API keys, and call a shared model by its <code>name</code>.</p>
 
     <div class="doc-banner">
       <span class="doc-banner-icon" aria-hidden="true">
@@ -93,7 +93,7 @@
     <pre class="doc-code" id="openaiExample">curl BASE/chat/completions \
   -H "Authorization: Bearer br_your_key" \
   -H "Content-Type: application/json" \
-  -d '{"model":"@deepseek-v4.1-flash","messages":[{"role":"user","content":"Hello"}]}'</pre>
+  -d '{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"Hello"}]}'</pre>
 
     <h2 id="anthropic">4. Anthropic Messages</h2>
     <p>The Anthropic wire format is served on its own path, so the Anthropic SDKs and Claude-style clients work unchanged:</p>
@@ -101,14 +101,14 @@
   -H "x-api-key: br_your_key" \
   -H "anthropic-version: 2023-06-01" \
   -H "Content-Type: application/json" \
-  -d '{"model":"@deepseek-v4.1-flash","max_tokens":256,"messages":[{"role":"user","content":"Hello"}]}'</pre>
+  -d '{"model":"deepseek-v4.1-flash","max_tokens":256,"messages":[{"role":"user","content":"Hello"}]}'</pre>
 
     <h2 id="responses">5. Responses API</h2>
     <p>The newer OpenAI Responses shape is served on <code>BASE/responses</code>, for clients that use it:</p>
     <pre class="doc-code" id="responsesExample">curl BASE/responses \
   -H "Authorization: Bearer br_your_key" \
   -H "Content-Type: application/json" \
-  -d '{"model":"@deepseek-v4.1-flash","input":"Hello"}'</pre>
+  -d '{"model":"deepseek-v4.1-flash","input":"Hello"}'</pre>
 
     <h2 id="sdk">6. Client SDKs</h2>
     <p>Because the request shapes are unchanged, the official SDKs work as they are — only the base URL and key differ:</p>
@@ -116,7 +116,7 @@
 
 client = OpenAI(base_url="BASE", api_key="br_your_key")
 resp = client.chat.completions.create(
-    model="@deepseek-v4.1-flash",
+    model="deepseek-v4.1-flash",
     messages=[{"role": "user", "content": "Hello"}],
 )
 print(resp.choices[0].message.content)</pre>
@@ -124,9 +124,9 @@ print(resp.choices[0].message.content)</pre>
 
     <h2 id="models">7. Model names</h2>
     <ul>
-      <li><code>@name</code> — a shared model combo published by the maintainer. The <b>Models</b> tab lists them, with per-token prices.</li>
+      <li><code>name</code> — a shared model combo published by the maintainer. The <b>Models</b> tab lists them, with per-token prices.</li>
       <li><code>GET BASE/models</code> — lists everything your key is allowed to call, in the OpenAI list format.</li>
-      <li>A combo may route across several providers with failover, so the same <code>@name</code> can be answered by different upstream models over time.</li>
+      <li>A combo may route across several providers with failover, so the same <code>name</code> can be answered by different upstream models over time.</li>
     </ul>
 
     <h2 id="streaming">8. Streaming</h2>
