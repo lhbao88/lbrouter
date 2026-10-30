@@ -11,6 +11,11 @@ const state = {
   // Free-text filter for the provider grid. In-memory only: it is a view of the
   // list already fetched, so it needs no persistence and resets on reload.
   connectionsSearch: "",
+  // Users tab: free-text search + a status filter and sort order, all applied in
+  // memory to the list already fetched. In-memory only, like the provider grid.
+  usersSearch: "",
+  usersFilter: "all", // all | active | disabled | admin | balance | noemail
+  usersSort: "newest", // newest | oldest | balance | name
   combos: [],
   // Recent per-combo activity (sparkline + TPS), keyed by combo name. Fetched
   // alongside the combo list; empty until the first refresh returns.
@@ -3849,36 +3854,136 @@ async function loadUsers() {
   renderUsers();
 }
 
+/** Does a user match the free-text search (name, email, or id)? */
+function userMatchesSearch(u, term) {
+  if (!term) return true;
+  const hay = `${u.displayName || ""} ${u.email || ""} ${u.id}`.toLowerCase();
+  return hay.includes(term);
+}
+
+/** Does a user match the active status/sort filter? */
+function userMatchesFilter(u, filter) {
+  switch (filter) {
+    case "active": return !u.disabled;
+    case "disabled": return Boolean(u.disabled);
+    case "admin": return u.role === "admin";
+    case "balance": return (u.balanceUsd || 0) > 0;
+    case "noemail": return !u.email;
+    default: return true;
+  }
+}
+
+/** Apply the users search + filter + sort to the fetched list. */
+function visibleUsers() {
+  const term = state.usersSearch;
+  const filter = state.usersFilter;
+  const list = usersState.filter((u) => userMatchesSearch(u, term) && userMatchesFilter(u, filter));
+  const dir = state.usersSort;
+  return list.sort((a, b) => {
+    switch (dir) {
+      case "oldest": return new Date(a.createdAt) - new Date(b.createdAt);
+      case "balance": return (b.balanceUsd || 0) - (a.balanceUsd || 0);
+      case "name":
+        return (a.displayName || a.email || "").localeCompare(b.displayName || b.email || "");
+      default: return new Date(b.createdAt) - new Date(a.createdAt); // newest
+    }
+  });
+}
+
+function setUsersSearch(v) { state.usersSearch = String(v || "").trim().toLowerCase(); renderUsers(); }
+function setUsersFilter(v) { state.usersFilter = v; renderUsers(); }
+function setUsersSort(v) { state.usersSort = v; renderUsers(); }
+function clearUsersSearch() {
+  state.usersSearch = "";
+  const input = document.getElementById("usersSearch");
+  if (input) input.value = "";
+  renderUsers();
+}
+
 function renderUsers() {
   const host = document.getElementById("usersList");
   if (!usersState.length) {
     host.innerHTML = `<div class="empty-state"><h3>No portal accounts yet</h3><p>Users appear here once they register at <span class="mono">/app</span>.</p></div>`;
     return;
   }
+
   const withEmail = usersState.filter((u) => u.email).length;
+  const visible = visibleUsers();
+  const admins = usersState.filter((u) => u.role === "admin").length;
+  const disabled = usersState.filter((u) => u.disabled).length;
+
+  const toolbar = `
+    <div class="users-toolbar">
+      <div class="users-toolbar-left">
+        <input type="search" id="usersSearch" class="provider-search" placeholder="Search name, email, id..."
+          aria-label="Search users" value="${Modal.escape(state.usersSearch)}" oninput="setUsersSearch(this.value)">
+        <select id="usersFilter" aria-label="Filter users" onchange="setUsersFilter(this.value)">
+          <option value="all"${state.usersFilter === "all" ? " selected" : ""}>All users (${usersState.length})</option>
+          <option value="active"${state.usersFilter === "active" ? " selected" : ""}>Active</option>
+          <option value="disabled"${state.usersFilter === "disabled" ? " selected" : ""}>Disabled${disabled ? ` (${disabled})` : ""}</option>
+          <option value="admin"${state.usersFilter === "admin" ? " selected" : ""}>Admins${admins ? ` (${admins})` : ""}</option>
+          <option value="balance"${state.usersFilter === "balance" ? " selected" : ""}>Has balance</option>
+          <option value="noemail"${state.usersFilter === "noemail" ? " selected" : ""}>No email</option>
+        </select>
+        <select id="usersSort" aria-label="Sort users" onchange="setUsersSort(this.value)">
+          <option value="newest"${state.usersSort === "newest" ? " selected" : ""}>Sort: Newest first</option>
+          <option value="oldest"${state.usersSort === "oldest" ? " selected" : ""}>Sort: Oldest first</option>
+          <option value="balance"${state.usersSort === "balance" ? " selected" : ""}>Sort: Balance (high)</option>
+          <option value="name"${state.usersSort === "name" ? " selected" : ""}>Sort: Name (A–Z)</option>
+        </select>
+      </div>
+      <button class="btn btn-secondary" onclick="composeEmail()" ${withEmail ? "" : "disabled"}>Email all</button>
+    </div>`;
+
+  if (!visible.length) {
+    const why = state.usersSearch || state.usersFilter !== "all";
+    host.innerHTML = toolbar + `<div class="empty">
+      <h3>No users match</h3>
+      <p>${why ? "Try another search or filter." : "No portal accounts yet."}</p>
+      ${why ? `<button class="btn btn-secondary btn-sm" onclick="clearUsersSearch()">Clear search</button>` : ""}
+    </div>`;
+    return;
+  }
+
+  const rows = visible.map((u) => {
+    const name = u.displayName || u.email || "User";
+    const initial = (name.trim()[0] || "?").toUpperCase();
+    const badges = [
+      u.role === "admin" ? '<span class="badge badge-info">admin</span>' : "",
+      u.disabled ? '<span class="badge badge-warn">disabled</span>' : "",
+    ].join("");
+    return `
+      <tr>
+        <td class="users-cell-name">
+          <div class="users-name">
+            <span class="users-avatar" aria-hidden="true">${Modal.escape(initial)}</span>
+            <div>
+              <div class="users-name-main">${Modal.escape(name)} ${badges}</div>
+              <div class="users-name-mail">${Modal.escape(u.email || "no email (social login)")}</div>
+            </div>
+          </div>
+        </td>
+        <td class="num">$${(u.balanceUsd || 0).toFixed(2)}</td>
+        <td class="mono users-joined">${new Date(u.createdAt).toLocaleDateString()}</td>
+        <td class="users-cell-actions">
+          ${u.email ? `<button class="btn btn-sm btn-ghost" onclick="composeEmail('${Modal.escape(u.id)}')">Email</button>` : ""}
+          <button class="btn btn-sm btn-primary" onclick="topUpUser('${Modal.escape(u.id)}')">Add credit</button>
+          <button class="btn btn-sm" onclick="editUser('${Modal.escape(u.id)}')">Manage</button>
+        </td>
+      </tr>`;
+  }).join("");
+
   host.innerHTML = `
-    <div class="panel-actions" style="margin-bottom:14px">
-      <button class="btn btn-secondary" onclick="composeEmail()" ${withEmail ? "" : "disabled"}>Email users</button>
-    </div>` + usersState
-    .map((u) => `
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h3>${Modal.escape(u.displayName || u.email || "User")}
-              ${u.role === "admin" ? '<span class="badge badge-info">admin</span>' : ""}
-              ${u.disabled ? '<span class="badge badge-warn">disabled</span>' : ""}
-            </h3>
-            <div class="muted">${Modal.escape(u.email || "no email (social login)")}</div>
-          </div>
-          <div class="card-actions">
-            ${u.email ? `<button class="btn btn-sm" onclick="composeEmail('${Modal.escape(u.id)}')">Email</button>` : ""}
-            <button class="btn btn-sm btn-primary" onclick="topUpUser('${Modal.escape(u.id)}')">Add credit</button>
-            <button class="btn btn-sm" onclick="editUser('${Modal.escape(u.id)}')">Manage</button>
-          </div>
-        </div>
-        <div class="muted" style="margin-top:.5rem">Balance <b>$${u.balanceUsd.toFixed(2)}</b> · joined ${new Date(u.createdAt).toLocaleDateString()}</div>
-      </div>`)
-    .join("");
+    ${toolbar}
+    <div class="table-wrap">
+      <table class="log users-table">
+        <thead><tr>
+          <th>User</th><th class="num">Balance</th><th>Joined</th><th class="users-th-actions">Actions</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    <p class="users-count">${visible.length} of ${usersState.length} user${usersState.length === 1 ? "" : "s"}</p>`;
 }
 
 /**
