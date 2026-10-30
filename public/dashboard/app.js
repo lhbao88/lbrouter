@@ -2580,6 +2580,11 @@ function keyCard(key) {
   if (key.allowedModels?.length) scope.push(`${key.allowedModels.length} model${key.allowedModels.length === 1 ? "" : "s"}`);
   if (key.allowedCombos?.length) scope.push(`${key.allowedCombos.length} combo${key.allowedCombos.length === 1 ? "" : "s"}`);
 
+  // Who owns the key: a portal user's account, or an operator key minted here.
+  const owner = key.userId
+    ? (key.ownerEmail || key.ownerName || "deleted user")
+    : "operator key";
+
   return `
     <div class="card">
       <div class="card-top">
@@ -2587,6 +2592,10 @@ function keyCard(key) {
           <div class="card-title">
             ${Modal.escape(key.label)}
             ${badge}
+          </div>
+          <div class="card-owner" title="${key.userId ? "Created by this portal account" : "Minted from the admin dashboard, not owned by a portal user"}">
+            ${key.userId ? '<span class="owner-dot" aria-hidden="true"></span>' : ""}
+            ${Modal.escape(owner)}
           </div>
           <div class="card-meta">
             <span><code>${Modal.escape(key.keyPreview || "br_…")}</code></span>

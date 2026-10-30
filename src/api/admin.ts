@@ -1651,8 +1651,20 @@ function readKeyPolicy(data: Record<string, any>): ApiKeyPolicy {
 }
 
 admin.get("/keys", (c) => {
-  // keyHash is a secret-equivalent lookup value; keep it server side.
-  return c.json(getAllApiKeys().map(({ keyHash, ...rest }) => rest));
+  // keyHash is a secret-equivalent lookup value; keep it server side. Each key
+  // also carries its owner (email/display name) so the list says which portal
+  // account a key belongs to — an operator key has no owner and reads as such.
+  const users = new Map(getAllUsers().map((u) => [u.id, u]));
+  return c.json(
+    getAllApiKeys().map(({ keyHash, ...rest }) => {
+      const owner = rest.userId ? users.get(rest.userId) : null;
+      return {
+        ...rest,
+        ownerEmail: owner?.email ?? null,
+        ownerName: owner?.displayName ?? null,
+      };
+    })
+  );
 });
 
 admin.post("/keys", async (c) => {

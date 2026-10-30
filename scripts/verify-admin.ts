@@ -1436,6 +1436,23 @@ check(
   typeof key.key === "string" && key.key.length > 20 && !("keyHash" in key.apiKey)
 );
 
+// Each key names its owner: an operator key has none, a portal user's key
+// carries that account's email so the list says who created it.
+check(
+  "an operator key reports no owner",
+  keys.find((k: any) => k.id === key.apiKey.id)?.ownerEmail === null
+);
+{
+  const userRepos = await import("../src/store/userRepos.js");
+  const owner = userRepos.createUser({ email: "keyowner@example.com", displayName: "Key Owner", emailVerified: true });
+  const ownedKey = repos.createApiKey("owned-by-user", { userId: owner.id });
+  const listed = await (await req("/api/keys")).json();
+  const found = listed.find((k: any) => k.id === ownedKey.apiKey.id);
+  check("a user's key reports that user's email", found?.ownerEmail === "keyowner@example.com", String(found?.ownerEmail));
+  check("...and their display name", found?.ownerName === "Key Owner", String(found?.ownerName));
+  repos.deleteApiKey(ownedKey.apiKey.id);
+}
+
 const connections = await (await req("/api/connections")).json();
 const shown = connections.find((x: any) => x.id === conn.id);
 check("GET /connections never returns credentials", shown && !("credentials" in shown));

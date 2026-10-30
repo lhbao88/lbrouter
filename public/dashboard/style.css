@@ -262,6 +262,9 @@ select { cursor: pointer; appearance: none;
   flex-wrap: wrap;
 }
 .card-title { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14.5px; }
+/* Which account owns a key, right under its title. */
+.card-owner { margin-top: 4px; color: var(--text-dim); font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
+.card-owner .owner-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 .card-meta { margin-top: 6px; color: var(--text-dim); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap; }
 .card-meta span { white-space: nowrap; }
 .card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
