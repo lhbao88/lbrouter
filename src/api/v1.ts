@@ -5,6 +5,7 @@ import { getCatalogEntry, getPublishedCatalog, hasCredit } from "../store/userRe
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
+import { mustRedact, redactResponse } from "../strategies/redact.js";
 import type { ApiKey } from "../types.js";
 import { toClaudeMessage } from "../translate/claude.js";
 import { toOpenAI } from "../translate/openai.js";
@@ -196,6 +197,18 @@ export async function routeRequest(
       resolved = resolveTargets(modelStr);
     } catch (error: any) {
       if (error instanceof ModelResolutionError) {
+        /**
+         * A resolution failure names providers — "Unknown provider 'x'. Known
+         * providers: ..." lists the whole registry — which is a map of the
+         * gateway a portal key has no business having. Such a key is refused the
+         * detail and told only that the model is unavailable.
+         */
+        if (mustRedact(apiKey)) {
+          return jsonError(
+            { error: { message: `The model '${modelStr}' is not available.`, type: "invalid_request_error", param: "model" } },
+            error.status
+          );
+        }
         return jsonError(
           { error: { message: error.message, type: "invalid_request_error", param: "model" } },
           error.status
@@ -294,11 +307,26 @@ export async function routeRequest(
      */
     const apiKeyId = apiKey?.id ?? null;
 
+    /**
+     * A portal key's replies must not name the upstream they came from.
+     *
+     * `@combo` is what the caller bought; the provider, the real model id and
+     * the gateway behind it are the operator's supply chain. Every strategy
+     * return below is passed through {@link redactResponse} for such a key so no
+     * error body, `provider` field, `attempts` list or upstream `model` id can
+     * reveal it. An operator key keeps the full detail — that is its diagnostic
+     * value — and the Usage log is never redacted either way.
+     */
+    const hide = mustRedact(apiKey);
+    const publicModel = modelStr;
+    const shape = async (response: Response): Promise<Response> =>
+      hide ? redactResponse(response, publicModel) : passthrough(response);
+
     // Direct model — plain fallback across every key of that provider
     if (resolved.type === "direct") {
       const { executeFallback } = await import("../strategies/fallback.js");
       const result = await executeFallback(resolved.targets, body, inboundFormat, { apiKeyId, extraHeaders });
-      return passthrough(result.response);
+      return shape(result.response);
     }
 
     const combo = getComboByName(resolved.comboName!);
@@ -330,7 +358,7 @@ export async function routeRequest(
           // exists and it should not depend on the members happening to differ.
           scope: "distinct-models",
         });
-        return finishCombo(combo.name, comboStarted, result.response);
+        return finishCombo(combo.name, comboStarted, result.response, shape);
       }
 
       case "round-robin": {
@@ -343,7 +371,7 @@ export async function routeRequest(
           inboundFormat,
           { apiKeyId, extraHeaders }
         );
-        return finishCombo(combo.name, comboStarted, result.response);
+        return finishCombo(combo.name, comboStarted, result.response, shape);
       }
 
       case "weighted": {
@@ -352,7 +380,7 @@ export async function routeRequest(
           apiKeyId,
           extraHeaders,
         });
-        return finishCombo(combo.name, comboStarted, result.response);
+        return finishCombo(combo.name, comboStarted, result.response, shape);
       }
 
       case "cheapest": {
@@ -365,7 +393,7 @@ export async function routeRequest(
           // member's chance rather than failing the whole request.
           scope: "distinct-models",
         });
-        return finishCombo(combo.name, comboStarted, result.response);
+        return finishCombo(combo.name, comboStarted, result.response, shape);
       }
 
       case "fusion": {
@@ -403,7 +431,7 @@ export async function routeRequest(
           inboundFormat,
           { combo: combo.name, apiKeyId }
         );
-        return finishCombo(combo.name, comboStarted, result.response);
+        return finishCombo(combo.name, comboStarted, result.response, shape);
       }
 
       default:
@@ -414,6 +442,15 @@ export async function routeRequest(
     }
   } catch (error: any) {
     console.error("[v1/chat/completions]", error);
+    /**
+     * A thrown error can name an internal host, a credential or a provider — the
+     * "All targets failed:" roll-up is built from raw upstream text. For a portal
+     * key that must not reach the caller, so the message is collapsed to a
+     * neutral server error; an operator key keeps it for diagnosis.
+     */
+    if (mustRedact(apiKey)) {
+      return jsonError({ error: { message: "Internal server error", type: "server_error" } }, 500);
+    }
     return jsonError(
       { error: { message: error.message || "Internal server error", type: "server_error" } },
       500
@@ -627,7 +664,13 @@ function passthrough(response: Response): Response {
  * combo delivered as one unit. Best effort: a stats write must never change the
  * bytes the client receives, so the recording is fire-and-forget.
  */
-function finishCombo(comboName: string, startedAt: number, response: Response): Response {
+async function finishCombo(
+  comboName: string,
+  startedAt: number,
+  response: Response,
+  /** How to render the body for the caller — `passthrough`, or redacted for a portal key. */
+  render: (response: Response) => Promise<Response> = async (r) => passthrough(r)
+): Promise<Response> {
   try {
     recordComboResult(comboName, {
       ok: response.status >= 200 && response.status < 300,
@@ -636,7 +679,7 @@ function finishCombo(comboName: string, startedAt: number, response: Response): 
   } catch (error) {
     console.error("[recordComboResult]", error);
   }
-  return passthrough(response);
+  return render(response);
 }
 
 type ModelEntry = { id: string; object: string; created: number; owned_by: string };
@@ -686,13 +729,21 @@ function listModels(apiKey?: ApiKey): ModelEntry[] {
    */
   const allowedCombos = new Set(apiKey?.allowedCombos ?? []);
   const allowedModels = new Set(apiKey?.allowedModels ?? []);
-  const scoped = allowedCombos.size > 0 || allowedModels.size > 0;
+  /**
+   * A portal key is treated as combos-only for listing purposes, whatever raw
+   * model grants it happens to hold. `routeRequest` already refuses such a key a
+   * bare model, and the listing must not advertise an address the gate would 403
+   * — nor name the provider that serves one.
+   */
+  const portal = mustRedact(apiKey);
+  const scoped = portal || allowedCombos.size > 0 || allowedModels.size > 0;
   /**
    * Whether bare models are in play at all. An unscoped key may call anything,
    * so it lists everything; a key scoped to models lists those; a key scoped to
-   * combos alone is refused bare models by the gate and so is not shown any.
+   * combos alone (or any portal key) is refused bare models by the gate and so
+   * is not shown any.
    */
-  const listsDirect = !scoped || allowedModels.size > 0;
+  const listsDirect = !portal && (!scoped || allowedModels.size > 0);
 
   for (const conn of getAllConnections()) {
     if (!conn.enabled || !listsDirect) continue;
@@ -722,9 +773,22 @@ function listModels(apiKey?: ApiKey): ModelEntry[] {
     }
   }
 
-  for (const combo of getAllCombos()) {
-    if (scoped && !allowedCombos.has(combo.name)) continue;
-    add(`@${combo.name}`, `brouter:${combo.strategy}`);
+  /**
+   * A portal key with no explicit combo grants may call any *published* combo
+   * (see the route gate in `routeRequest`), so its listing is the published
+   * catalogue. One with grants sees exactly those. Never a bare model, and
+   * never the strategy name — that is a supply-chain hint.
+   */
+  const visibleCombos = portal
+    ? allowedCombos.size > 0
+      ? [...allowedCombos]
+      : getPublishedCatalog().map((e) => e.comboName)
+    : getAllCombos().map((c) => ({ name: c.name, strategy: c.strategy }));
+
+  for (const combo of visibleCombos) {
+    const name = typeof combo === "string" ? combo : (combo as { name: string }).name;
+    if (!portal && scoped && !allowedCombos.has(name)) continue;
+    add(`@${name}`, portal ? "brouter" : `brouter:${(combo as { strategy?: string }).strategy}`);
   }
 
   /**
@@ -779,7 +843,10 @@ v1.get("/models/:id{.+}", (c) => {
         id,
         object: "model",
         created: Math.floor(Date.now() / 1000),
-        owned_by: resolved.type === "combo" ? "brouter" : resolved.targets[0].provider,
+        // `owned_by` would otherwise name the upstream provider. A portal key
+        // only ever sees the combos it was granted, so nothing is lost by
+        // refusing to reveal who serves a bare id it probed for.
+        owned_by: resolved.type === "combo" || mustRedact(apiKey) ? "brouter" : resolved.targets[0].provider,
       });
     }
   } catch {
