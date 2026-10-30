@@ -88,6 +88,11 @@ const REJECTION_RESPONSES: Record<
     type: "rate_limit_error",
     status: 429,
   },
+  spend_limit: {
+    message: "This API key has reached its spend limit.",
+    type: "rate_limit_error",
+    status: 429,
+  },
   rpm_limit: {
     message: "This API key has exceeded its per-minute request limit. Slow down and retry.",
     type: "rate_limit_error",

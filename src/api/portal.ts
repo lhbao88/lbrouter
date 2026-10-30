@@ -927,7 +927,34 @@ function sanitizeCombos(requested: unknown): string[] {
   return [...new Set(requested.filter((v): v is string => typeof v === "string" && allowed.has(v)))];
 }
 
-function keyView(key: { id: string; label: string; keyPreview: string; enabled: boolean; allowedCombos: string[]; requestCount: number; rpmLimit: number | null; lastUsedAt: string | null; createdAt: string }) {
+/**
+ * A user-supplied spend cap in USD → micro-USD, or null for "no cap".
+ *
+ * The form sends dollars (what every other money field here uses); a blank,
+ * zero, negative or non-numeric value means no cap. The store's `normaliseLimit`
+ * would drop a 0 anyway, but converting here keeps the unit boundary explicit:
+ * nothing above this line deals in micros.
+ */
+function spendLimitFromInput(usd: unknown): number | null {
+  const num = Number(usd);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.round(num * 1_000_000);
+}
+
+function keyView(key: {
+  id: string;
+  label: string;
+  keyPreview: string;
+  enabled: boolean;
+  allowedCombos: string[];
+  requestCount: number;
+  rpmLimit: number | null;
+  expiresAt: string | null;
+  spendLimitMicros: number | null;
+  spendMicros: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+}) {
   return {
     id: key.id,
     label: key.label,
@@ -936,6 +963,11 @@ function keyView(key: { id: string; label: string; keyPreview: string; enabled: 
     allowedCombos: key.allowedCombos,
     requestCount: key.requestCount,
     rpmLimit: key.rpmLimit,
+    expiresAt: key.expiresAt,
+    // Exposed as USD so the client form shows dollars, matching every other
+    // money figure in the portal; the store keeps micro-USD.
+    spendLimitUsd: key.spendLimitMicros === null ? null : microsToUsd(key.spendLimitMicros),
+    spendUsd: microsToUsd(key.spendMicros),
     lastUsedAt: key.lastUsedAt,
     createdAt: key.createdAt,
   };
@@ -1008,6 +1040,10 @@ portal.post("/keys", async (c) => {
     // A per-minute cap on self-service keys by default, so one user cannot flood
     // the shared upstream accounts. The operator sets the value (0 = unlimited).
     rpmLimit: defaultUserRpmLimit(),
+    // Optional per-key ceiling and expiry the user sets for their own app. Both
+    // are normalised by the store (a past expiry or zero limit means "off").
+    expiresAt: typeof data.expiresAt === "string" ? data.expiresAt : null,
+    spendLimitMicros: spendLimitFromInput(data.spendLimitUsd),
   };
   const label = String(data.label ?? "").trim() || "My key";
   const { key, apiKey } = createApiKey(label, policy);
@@ -1034,6 +1070,8 @@ portal.patch("/keys/:id", async (c) => {
   if (typeof data.label === "string") patch.label = data.label.trim();
   if (typeof data.enabled === "boolean") patch.enabled = data.enabled;
   if ("allowedCombos" in data) patch.allowedCombos = sanitizeCombos(data.allowedCombos);
+  if ("expiresAt" in data) patch.expiresAt = typeof data.expiresAt === "string" ? data.expiresAt : null;
+  if ("spendLimitUsd" in data) patch.spendLimitMicros = spendLimitFromInput(data.spendLimitUsd);
 
   const updated = updateApiKey(id, patch);
   if (!updated) return c.json({ error: "API key not found" }, 404);

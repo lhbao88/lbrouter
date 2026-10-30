@@ -1271,6 +1271,10 @@ a, .linklike {
 .sparkline:hover .bar { background: var(--ink-700); }
 .sparkline .bar:hover { background: var(--signal); }
 .rail-spark .sparkline { height: 20px; gap: 1.5px; }
+/* In the rail the spark is ambient, not a control: keep it muted at rest so a
+ * short series does not read as a solid button beside the balance. */
+.rail-spark .sparkline .bar { background: var(--line-soft); }
+.rail-spark .sparkline .bar.has-value { background: color-mix(in srgb, var(--signal-deep) 45%, var(--ink-700)); }
 
 /* ── Breakdown bars ──────────────────────────────────────────────────── */
 
@@ -1532,6 +1536,14 @@ a, .linklike {
   background: var(--ink-700); color: var(--text-dim); margin: 0.15rem 0.15rem 0 0;
 }
 .chip-all { background: transparent; border: 1px dashed var(--line); color: var(--text-faint); }
+.chip-warn { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
+
+/* Two short fields side by side (expiry + spend cap) inside a modal. */
+.field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; }
+@media (max-width: 460px) { .field-row { grid-template-columns: 1fr; } }
+
+/* A key's active limits, shown as small chips under its 30-day figures. */
+.key-limits { margin-top: 0.6rem; display: flex; flex-wrap: wrap; gap: 0.15rem; }
 
 /* A key's own numbers, so its cost is attributable from the list. */
 .key-stats {

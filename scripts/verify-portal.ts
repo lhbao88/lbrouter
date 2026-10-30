@@ -201,6 +201,40 @@ check(
   !keyBody.apiKey.allowedCombos.includes("secretcombo") && keyBody.apiKey.allowedCombos.includes("paidcombo")
 );
 
+// A user can set an expiry and a spend cap on their own key.
+{
+  const future = new Date(Date.now() + 7 * 86400_000).toISOString();
+  const limited = await (await portalReq("/keys", {
+    method: "POST",
+    body: JSON.stringify({ label: "limited", expiresAt: future, spendLimitUsd: 12.5 }),
+  }, userToken)).json();
+  check("a key accepts an expiry", typeof limited.apiKey.expiresAt === "string" && new Date(limited.apiKey.expiresAt).getTime() > Date.now());
+  check("a key accepts a spend cap in USD", limited.apiKey.spendLimitUsd === 12.5, String(limited.apiKey.spendLimitUsd));
+  check("a new key reports zero spend", limited.apiKey.spendUsd === 0);
+
+  // Editing limits after creation, including clearing them.
+  const cleared = await (await portalReq(`/keys/${limited.apiKey.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ expiresAt: null, spendLimitUsd: null }),
+  }, userToken)).json();
+  check("a key's expiry can be cleared", cleared.expiresAt === null);
+  check("a key's spend cap can be cleared", cleared.spendLimitUsd === null);
+
+  // A blank/zero cap means "no cap", not "cap at zero".
+  const noCap = await (await portalReq("/keys", {
+    method: "POST",
+    body: JSON.stringify({ label: "nocap", spendLimitUsd: 0 }),
+  }, userToken)).json();
+  check("a zero spend cap means no cap", noCap.apiKey.spendLimitUsd === null);
+
+  // A past expiry is dropped rather than minting a dead-on-arrival key.
+  const past = await (await portalReq("/keys", {
+    method: "POST",
+    body: JSON.stringify({ label: "past", expiresAt: new Date(Date.now() - 86400_000).toISOString() }),
+  }, userToken)).json();
+  check("a past expiry is ignored", past.apiKey.expiresAt === null);
+}
+
 // A user cannot touch another user's key.
 const other = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "c@example.com", password: password }) })).json();
 check(
@@ -241,6 +275,12 @@ check("debit clamps at zero, not negative", walletAfter.balanceMicros === 0, `go
 const txs = userRepos.getTransactions(userId);
 check("a debit ledger row was written", txs.some((t) => t.type === "debit"));
 check("credit is now exhausted", userRepos.hasCredit(userId) === false);
+// The billing hook also accrues spend against the key's own budget.
+check(
+  "a paid request accrues spend against the key",
+  (repos.getApiKeyById(keyBody.apiKey.id)?.spendMicros ?? 0) === 6_000_000,
+  String(repos.getApiKeyById(keyBody.apiKey.id)?.spendMicros)
+);
 
 // Free combo never debits.
 const before = userRepos.getWallet(userId).balanceMicros;

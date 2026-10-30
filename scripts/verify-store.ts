@@ -475,6 +475,23 @@ check(
 check("a key over its token cap is refused", repos.validateApiKey(plainTok)?.rejection === "token_limit");
 check("addApiKeyTokens ignores a null key", (repos.addApiKeyTokens(null, 10), true));
 
+// Spend-limit rejection, with spend accrued through addApiKeySpend (which the
+// billing hook calls with the priced cost of each paid request).
+const { key: plainSpend, apiKey: spendKey } = repos.createApiKey("policy-spend", { spendLimitMicros: 1_000_000 });
+check("a key under its spend cap is accepted", repos.validateApiKey(plainSpend)?.rejection === null);
+check("a fresh key has zero spend", repos.getAllApiKeys().find((k) => k.id === spendKey.id)!.spendMicros === 0);
+repos.addApiKeySpend(spendKey.id, 400_000);
+check("addApiKeySpend accrues against the key", repos.getAllApiKeys().find((k) => k.id === spendKey.id)!.spendMicros === 400_000);
+check("still under the cap, the key is accepted", repos.validateApiKey(plainSpend)?.rejection === null);
+repos.addApiKeySpend(spendKey.id, 600_000); // now exactly at the 1,000,000 cap
+check("a key at its spend cap is refused", repos.validateApiKey(plainSpend)?.rejection === "spend_limit");
+check("addApiKeySpend ignores a null key", (repos.addApiKeySpend(null, 10), true));
+check("addApiKeySpend ignores a non-positive amount", (repos.addApiKeySpend(spendKey.id, -5), repos.getAllApiKeys().find((k) => k.id === spendKey.id)!.spendMicros === 1_000_000));
+// Raising the cap above current spend resumes the key.
+repos.updateApiKey(spendKey.id, { spendLimitMicros: 5_000_000 });
+check("raising the spend cap resumes the key", repos.validateApiKey(plainSpend)?.rejection === null);
+
+
 // Per-minute rate cap (rpmLimit): distinct from the lifetime requestLimit. Three
 // requests inside the same window are the cap; the fourth is throttled with a
 // Retry-After, and the window reset lets it through again.
@@ -510,7 +527,7 @@ check(
   repos.getAllApiKeys().find((k) => k.id === scoped.id)!.requestLimit === null
 );
 
-for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-disabled", "policy-req", "policy-tok"]) {
+for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-disabled", "policy-req", "policy-tok", "policy-spend"]) {
   const k = repos.getAllApiKeys().find((x) => x.label === label);
   if (k) repos.deleteApiKey(k.id);
 }

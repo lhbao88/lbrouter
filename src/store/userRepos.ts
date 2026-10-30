@@ -15,7 +15,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { getDb } from "./db.js";
-import { getApiKeyById, setChargeUsageHook } from "./repos.js";
+import { getApiKeyById, setChargeUsageHook, addApiKeySpend } from "./repos.js";
 import { resolvedReferral } from "../settings.js";
 import type {
   User,
@@ -716,6 +716,9 @@ export function chargeForUsage(
   const cost = costMicros(comboName, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens);
   if (cost <= 0) return;
   adjustWallet(key.userId, -cost, "debit", `usage:${usageId}:${comboName}`);
+  // Track spend against the key itself for its optional per-key budget, which is
+  // independent of the wallet balance the debit above draws down.
+  addApiKeySpend(apiKeyId, cost);
 }
 
 /** Whether a user's wallet can still afford a paid request. */

@@ -1205,10 +1205,16 @@ async function refreshRailSummary() {
     const s = await api("GET", "/summary?days=14");
     state.summary = s;
     document.getElementById("railBalanceValue").textContent = usd(s.balanceMicros / 1e6);
-    document.getElementById("railSpark").innerHTML = sparkline(
-      s.series.map((p) => ({ ...p, requests: p.spendMicros })),
-      { amountOf: (p) => p.spendMicros, failOf: () => 0, label: "Daily spend, last 14 days" }
-    );
+    // The spark is only meaningful with a couple of days to compare: a single
+    // day's spend draws one lone green bar that reads like a button, so it is
+    // left out until there is an actual trend to show.
+    const activeDays = (s.series || []).filter((p) => (p.spendMicros || 0) > 0).length;
+    document.getElementById("railSpark").innerHTML = activeDays >= 2
+      ? sparkline(
+          s.series.map((p) => ({ ...p, requests: p.spendMicros })),
+          { amountOf: (p) => p.spendMicros, failOf: () => 0, label: "Daily spend, last 14 days" }
+        )
+      : "";
     bar.hidden = false;
     bar.title = `Balance ${usd(s.balanceMicros / 1e6)} — view wallet`;
   } catch {
@@ -1368,15 +1374,27 @@ function keyCard(k, usage) {
   const combos = (k.allowedCombos || []).length
     ? k.allowedCombos.map((c) => `<span class="chip">${esc(catalogTitle(c))}</span>`).join("")
     : `<span class="chip chip-all">All public models</span>`;
+  // Expiry / spend-cap state, shown only when set, so a card with no limits is
+  // not cluttered. The spend cap turns to a warning once the key hits it.
+  const expired = k.expiresAt && new Date(k.expiresAt).getTime() <= Date.now();
+  const limitChips = [];
+  if (k.expiresAt) {
+    limitChips.push(`<span class="chip ${expired ? "chip-warn" : ""}" title="Expires ${esc(k.expiresAt)}">${expired ? "expired" : `expires ${new Date(k.expiresAt).toLocaleDateString()}`}</span>`);
+  }
+  if (k.spendLimitUsd != null) {
+    const hit = (k.spendUsd || 0) >= k.spendLimitUsd;
+    limitChips.push(`<span class="chip ${hit ? "chip-warn" : ""}" title="This key has spent ${usd(k.spendUsd || 0)}">spent ${usd(k.spendUsd || 0)} / ${usd(k.spendLimitUsd)}</span>`);
+  }
   return `
     <div class="card">
       <div class="card-row">
         <div>
-          <h3>${esc(k.label)} ${k.enabled ? "" : '<span class="pill off">disabled</span>'}</h3>
+          <h3>${esc(k.label)} ${k.enabled ? "" : '<span class="pill off">disabled</span>'}${expired ? ' <span class="pill off">expired</span>' : ""}</h3>
           <div class="mono muted">${esc(k.keyPreview)}</div>
         </div>
         <div style="display:flex;gap:.4rem;flex-wrap:wrap">
           <button class="btn btn-sm" onclick="openKeyDetail('${esc(k.id)}')">Usage</button>
+          <button class="btn btn-sm btn-ghost" onclick="openKeyLimits('${esc(k.id)}')">Limits</button>
           <button class="btn btn-sm btn-ghost" onclick="openAttach('${esc(k.id)}')">Models</button>
           <button class="btn btn-sm btn-ghost" onclick="rotateKey('${esc(k.id)}')">Rotate</button>
           <button class="btn btn-sm btn-danger" onclick="deleteKey('${esc(k.id)}')">Delete</button>
@@ -1392,11 +1410,39 @@ function keyCard(k, usage) {
         <div class="key-stat"><span>Last used</span><b title="${esc(k.lastUsedAt || "never")}">${relTime(k.lastUsedAt)}</b></div>
       </div>
       <p class="key-stat-note">Last 30 days${usage?.failures ? ` · ${num(usage.failures)} failed` : ""}</p>
+      ${limitChips.length ? `<div class="key-limits">${limitChips.join("")}</div>` : ""}
 
       <div style="margin-top:.7rem">${combos}</div>
     </div>
   `;
 }
+
+/** Edit a key's expiry and spend cap after creation. */
+window.openKeyLimits = function (keyId) {
+  const k = state.keys.find((x) => x.id === keyId);
+  if (!k) return;
+  const dateVal = k.expiresAt ? new Date(k.expiresAt).toISOString().slice(0, 10) : "";
+  modal({
+    title: `Limits · ${k.label}`,
+    sub: "Set when this key stops working and how much it may spend. Blank means no limit.",
+    fields: `
+      <div class="field-row">
+        <label class="field"><span>Expires (optional)</span><input id="mKeyExpires" type="date" value="${esc(dateVal)}"></label>
+        <label class="field"><span>Spend limit USD (optional)</span><input id="mKeySpend" type="number" min="0" step="0.01" placeholder="No limit" value="${k.spendLimitUsd != null ? esc(String(k.spendLimitUsd)) : ""}"></label>
+      </div>
+      <div class="field-note muted">This key has spent ${usd(k.spendUsd || 0)} so far. Raising the cap above that resumes it.</div>`,
+    confirmLabel: "Save",
+    onConfirm: async () => {
+      await api("PATCH", `/keys/${keyId}`, {
+        expiresAt: endOfDayIso($("#mKeyExpires").value),
+        spendLimitUsd: spendInputValue($("#mKeySpend").value),
+      });
+      closeModal();
+      toast("Key limits updated.");
+      renderView("keys");
+    },
+  });
+};
 
 /**
  * A key's own usage report — its lifetime totals and recent requests — opened
@@ -1447,6 +1493,11 @@ window.openCreateKey = async function () {
     sub: "Name the key and pick which models it may call. Leave everything unchecked to allow every public model.",
     fields: `
       <label class="field"><span>Label</span><input id="mKeyLabel" placeholder="Production app" autofocus></label>
+      <div class="field-row">
+        <label class="field"><span>Expires (optional)</span><input id="mKeyExpires" type="date"></label>
+        <label class="field"><span>Spend limit USD (optional)</span><input id="mKeySpend" type="number" min="0" step="0.01" placeholder="No limit"></label>
+      </div>
+      <div class="field-note muted" style="margin:-.2rem 0 .9rem">Leave either blank for no expiry or no cap. The spend limit pauses this key at that total, independent of your balance.</div>
       <div class="field">
         <span>Models</span>
         ${comboChecklist(catalog, new Set())}
@@ -1456,13 +1507,31 @@ window.openCreateKey = async function () {
     onConfirm: async () => {
       const label = $("#mKeyLabel").value.trim() || "My key";
       const allowedCombos = [...document.querySelectorAll(".checklist input:checked")].map((i) => i.value);
-      const data = await api("POST", "/keys", { label, allowedCombos });
+      const data = await api("POST", "/keys", {
+        label,
+        allowedCombos,
+        expiresAt: endOfDayIso($("#mKeyExpires").value),
+        spendLimitUsd: spendInputValue($("#mKeySpend").value),
+      });
       closeModal();
       revealKey(data.key);
       renderView("keys");
     },
   });
 };
+
+/** A date-input value (YYYY-MM-DD) → ISO at the end of that local day, or null. */
+function endOfDayIso(dateStr) {
+  if (!dateStr) return null;
+  const d = new Date(`${dateStr}T23:59:59`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+/** A currency input value → a number for the API, or null when blank/zero. */
+function spendInputValue(raw) {
+  const n = Number(raw);
+  return raw === "" || !Number.isFinite(n) || n <= 0 ? null : n;
+}
 
 /**
  * A checklist of catalog combos, showing display title + access, for both the

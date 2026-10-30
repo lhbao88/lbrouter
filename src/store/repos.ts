@@ -753,6 +753,8 @@ function rowToApiKey(row: any): ApiKey {
     requestLimit: row.requestLimit ?? null,
     tokenLimit: row.tokenLimit ?? null,
     rpmLimit: row.rpmLimit ?? null,
+    spendLimitMicros: row.spendLimitMicros ?? null,
+    spendMicros: row.spendMicros ?? 0,
     tokensUsed: row.tokensUsed ?? 0,
     userId: row.userId ?? null,
     createdAt: row.createdAt,
@@ -767,6 +769,7 @@ export interface ApiKeyPolicy {
   requestLimit?: number | null;
   tokenLimit?: number | null;
   rpmLimit?: number | null;
+  spendLimitMicros?: number | null;
   /** Owner of the key: a portal user's id, or null/undefined for an operator key. */
   userId?: string | null;
 }
@@ -813,14 +816,16 @@ export function createApiKey(
   const requestLimit = normaliseLimit(policy.requestLimit);
   const tokenLimit = normaliseLimit(policy.tokenLimit);
   const rpmLimit = normaliseLimit(policy.rpmLimit);
+  const spendLimitMicros = normaliseLimit(policy.spendLimitMicros);
   const userId = policy.userId ?? null;
 
   db.prepare(`
     INSERT INTO api_keys (
       id, keyHash, label, keyPreview, lastUsedAt, requestCount, enabled,
-      expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, rpmLimit, tokensUsed, userId, createdAt
+      expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, rpmLimit,
+      spendLimitMicros, spendMicros, tokensUsed, userId, createdAt
     )
-    VALUES (?, ?, ?, ?, NULL, 0, 1, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+    VALUES (?, ?, ?, ?, NULL, 0, 1, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
   `).run(
     id,
     keyHash,
@@ -832,6 +837,7 @@ export function createApiKey(
     requestLimit,
     tokenLimit,
     rpmLimit,
+    spendLimitMicros,
     userId,
     now
   );
@@ -852,6 +858,8 @@ export function createApiKey(
       requestLimit,
       tokenLimit,
       rpmLimit,
+      spendLimitMicros,
+      spendMicros: 0,
       tokensUsed: 0,
       userId,
       createdAt: now,
@@ -864,7 +872,7 @@ export function createApiKey(
  * decided here — that needs the request's model string and is checked by the
  * gateway after resolution.
  */
-export type ApiKeyRejection = "disabled" | "expired" | "request_limit" | "token_limit" | "rpm_limit";
+export type ApiKeyRejection = "disabled" | "expired" | "request_limit" | "token_limit" | "rpm_limit" | "spend_limit";
 
 /**
  * Per-key RPM counters, one fixed window of 60s per key id.
@@ -941,6 +949,7 @@ function apiKeyRejection(apiKey: ApiKey): ApiKeyRejection | null {
   if (apiKey.expiresAt && new Date(apiKey.expiresAt).getTime() <= Date.now()) return "expired";
   if (apiKey.requestLimit !== null && apiKey.requestCount >= apiKey.requestLimit) return "request_limit";
   if (apiKey.tokenLimit !== null && apiKey.tokensUsed >= apiKey.tokenLimit) return "token_limit";
+  if (apiKey.spendLimitMicros !== null && apiKey.spendMicros >= apiKey.spendLimitMicros) return "spend_limit";
   return null;
 }
 
@@ -985,12 +994,13 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
     requestLimit: "requestLimit" in data ? normaliseLimit(data.requestLimit) : current.requestLimit,
     tokenLimit: "tokenLimit" in data ? normaliseLimit(data.tokenLimit) : current.tokenLimit,
     rpmLimit: "rpmLimit" in data ? normaliseLimit(data.rpmLimit) : current.rpmLimit,
+    spendLimitMicros: "spendLimitMicros" in data ? normaliseLimit(data.spendLimitMicros) : current.spendLimitMicros,
   };
 
   db.prepare(`
     UPDATE api_keys SET
       label = ?, enabled = ?, expiresAt = ?, allowedModels = ?, allowedCombos = ?,
-      requestLimit = ?, tokenLimit = ?, rpmLimit = ?
+      requestLimit = ?, tokenLimit = ?, rpmLimit = ?, spendLimitMicros = ?
     WHERE id = ?
   `).run(
     updated.label,
@@ -1001,6 +1011,7 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
     updated.requestLimit,
     updated.tokenLimit,
     updated.rpmLimit,
+    updated.spendLimitMicros,
     id
   );
   return updated;
@@ -1038,6 +1049,26 @@ export function addApiKeyTokens(id: string | null, tokens: number): void {
     getDb()
       .prepare("UPDATE api_keys SET tokensUsed = tokensUsed + ? WHERE id = ?")
       .run(Math.floor(tokens), id);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Add to a key's running spend total, in micro-USD, for the per-key spend cap.
+ *
+ * The cost is computed by the billing hook (which knows the combo's price), so
+ * this is called from there rather than from `logUsage`. Best effort for the
+ * same reason as {@link addApiKeyTokens}: accounting must never break a
+ * response that already succeeded, and a key with no cap still accrues a total
+ * so a cap added later starts from a real number.
+ */
+export function addApiKeySpend(id: string | null, micros: number): void {
+  if (!id || !Number.isFinite(micros) || micros <= 0) return;
+  try {
+    getDb()
+      .prepare("UPDATE api_keys SET spendMicros = spendMicros + ? WHERE id = ?")
+      .run(Math.floor(micros), id);
   } catch {
     /* ignore */
   }

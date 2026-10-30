@@ -164,6 +164,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 23");
   }
 
+  if (version < 24) {
+    console.log("Running migration 024...");
+    migration024(db);
+    db.pragma("user_version = 24");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -533,6 +539,22 @@ function migration022(db: Database.Database) {
  */
 function migration023(db: Database.Database) {
   addColumn(db, "api_keys", "rpmLimit", "INTEGER");
+}
+
+/**
+ * Per-key spend cap, in micro-USD.
+ *
+ * `spendLimitMicros` is the ceiling an owner sets on a key (null = no cap);
+ * `spendMicros` is what the key has spent so far, so the gate can refuse a key
+ * that has reached its budget the same way it refuses one past its token cap.
+ * A portal user wants a per-key budget ("give this app $20, then stop") that is
+ * independent of the account balance, which the token cap only approximates.
+ * Existing keys backfill to no cap and zero spend, so nothing is retroactively
+ * blocked.
+ */
+function migration024(db: Database.Database) {
+  addColumn(db, "api_keys", "spendLimitMicros", "INTEGER");
+  addColumn(db, "api_keys", "spendMicros", "INTEGER NOT NULL DEFAULT 0");
 }
 
 function migration011(db: Database.Database) {

@@ -654,6 +654,16 @@ export interface ApiKey {
   requestLimit: number | null;
   tokenLimit: number | null;
   /**
+   * A spend ceiling for this key alone, in micro-USD. null = no cap. Distinct
+   * from the account wallet: a user can budget an individual app ("$20, then
+   * stop") without touching the balance every key draws on. Enforced at the key
+   * gate against {@link spendMicros}, so a key that reaches it is refused like
+   * one past its token cap.
+   */
+  spendLimitMicros: number | null;
+  /** Running micro-USD this key has spent on paid combos, for the spend cap. */
+  spendMicros: number;
+  /**
    * Requests permitted per rolling minute. null = unlimited. Unlike the lifetime
    * caps above, this throttles a burst rather than exhausting the key: the
    * counter is per-process and resets after the window elapses.
