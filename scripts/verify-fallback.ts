@@ -18,7 +18,7 @@ import { executeFallback } from "../src/strategies/fallback.js";
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
-let mode: "ok" | "429" | "500" | "401" | "404" | "400-model" | "400-body" | "400-context" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
+let mode: "ok" | "429" | "500" | "401" | "403" | "410" | "404" | "400-model" | "400-body" | "400-context" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
 const hits: string[] = [];
 /** Every model the fake upstream was asked for, in order. */
 const askedModels: string[] = [];
@@ -51,6 +51,17 @@ const server = createServer((req, res) => {
     if (mode === "401") {
       res.writeHead(401, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
+    }
+    // A 403 about the MODEL, not the key: a valid credential the account's tier
+    // does not let use this particular model.
+    if (mode === "403") {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: `You do not have access to model ${payload.model}` } }));
+    }
+    // 410 Gone: the model was retired upstream, permanently.
+    if (mode === "410") {
+      res.writeHead(410, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: `The model ${payload.model} has reached its end of life and is no longer available` } }));
     }
     if (mode === "404") {
       res.writeHead(404, { "Content-Type": "application/json" });
@@ -427,6 +438,91 @@ try {
   );
   check("a 401 stops a combo too", result.attempts === 1, `attempts=${result.attempts}`);
   check("and a single failure is not wrapped in an 'All n failed' list", !/All \d+ targets failed/.test(((await result.response.clone().json()) as any).error?.message ?? ""));
+
+  /**
+   * A 403 is auth *unless* it is about the model.
+   *
+   * Providers gate a subscription-only or higher-tier model with a 403 on a key
+   * that is otherwise valid. Across a combo of different models the next member
+   * may be on the caller's tier, so that 403 must fall through; between sibling
+   * keys of one model it must stop, because the same model is refused for the
+   * same reason on every key.
+   */
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "403";
+  result = await executeFallback(
+    [
+      { provider: "groq", model: "model-a", connection: comboA, proxy: null },
+      { provider: "groq", model: "model-b", connection: comboB, proxy: null },
+    ],
+    comboBody,
+    "openai",
+    { combo: "test", scope: "distinct-models" }
+  );
+  check("a model-scoped 403 falls through a combo", result.attempts === 2, `attempts=${result.attempts}`);
+  check("...reaching the next member", askedModels.length === 2, askedModels.join(","));
+
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "403";
+  reset(first.id, { cooldownUntil: null, lastError: null });
+  reset(second.id, { cooldownUntil: null, lastError: null });
+  result = await executeFallback(targets(), body);
+  check("a 403 stops between keys of one model", result.attempts === 1, `attempts=${result.attempts}`);
+
+  /**
+   * 410 Gone — the model is retired upstream, permanently.
+   *
+   * It must advance the chain (a combo has other members; even a same-model pool
+   * has nothing to gain but must not hang), and — unlike a bare 404 — it is the
+   * signal the retirement pass acts on, so the failure has to reach the client
+   * as a real error when nothing else can serve it.
+   */
+  askedModels.length = 0;
+  clearUsageLogs();
+  mode = "410";
+  reset(first.id, { cooldownUntil: null, lastError: null });
+  reset(second.id, { cooldownUntil: null, lastError: null });
+  result = await executeFallback(targets(), body);
+  check("a 410 falls through", result.attempts === 2, `attempts=${result.attempts}`);
+  check("a 410 with every target gone surfaces as an error", result.response.status === 410, `status=${result.response.status}`);
+
+  /**
+   * The 410 above must also take the model out of rotation.
+   *
+   * This is what makes retirement pay off: the next request for the same model
+   * must not pick the corpse again. `selectByModel` only skips a model that is
+   * explicitly present-and-disabled, so the flag has to be on the list — and it
+   * must NOT be dropped, or the connection falls back to "unscanned, try me".
+   */
+  {
+    const { getConnectionById: getConn } = await import("../src/store/repos.js");
+    const after = getConn(first.id);
+    const model = after?.models.find((m) => m.id === "llama-3.3-70b-versatile");
+    check("the 410 switched the model off", model?.enabled === false, JSON.stringify(model));
+    check("and recorded why", /Retired upstream/.test(model?.lastTest?.error ?? ""), model?.lastTest?.error);
+    check(
+      "the id is still on the list, so the connection is not treated as unscanned",
+      after?.models.some((m) => m.id === "llama-3.3-70b-versatile") === true
+    );
+
+    // Both keys serve the same model, so both saw the same 410 and both were
+    // retired — the verdict is about the model, not the key.
+    hits.length = 0;
+    clearUsageLogs();
+    const secondConn = getConn(second.id);
+    check(
+      "the sibling key retired the same model",
+      secondConn?.models[0]?.enabled === false,
+      JSON.stringify(secondConn?.models[0])
+    );
+
+    // Re-enable for the cases that follow.
+    const { updateConnection: resetConn } = await import("../src/store/repos.js");
+    resetConn(first.id, { models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
+    resetConn(second.id, { models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
+  }
 
   /**
    * ── A non-streaming request whose upstream answers in SSE ─────────────────

@@ -30,6 +30,7 @@ const SCRIPTS = [
   "verify-codex",
   "verify-copilot",
   "verify-sim",
+  "verify-cloudflare",
   "verify-geminicli",
   "verify-grokcli",
   "verify-fusion",

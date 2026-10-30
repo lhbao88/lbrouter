@@ -11,6 +11,7 @@ import { ClineExecutor } from "./cline.js";
 import { FactoryExecutor } from "./factory.js";
 import { CommandCodeExecutor } from "./commandcode.js";
 import { SimExecutor } from "./sim.js";
+import { CloudflareExecutor } from "./cloudflare.js";
 import { PROVIDERS } from "../providers/index.js";
 
 /**
@@ -29,6 +30,7 @@ const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
   factory: FactoryExecutor,
   commandcode: CommandCodeExecutor,
   sim: SimExecutor,
+  cloudflare: CloudflareExecutor,
 };
 
 const cache = new Map<string, BaseExecutor>();
@@ -61,4 +63,5 @@ export { ClineExecutor } from "./cline.js";
 export { FactoryExecutor } from "./factory.js";
 export { CommandCodeExecutor } from "./commandcode.js";
 export { SimExecutor } from "./sim.js";
+export { CloudflareExecutor } from "./cloudflare.js";
 

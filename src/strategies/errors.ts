@@ -56,17 +56,54 @@ export function classifyError(
   }
 
   /**
-   * Auth errors → no fallback, in either scope.
+   * A rejected credential → no fallback, in either scope.
    *
-   * A rejected credential is the same credential wherever the request goes, and
-   * in a combo every member would reject it identically. The one thing that
-   * could differ — a provider the key has no access to — is reported as 403 by
-   * some upstreams, but retrying that across a combo of unrelated providers
-   * would be guessing.
+   * The same credential is rejected wherever the request goes, so retrying it
+   * changes nothing.
    */
-  if (status === 401 || status === 403) {
+  if (status === 401) {
     return {
       shouldFallback: false,
+      cooldownMs: 0,
+      retryAfter: null,
+    };
+  }
+
+  /**
+   * A 403 is mostly auth, but not always.
+   *
+   * Some providers report a valid key that simply is not entitled to a
+   * particular *model* this way — a free tier that does not include `gpt-4o`,
+   * a subscription-only model, a plan gate worded as "action plan limited".
+   * That is a property of the model, not the credential, so inside a combo of
+   * different models the next member is genuinely worth trying. Across sibling
+   * keys of one model it is not: the same key tier, or another one of the same
+   * tier, will refuse identically — and retrying an auth failure there only
+   * burns a slot.
+   */
+  if (status === 403) {
+    return {
+      shouldFallback: scope === "distinct-models",
+      cooldownMs: 0,
+      retryAfter: null,
+    };
+  }
+
+  /**
+   * 410 Gone — the model was retired upstream, permanently.
+   *
+   * NVIDIA and Ollama Cloud answer a removed model this way rather than with a
+   * 404. Like a 404 it will never be there again on this provider, so a combo
+   * should move on; unlike a 404 there is nothing worth retrying even on
+   * another key of the same model, because the whole model is gone. Retrying it
+   * forever is the "corpse burns a fallback slot on every request" failure, so
+   * the model is also retired out of the connection's own list (see
+   * `retireReportedModel`), and this branch only decides the one request in
+   * front of it.
+   */
+  if (status === 410) {
+    return {
+      shouldFallback: true,
       cooldownMs: 0,
       retryAfter: null,
     };

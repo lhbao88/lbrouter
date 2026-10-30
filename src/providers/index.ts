@@ -19,6 +19,7 @@ import mistral from "./registry/mistral.js";
 import moonshot from "./registry/moonshot.js";
 import sambanova from "./registry/sambanova.js";
 import nvidia from "./registry/nvidia.js";
+import cloudflare from "./registry/cloudflare.js";
 import cerebras from "./registry/cerebras.js";
 import githubmodels from "./registry/githubmodels.js";
 import deepseek from "./registry/deepseek.js";
@@ -64,6 +65,7 @@ const REGISTRY: RegistryEntry[] = [
   moonshot,
   sambanova,
   nvidia,
+  cloudflare,
   cerebras,
   githubmodels,
   deepseek,

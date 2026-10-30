@@ -274,6 +274,28 @@ try {
 
   // ── usage rows accumulated across all of the above ──
   check("usage logged for combos", getUsageLogs(100).some((l) => l.combo === "rr2"), "");
+
+  /**
+   * ── what counts as "the upstream retired this model" ──────────────────────
+   *
+   * The retirement pass acts on this verdict, so its boundary is the safety
+   * property: a bare 404 is a routing miss and must never disable a model,
+   * while a 410 or an end-of-life 404 is permanent and should.
+   */
+  {
+    const { isModelRetired } = await import("../src/strategies/retire.js");
+    check("a 410 is definitive", isModelRetired(410, "Gone"));
+    check(
+      "a 404 with end-of-life wording counts",
+      isModelRetired(404, "The model llama-3.3-70b has reached its end of life and is no longer available")
+    );
+    check("a 404 saying 'no longer supported' counts", isModelRetired(404, "model X is no longer supported"));
+    check("a bare 404 does not", !isModelRetired(404, "Not Found"));
+    check("a load balancer's 404 does not", !isModelRetired(404, "Provider returned error"));
+    check("a 404 naming an account does not", !isModelRetired(404, "Function 'abc': Not found for account 'x'"));
+    check("a 500 never counts", !isModelRetired(500, "the model is no longer available"));
+    check("a 429 never counts", !isModelRetired(429, "model deprecated, slow down"));
+  }
 } finally {
   for (const name of ["rr", "rr2", "wt", "fu", "ch"]) {
     try { deleteCombo(name); } catch {}

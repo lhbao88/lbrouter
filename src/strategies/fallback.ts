@@ -10,6 +10,7 @@ import {
 } from "../translate/index.js";
 import { assembleCompletion } from "../translate/stream.js";
 import type { StreamUsage } from "../translate/index.js";
+import { retireReportedModel } from "./retire.js";
 import {
   classifyError,
   calculateCooldownUntil,
@@ -280,6 +281,11 @@ export async function executeFallback(
           ...(cooldownUntil ? { cooldownUntil } : {}),
           lastError: errorText,
         });
+
+        // A model the upstream says is gone will not answer next time either, so
+        // switch it off before the next request pays the same round trip. Only a
+        // definitive verdict acts (see `isModelRetired`); a bare 404 does not.
+        retireReportedModel(connection.id, target.model, response.status, errorText);
 
         record(response.status, latencyMs, errorText, undefined, {
           // A client/request fault is not the connection's health problem, and
