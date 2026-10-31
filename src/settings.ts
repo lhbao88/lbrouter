@@ -230,6 +230,14 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
   {
+    key: "topupRequestsEnabled",
+    label: "Manual top-up requests",
+    help: "Let users ask you for credit by hand (the 'Ask the operator for credit' link). Turn it off to offer only online payment — the request form and its API are then hidden and refused.",
+    type: "boolean",
+    default: true,
+    group: "User portal",
+  },
+  {
     key: "googleAuthEnabled",
     label: "Google sign-in",
     help: "Show the 'Continue with Google' button on the portal. Requires the Google client ID and secret below to be set.",
@@ -504,6 +512,7 @@ export interface Settings {
   referralEnabled: boolean;
   referralRefereeRewardUsd: number;
   referralReferrerRewardUsd: number;
+  topupRequestsEnabled: boolean;
   googleAuthEnabled: boolean;
   googleClientId: string;
   googleClientSecret: string;
@@ -648,6 +657,7 @@ export function getSettings(): Settings {
     referralEnabled: readBoolean("referralEnabled"),
     referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),
     referralReferrerRewardUsd: readNumber("referralReferrerRewardUsd"),
+    topupRequestsEnabled: readBoolean("topupRequestsEnabled"),
     googleAuthEnabled: readBoolean("googleAuthEnabled"),
     googleClientId: readString("googleClientId"),
     googleClientSecret: readString("googleClientSecret"),
@@ -828,6 +838,16 @@ export function registrationEnabled(): boolean {
 export function signupDisabledNotice(): string {
   const stored = getSettings().signupDisabledMessage?.trim();
   return stored || "Registration is temporarily disabled. Please check back later.";
+}
+
+/**
+ * Whether users may ask the operator for credit by hand (the "Ask the operator
+ * for credit" link and its API). On by default so an install that never touches
+ * the setting keeps its existing behaviour; an operator who takes money online
+ * only can turn it off to hide and refuse the request form.
+ */
+export function topupRequestsEnabled(): boolean {
+  return getSettings().topupRequestsEnabled;
 }
 
 /** The brand name shown in emails and on the portal. */

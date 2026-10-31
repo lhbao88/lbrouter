@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenLimit } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenLimit, topupRequestsEnabled } from "../settings.js";
 import { trustProxy } from "../config.js";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -263,6 +263,9 @@ portal.get("/meta", (c) => {
     // than letting a visitor fill a form that the server will refuse.
     registrationEnabled: registrationEnabled(),
     registrationDisabledMessage: signupDisabledNotice(),
+    // Whether the "Ask the operator for credit" path is offered. The portal hides
+    // the link when this is false, and the routes below refuse it too.
+    topupRequestsEnabled: topupRequestsEnabled(),
     social: availableProviders(),
   });
 });
@@ -1322,6 +1325,9 @@ portal.get("/wallet", (c) => {
 /** Ask the operator for credit. Emails the support inbox when SMTP is set up. */
 portal.post("/topup-requests", async (c) => {
   const user = c.get("user");
+  if (!topupRequestsEnabled()) {
+    return c.json({ error: "Manual top-up requests are turned off. Top up online instead." }, 403);
+  }
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 

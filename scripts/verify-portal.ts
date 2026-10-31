@@ -375,6 +375,21 @@ check(
 );
 check("portal token cannot resolve requests", (await app.request(`/api/topup-requests/${reqId}/resolve`, { method: "POST", headers: { Authorization: `Bearer ${userToken}`, "Content-Type": "application/json" }, body: "{}" })).status === 401);
 
+// The operator can turn manual top-up requests off: /meta reflects it and the
+// route refuses a new request (online payment may be the only path then).
+check("manual top-up requests are on by default", (await (await portalReq("/meta")).json()).topupRequestsEnabled === true);
+await settings.updateSetting("topupRequestsEnabled", false);
+check("meta reports manual requests off", (await (await portalReq("/meta")).json()).topupRequestsEnabled === false);
+check(
+  "a top-up request is refused while the feature is off",
+  (await portalReq("/topup-requests", { method: "POST", body: JSON.stringify({ amountUsd: 5 }) }, userToken)).status === 403
+);
+await settings.updateSetting("topupRequestsEnabled", true);
+check(
+  "turning it back on restores the request path",
+  (await portalReq("/topup-requests", { method: "POST", body: JSON.stringify({ amountUsd: 5, message: "again" }) }, userToken)).status === 201
+);
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 6. Admin guards
 // ────────────────────────────────────────────────────────────────────────────────

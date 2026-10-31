@@ -2367,9 +2367,12 @@ window.openTopupRequest = function () {
   // Online payment is the primary path when this install can take one; the
   // "ask the operator" form stays one click away inside it (and is the only
   // path otherwise), because some buyers have no card and some operators run
-  // on bank transfer.
+  // on bank transfer. When the operator has turned manual requests off, it is
+  // never offered — online only, or a message if there is no online path either.
+  const manual = state.meta?.topupRequestsEnabled !== false;
   if (state.payments?.enabled) openCheckoutDialog();
-  else openOperatorRequest();
+  else if (manual) openOperatorRequest();
+  else toast("Top-ups are handled online. Please check back when a payment method is available.");
 };
 
 /** Ask the operator for credit: a request they approve or decline by hand. */
@@ -2451,7 +2454,10 @@ function openCheckoutDialog() {
   const packs = (state.payments?.packs || []).filter((p) => p.providers.some((x) => !x.unavailableReason));
   const chosen = packs.find((p) => p.recommended) || packs[0];
   if (!chosen) {
-    openOperatorRequest();
+    // No pack any live provider can take. Fall back to the operator form only if
+    // manual requests are enabled; otherwise there is simply nothing on offer.
+    if (state.meta?.topupRequestsEnabled !== false) openOperatorRequest();
+    else toast("No payment method is available right now. Please check back later.");
     return;
   }
 
@@ -2478,7 +2484,7 @@ function openCheckoutDialog() {
         <div class="field-note muted">Any tax the provider adds is shown on its page; your wallet receives the full amount chosen.</div>
       </div>
       <div class="field"><span>Pay with</span><div id="mMethods">${methodsFor(chosen.id)}</div></div>
-      <p class="pay-alt">Can't pay online? <button type="button" class="pay-alt-link" id="mAskOperator">Ask the operator for credit</button></p>`,
+      ${state.meta?.topupRequestsEnabled !== false ? `<p class="pay-alt">Can't pay online? <button type="button" class="pay-alt-link" id="mAskOperator">Ask the operator for credit</button></p>` : ""}`,
     confirmLabel: "Continue to payment",
     onConfirm: async () => {
       const provider = document.querySelector('input[name="mProvider"]:checked')?.value;
@@ -2499,8 +2505,9 @@ function openCheckoutDialog() {
     });
   }
 
-  // Asking the operator stays one click away for buyers who cannot pay online.
-  $("#mAskOperator").addEventListener("click", () => {
+  // Asking the operator stays one click away for buyers who cannot pay online —
+  // when the operator offers it (the link is absent when they do not).
+  $("#mAskOperator")?.addEventListener("click", () => {
     closeModal();
     openOperatorRequest();
   });
