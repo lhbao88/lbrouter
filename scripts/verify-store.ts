@@ -676,6 +676,10 @@ for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-
 // upstream — and the portal's catalogue could not express either.
 {
   const userRepos = await import("../src/store/userRepos.js");
+  // The billing hook computes and freezes each row's cost in logUsage; the spend
+  // figures below sum that stored value, so it must be installed (the app installs
+  // it at start(), which this script does not call).
+  userRepos.installBilling();
   userRepos.upsertCatalogEntry("cache-priced", {
     title: "Cache priced",
     access: "paid",

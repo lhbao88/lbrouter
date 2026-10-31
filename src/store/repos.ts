@@ -1088,12 +1088,55 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
   const db = getDb();
   const id = randomBytes(8).toString("hex");
 
+  const promptTokens = data.promptTokens ?? 0;
+  const completionTokens = data.completionTokens ?? 0;
+  const cacheReadTokens = data.cacheReadTokens ?? 0;
+  const cacheWriteTokens = data.cacheWriteTokens ?? 0;
+
+  /**
+   * Draw down the owning user's credit wallet for a paid combo, and settle this
+   * request's cost in the same step.
+   *
+   * The one place every upstream call passes through with its token counts, its
+   * combo, and the key that caused it — so it is where per-token billing belongs.
+   * The hook returns the micro-USD it charged (0 for a free combo, an operator
+   * key, or a failed call); that figure is stored on the row so every later
+   * spend read sums a settled number instead of re-pricing history against
+   * whatever the catalog says today. Deferred-required to avoid a static import
+   * cycle (userRepos imports repos), and fully guarded: a billing write must
+   * never break a response that already succeeded upstream.
+   */
+  let costMicros = data.costMicros ?? 0;
+  let uncachedCostMicros = data.uncachedCostMicros ?? 0;
+  try {
+    if (data.apiKeyId && data.combo) {
+      const charged = chargeUsageHook?.(
+        data.apiKeyId,
+        data.combo,
+        promptTokens,
+        completionTokens,
+        id,
+        // Priced on their own: a cached read costs a fraction of fresh input,
+        // and a cache write a premium — billing the same rate for all three is
+        // what the columns exist to fix.
+        cacheReadTokens,
+        cacheWriteTokens
+      );
+      if (charged) {
+        costMicros = charged.cost;
+        uncachedCostMicros = charged.uncachedCost;
+      }
+    }
+  } catch {
+    /* ignore — never let billing break a delivered response */
+  }
+
   db.prepare(`
     INSERT INTO usage (
       id, ts, combo, model, provider, connectionId, proxyId,
       status, latencyMs, promptTokens, completionTokens,
-      cacheReadTokens, cacheWriteTokens, error, apiKeyId
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      cacheReadTokens, cacheWriteTokens, costMicros, uncachedCostMicros, error, apiKeyId
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     data.ts,
@@ -1104,10 +1147,12 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     data.proxyId,
     data.status,
     data.latencyMs,
-    data.promptTokens,
-    data.completionTokens,
-    data.cacheReadTokens ?? 0,
-    data.cacheWriteTokens ?? 0,
+    promptTokens,
+    completionTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    costMicros,
+    uncachedCostMicros,
     data.error ?? null,
     data.apiKeyId ?? null
   );
@@ -1115,35 +1160,7 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
   // A combo makes several upstream calls per client request, so counting tokens
   // here — once per upstream call — is what the per-key token cap is meant to
   // measure: the total the key actually caused, not the number of requests.
-  addApiKeyTokens(data.apiKeyId ?? null, (data.promptTokens ?? 0) + (data.completionTokens ?? 0));
-
-  /**
-   * Draw down the owning user's credit wallet for a paid combo.
-   *
-   * The one place every upstream call passes through with its token counts, its
-   * combo, and the key that caused it — so it is where per-token billing belongs.
-   * Deferred-required to avoid a static import cycle (userRepos imports repos),
-   * and fully guarded: a billing write must never break a response that already
-   * succeeded upstream, exactly like the token accounting above.
-   */
-  try {
-    if (data.apiKeyId && data.combo) {
-      chargeUsageHook?.(
-        data.apiKeyId,
-        data.combo,
-        data.promptTokens ?? 0,
-        data.completionTokens ?? 0,
-        id,
-        // Priced on their own: a cached read costs a fraction of fresh input,
-        // and a cache write a premium — billing the same rate for all three is
-        // what the columns exist to fix.
-        data.cacheReadTokens ?? 0,
-        data.cacheWriteTokens ?? 0
-      );
-    }
-  } catch {
-    /* ignore — never let billing break a delivered response */
-  }
+  addApiKeyTokens(data.apiKeyId ?? null, promptTokens + completionTokens);
 }
 
 /**
@@ -1162,7 +1179,7 @@ type ChargeUsageHook = (
   usageId: string,
   cacheReadTokens: number,
   cacheWriteTokens: number
-) => void;
+) => { cost: number; uncachedCost: number };
 
 let chargeUsageHook: ChargeUsageHook | null = null;
 
@@ -1249,24 +1266,12 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
         COALESCE(SUM(completionTokens), 0) AS completionTokens,
         COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
         COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
-        -- Cache saving, from the same catalogue prices billing uses. Only a paid
-        -- combo was billed either way, so a free model contributes 0 to both.
-        COALESCE(SUM(
-          CASE WHEN c.access = 'paid' THEN
-            ((u.promptTokens + u.cacheReadTokens + u.cacheWriteTokens) * c.priceInputPerMTokensMicros
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-          ELSE 0 END
-        ), 0) AS cacheUncachedMicros,
-        COALESCE(SUM(
-          CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * c.priceInputPerMTokensMicros
-             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
-             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-          ELSE 0 END
-        ), 0) AS cacheActualMicros,
+        -- Both figures are the charge-time ones frozen on the row, so the cache
+        -- saving does not drift when the catalogue is repriced.
+        COALESCE(SUM(u.uncachedCostMicros), 0) AS cacheUncachedMicros,
+        COALESCE(SUM(u.costMicros), 0) AS cacheActualMicros,
         COALESCE(AVG(latencyMs), 0) AS avgLatencyMs
-      FROM usage u LEFT JOIN combo_catalog c ON c.comboName = u.combo WHERE u.ts >= ?
+      FROM usage u WHERE u.ts >= ?
     `)
     .get(since) as any;
 

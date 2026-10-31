@@ -827,6 +827,21 @@ export interface UsageLog {
    */
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /**
+   * Micro-USD actually charged for this request, frozen when the row is written.
+   *
+   * The billing hook computes it once (from the combo's price at that moment) and
+   * it is stored, so every spend figure — the per-key card, the Usage tab, exports —
+   * sums a settled number rather than re-deriving cost from today's prices. That
+   * keeps a key's spend matching the ledger even after a model is repriced.
+   */
+  costMicros?: number;
+  /**
+   * What the same request would have cost with no prompt cache, at charge time.
+   * Stored beside {@link costMicros} so "cache saved" is measured on one price
+   * basis and does not drift when the catalog is edited.
+   */
+  uncachedCostMicros?: number;
   /** Error message when the request failed. */
   error?: string | null;
 }

@@ -170,6 +170,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 24");
   }
 
+  if (version < 25) {
+    console.log("Running migration 025...");
+    migration025(db);
+    db.pragma("user_version = 25");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -555,6 +561,53 @@ function migration023(db: Database.Database) {
 function migration024(db: Database.Database) {
   addColumn(db, "api_keys", "spendLimitMicros", "INTEGER");
   addColumn(db, "api_keys", "spendMicros", "INTEGER NOT NULL DEFAULT 0");
+}
+
+/**
+ * Record the money actually charged for each request, frozen at write time.
+ *
+ * Every usage-derived spend figure (the per-key card, the Usage tab, exports, the
+ * Overview) used to be *recomputed* from the row's tokens × the combo's *current*
+ * catalog price on every read. That made history mutable: lowering a combo's price
+ * (a discount, a correction) silently rewrote past spend, so a key's "$ spent" no
+ * longer matched the ledger it had actually been charged — a key that had spent
+ * $2.01 could report $1.82 the moment its model was repriced.
+ *
+ * `costMicros` is the exact micro-USD the billing hook debited when the row was
+ * written (0 for a free combo, an operator key, or a failed call). Summing it is
+ * now the single honest answer to "what did this cost", and it cannot move when a
+ * price changes. Existing rows are backfilled once from the current prices — the
+ * best estimate available for history that predates this column — and thereafter
+ * are frozen.
+ */
+function migration025(db: Database.Database) {
+  addColumn(db, "usage", "costMicros", "INTEGER NOT NULL DEFAULT 0");
+  // The same traffic as if every prompt token were billed fresh at the charge-time
+  // input price — stored alongside so the "cache saved" figure stays on the same
+  // frozen basis as costMicros rather than mixing in today's prices.
+  addColumn(db, "usage", "uncachedCostMicros", "INTEGER NOT NULL DEFAULT 0");
+  db.exec(`
+    UPDATE usage SET
+      costMicros = (
+        SELECT CAST(
+          (usage.promptTokens * c.priceInputPerMTokensMicros
+           + usage.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
+           + usage.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
+           + usage.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
+        AS INTEGER)
+        FROM combo_catalog c WHERE c.comboName = usage.combo AND c.access = 'paid'
+      ),
+      uncachedCostMicros = (
+        SELECT CAST(
+          ((usage.promptTokens + usage.cacheReadTokens + usage.cacheWriteTokens) * c.priceInputPerMTokensMicros
+           + usage.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
+        AS INTEGER)
+        FROM combo_catalog c WHERE c.comboName = usage.combo AND c.access = 'paid'
+      )
+    WHERE EXISTS (
+      SELECT 1 FROM combo_catalog c WHERE c.comboName = usage.combo AND c.access = 'paid'
+    )
+  `);
 }
 
 function migration011(db: Database.Database) {

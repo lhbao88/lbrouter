@@ -822,15 +822,20 @@ export function chargeForUsage(
   usageId: string,
   cacheReadTokens = 0,
   cacheWriteTokens = 0
-): void {
+): { cost: number; uncachedCost: number } {
   const key = getApiKeyById(apiKeyId);
-  if (!key || !key.userId) return; // operator key — no wallet
+  if (!key || !key.userId) return { cost: 0, uncachedCost: 0 }; // operator key — no wallet
   const cost = costMicros(comboName, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens);
-  if (cost <= 0) return;
+  // The same traffic billed as all-fresh input, for the "cache saved" figure.
+  const uncachedCost = costMicros(comboName, promptTokens + cacheReadTokens + cacheWriteTokens, completionTokens, 0, 0);
+  if (cost <= 0) return { cost: 0, uncachedCost: 0 };
   adjustWallet(key.userId, -cost, "debit", `usage:${usageId}:${comboName}`);
   // Track spend against the key itself for its optional per-key budget, which is
   // independent of the wallet balance the debit above draws down.
   addApiKeySpend(apiKeyId, cost);
+  // Returned so the usage row records exactly what was charged; every spend read
+  // then sums a settled figure that a later price change cannot rewrite.
+  return { cost, uncachedCost };
 }
 
 /** Whether a user's wallet can still afford a paid request. */
@@ -919,26 +924,14 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
         COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
         COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
-        COALESCE(SUM(
-          CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * c.priceInputPerMTokensMicros
-             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
-             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-          ELSE 0 END
-        ), 0) AS spendMicros,
-        -- The same rows as if every prompt token were billed fresh: the figure
-        -- the saving is measured against. Same JOIN and price columns, so the two
-        -- totals stay consistent with each other and with costMicros().
-        COALESCE(SUM(
-          CASE WHEN c.access = 'paid' THEN
-            ((u.promptTokens + u.cacheReadTokens + u.cacheWriteTokens) * c.priceInputPerMTokensMicros
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-          ELSE 0 END
-        ), 0) AS uncachedCostMicros
+        -- What was actually charged (frozen per row), so the headline matches the
+        -- ledger it drew down regardless of later price edits.
+        COALESCE(SUM(u.costMicros), 0) AS spendMicros,
+        -- The same rows as if every prompt token were billed fresh, frozen at
+        -- charge time too, so the saving does not drift when prices are edited.
+        COALESCE(SUM(u.uncachedCostMicros), 0) AS uncachedCostMicros
       FROM usage u
       JOIN api_keys k ON k.id = u.apiKeyId
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE ${sql}
     `)
     .get(...params) as any;
@@ -1111,15 +1104,9 @@ export function getUserUsageRowsForExport(
       SELECT u.ts, u.combo, u.model, u.status, u.latencyMs, u.promptTokens, u.completionTokens,
              u.cacheReadTokens, u.cacheWriteTokens,
              k.label AS keyLabel,
-             CASE WHEN c.access = 'paid' THEN
-               (u.promptTokens * c.priceInputPerMTokensMicros
-             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
-             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-             ELSE 0 END AS spendMicros
+             u.costMicros AS spendMicros
       FROM usage u
       JOIN api_keys k ON k.id = u.apiKeyId
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE ${sql}
       ORDER BY u.ts DESC LIMIT ?
     `)
@@ -1151,15 +1138,7 @@ export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filte
   // three describe one set of rows.
   const { sql, params } = usageLogWhere(userId, { ...filter, from: filter.from ?? from });
 
-  const spend = `
-    COALESCE(SUM(
-      CASE WHEN c.access = 'paid' THEN
-        (u.promptTokens * c.priceInputPerMTokensMicros
-             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
-             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-      ELSE 0 END
-    ), 0) AS spendMicros`;
+  const spend = `COALESCE(SUM(u.costMicros), 0) AS spendMicros`;
 
   const byCombo = db
     .prepare(`
@@ -1167,7 +1146,6 @@ export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filte
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(AVG(u.latencyMs), 0) AS avgLatencyMs, ${spend}
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE ${sql}
       GROUP BY u.combo ORDER BY spendMicros DESC, requests DESC
     `)
@@ -1179,7 +1157,6 @@ export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filte
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(AVG(u.latencyMs), 0) AS avgLatencyMs, ${spend}
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE ${sql}
       GROUP BY u.apiKeyId ORDER BY spendMicros DESC, requests DESC
     `)
@@ -1205,7 +1182,6 @@ export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filte
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
         COALESCE(AVG(u.latencyMs), 0) AS avgLatencyMs, ${spend}
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE ${sql}
       GROUP BY COALESCE(NULLIF(u.combo, ''), u.model)
       ORDER BY spendMicros DESC, requests DESC LIMIT 20
@@ -1217,7 +1193,6 @@ export function getUserUsageBreakdown(userId: string, sinceHours = 24 * 7, filte
       SELECT substr(u.ts, 1, 10) AS day, COUNT(*) AS requests,
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures, ${spend}
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE ${sql}
       GROUP BY day ORDER BY day ASC
     `)
@@ -1256,16 +1231,8 @@ export function getUserSpendSeries(userId: string, days = 14): Array<{ day: stri
     .prepare(`
       SELECT substr(u.ts, 1, 10) AS day, COUNT(*) AS requests,
         SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
-        COALESCE(SUM(
-          CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * c.priceInputPerMTokensMicros
-             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
-             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-          ELSE 0 END
-        ), 0) AS spendMicros
+        COALESCE(SUM(u.costMicros), 0) AS spendMicros
       FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE k.userId = ? AND u.ts >= ?
       GROUP BY day
     `)
@@ -1400,17 +1367,12 @@ export function getUsageByKey(userId: string, sinceHours = 24 * 30): any[] {
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
         COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
         COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
-        COALESCE(SUM(
-          CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * c.priceInputPerMTokensMicros
-             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
-             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-          ELSE 0 END
-        ), 0) AS spendMicros
+        -- The money actually charged per row (frozen at write time), not a
+        -- re-pricing against today's catalog — so a key's spend stays put when a
+        -- model is discounted or corrected.
+        COALESCE(SUM(u.costMicros), 0) AS spendMicros
       FROM api_keys k
       LEFT JOIN usage u ON u.apiKeyId = k.id AND u.ts >= ?
-      LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE k.userId = ?
       GROUP BY k.id
       ORDER BY COALESCE(k.lastUsedAt, k.createdAt) DESC
@@ -1442,15 +1404,8 @@ export function getKeyUsageDetail(userId: string, keyId: string, limit = 100): a
         COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
         COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
         COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
-        COALESCE(SUM(
-          CASE WHEN c.access = 'paid' THEN
-            (u.promptTokens * c.priceInputPerMTokensMicros
-             + u.cacheReadTokens * COALESCE(c.priceCacheReadPerMTokensMicros, (c.priceInputPerMTokensMicros + 5) / 10)
-             + u.cacheWriteTokens * COALESCE(c.priceCacheWritePerMTokensMicros, (c.priceInputPerMTokensMicros * 5 + 2) / 4)
-             + u.completionTokens * c.priceOutputPerMTokensMicros) / 1000000.0
-          ELSE 0 END
-        ), 0) AS spendMicros
-      FROM usage u LEFT JOIN combo_catalog c ON c.comboName = u.combo
+        COALESCE(SUM(u.costMicros), 0) AS spendMicros
+      FROM usage u
       WHERE u.apiKeyId = ?
     `)
     .get(keyId) as any;

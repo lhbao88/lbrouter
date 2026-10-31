@@ -586,6 +586,40 @@ const adminRow = adminUsers?.find((u: any) => u.id === brUser.id);
 check("admin users list carries per-source credit", Boolean(adminRow?.credit), JSON.stringify(adminRow?.credit));
 check("...as USD matching the micros", adminRow?.credit ? Math.round(adminRow.credit.addFundsEverUsd * 1e6) === 20_000_000 : false, `got ${adminRow?.credit?.addFundsEverUsd}`);
 
+// ────────────────────────────────────────────────────────────────────────────────
+// 7d. Spend is frozen at charge time — a later price change must not rewrite it
+// ────────────────────────────────────────────────────────────────────────────────
+// Reproduces the reported bug: a key's "$ spent" (re-derived from the catalog on
+// every read) dropped when the model was discounted, so it stopped matching the
+// ledger it had actually been charged. Now cost is stored per row.
+{
+  const spUser = userRepos.createUser({ email: "frozen@example.com", displayName: "Frozen", emailVerified: true });
+  const { apiKey: spKey } = repos.createApiKey("frozen-key", { userId: spUser.id });
+  userRepos.upsertCatalogEntry("frozen-combo", {
+    access: "paid", priceInputPerMTokensMicros: 1_000_000, priceOutputPerMTokensMicros: 2_000_000,
+  });
+  repos.logUsage({
+    ts: new Date().toISOString(), combo: "frozen-combo", model: "m", provider: "p", connectionId: "c",
+    proxyId: null, status: 200, latencyMs: 10, promptTokens: 500_000, completionTokens: 250_000,
+    cacheReadTokens: 0, cacheWriteTokens: 0, error: null, apiKeyId: spKey.id,
+  });
+  const spendBefore = userRepos.getUsageByKey(spUser.id).find((k: any) => k.id === spKey.id).spendMicros;
+  const ledgerBefore = repos.getApiKeyById(spKey.id)!.spendMicros;
+  check("spend before a price change matches the ledger", spendBefore === ledgerBefore && spendBefore > 0, `${spendBefore} vs ${ledgerBefore}`);
+
+  // Discount the model 80% after the fact (the reported trigger).
+  userRepos.upsertCatalogEntry("frozen-combo", {
+    access: "paid", priceInputPerMTokensMicros: 200_000, priceOutputPerMTokensMicros: 400_000,
+  });
+  const spendAfter = userRepos.getUsageByKey(spUser.id).find((k: any) => k.id === spKey.id).spendMicros;
+  check("a later discount does not rewrite past spend", spendAfter === spendBefore, `${spendAfter} vs ${spendBefore}`);
+
+  // And flipping the combo to free must not erase the spend that was charged.
+  userRepos.upsertCatalogEntry("frozen-combo", { access: "free" });
+  const spendFree = userRepos.getUsageByKey(spUser.id).find((k: any) => k.id === spKey.id).spendMicros;
+  check("...nor does turning the combo free", spendFree === spendBefore, `${spendFree} vs ${spendBefore}`);
+}
+
 await settings.updateSetting("googleAuthEnabled", false);
 await settings.updateSetting("signupGrantUsd", 0);
 await settings.updateSetting("referralEnabled", false);
@@ -642,33 +676,32 @@ userRepos.setLowBalanceMailHook(null);
 // not confused with usage earlier sections logged against this user's other keys.
 const freshKey = await (await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "usage-test" }) }, userToken)).json();
 const keyId: string = freshKey.apiKey.id;
+// Still used by the CSV-export escaping test below, which seeds a raw row with a
+// hostile key label (spend is irrelevant there).
+const conn = getDb();
 
 // Seed a couple of usage rows for that key so the rollup has something to show.
 // A portal key's model must be a published combo, so publish one first.
 userRepos.upsertCatalogEntry("fleet-test", { access: "free", visibility: "public", enabled: true });
 userRepos.upsertCatalogEntry("paid-test", { access: "paid", visibility: "public", enabled: true, priceInputPerMTokensMicros: 3_000_000, priceOutputPerMTokensMicros: 6_000_000 });
 
-const conn = getDb();
-conn.prepare(`
-  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`).run("u1", new Date().toISOString(), "fleet-test", "m", "p", "c1", 200, 120, 1000, 500, keyId);
-conn.prepare(`
-  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`).run("u2", new Date().toISOString(), "paid-test", "m", "p", "c1", 200, 200, 1000, 1000, keyId);
-conn.prepare(`
-  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`).run("u3", new Date().toISOString(), "paid-test", "m", "p", "c1", 500, 300, 0, 0, keyId);
+// Seed usage through the real logUsage path (not a raw INSERT): that is what
+// computes and freezes the per-row cost the rollup now sums, so the fixtures
+// exercise the same code production does.
+const seedUsage = (combo: string, status: number, latencyMs: number, p: number, c: number, cr = 0, cw = 0) =>
+  repos.logUsage({
+    ts: new Date().toISOString(), combo, model: "m", provider: "p", connectionId: "c1", proxyId: null,
+    status, latencyMs, promptTokens: p, completionTokens: c, cacheReadTokens: cr, cacheWriteTokens: cw,
+    error: null, apiKeyId: keyId,
+  });
+seedUsage("fleet-test", 200, 120, 1000, 500);
+seedUsage("paid-test", 200, 200, 1000, 1000);
+seedUsage("paid-test", 500, 300, 0, 0);
 // A row carrying prompt-cache tokens, whose total must fold into the key's
 // token figure the same way the Usage tab's headline does. Without this the
 // card and the tab disagreed: a key that read a large cached prefix showed a
 // fraction of the tokens the tab counted.
-conn.prepare(`
-  INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, apiKeyId)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-`).run("u4", new Date().toISOString(), "fleet-test", "m", "p", "c1", 200, 90, 200, 100, 7000, 300, keyId);
+seedUsage("fleet-test", 200, 90, 200, 100, 7000, 300);
 
 const byKey = await (await portalReq("/keys/usage", {}, userToken)).json();
 const mine = byKey.find((r: any) => r.id === keyId);
@@ -794,14 +827,18 @@ let meterKeyId = "";
 
   // 500k prompt + 250k completion at $2/$4 per M = $1 + $1 = exactly $2.
   const now = Date.now();
-  const seed = conn.prepare(`
-    INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  seed.run("m1", new Date(now - 3600_000).toISOString(), "meter-test", "m", "p", "c1", 200, 100, 500_000, 250_000, meterKeyId);
+  repos.logUsage({
+    ts: new Date(now - 3600_000).toISOString(), combo: "meter-test", model: "m", provider: "p", connectionId: "c1",
+    proxyId: null, status: 200, latencyMs: 100, promptTokens: 500_000, completionTokens: 250_000,
+    cacheReadTokens: 0, cacheWriteTokens: 0, error: null, apiKeyId: meterKeyId,
+  });
   // Inside the same 24 hours, so the "counted but not charged" assertion below
   // is about this window rather than about a row the window excludes.
-  seed.run("m2", new Date(now - 1800_000).toISOString(), "meter-test", "m", "p", "c1", 500, 200, 0, 0, meterKeyId);
+  repos.logUsage({
+    ts: new Date(now - 1800_000).toISOString(), combo: "meter-test", model: "m", provider: "p", connectionId: "c1",
+    proxyId: null, status: 500, latencyMs: 200, promptTokens: 0, completionTokens: 0,
+    cacheReadTokens: 0, cacheWriteTokens: 0, error: "boom", apiKeyId: meterKeyId,
+  });
 
   /**
    * The pricing is asserted through a key-scoped window rather than the whole
