@@ -121,6 +121,24 @@
     layoutNodes();
   }
 
+  /**
+   * Re-size only if the canvas's on-screen box changed since the last pass.
+   *
+   * A safety net for browsers where the resize signal never arrives — an old
+   * mobile webview with no ResizeObserver, or a layout that settles only after
+   * the tab becomes visible. Polling calls this each tick, so a canvas that
+   * mounted at zero width (a hidden tab) grows to fit once it is on screen
+   * instead of staying a blank 1px sliver forever. The rect read is cheap and
+   * only triggers the real work when the size actually differs.
+   */
+  function resizeIfNeeded() {
+    if (!live.canvas) return;
+    const rect = live.canvas.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width));
+    const h = Math.max(1, Math.floor(rect.height));
+    if (w !== live.w || h !== live.h) resize();
+  }
+
   /** Push a batch of events from the server into the animation. */
   function ingest(events, snapshot) {
     for (const ev of events || []) {
@@ -166,9 +184,23 @@
   }
 
   function drawFrame(now) {
+    // If the canvas we bound to has been detached (the tab body re-rendered), the
+    // loop would paint into an orphan and the visible stage would go blank. Rebind
+    // to the live element instead of giving up.
+    if (live.canvas && !live.canvas.isConnected) {
+      const fresh = document.getElementById("liveTrafficCanvas");
+      if (fresh && fresh !== live.canvas) {
+        live.canvas = fresh;
+        live.ctx = fresh.getContext("2d");
+        resize();
+      }
+    }
     const ctx = live.ctx;
     if (!ctx) return;
     const palette = readPalette();
+    // Self-heal the backing store if the canvas box changed since mount (e.g. a
+    // phone that mounted at zero width, or a browser with no ResizeObserver).
+    resizeIfNeeded();
     ctx.clearRect(0, 0, live.w, live.h);
 
     const dt = live.lastFrame ? Math.min(64, now - live.lastFrame) : 16;
@@ -347,9 +379,17 @@
       live.ctx = canvas.getContext("2d");
       if (!live.ctx) return;
       resize();
-      if (!live._ro) {
-        live._ro = new ResizeObserver(() => resize());
-        live._ro.observe(canvas.parentElement || canvas);
+      // ResizeObserver is the clean signal, but it is not everywhere — an old
+      // mobile webview lacks it, and `new ResizeObserver` then throws. That used
+      // to abort mount() before the render loop started, leaving a blank stage.
+      // Set it up only if present; the per-tick resizeIfNeeded() covers the rest.
+      if (!live._ro && typeof window.ResizeObserver === "function") {
+        try {
+          live._ro = new ResizeObserver(() => resize());
+          live._ro.observe(canvas.parentElement || canvas);
+        } catch {
+          live._ro = null; // fell over for another reason — rely on the poll
+        }
       }
       this.start();
     },
