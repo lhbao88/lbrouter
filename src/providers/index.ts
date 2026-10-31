@@ -22,6 +22,7 @@ import nvidia from "./registry/nvidia.js";
 import cloudflare from "./registry/cloudflare.js";
 import cerebras from "./registry/cerebras.js";
 import githubmodels from "./registry/githubmodels.js";
+import modelscope from "./registry/modelscope.js";
 import deepseek from "./registry/deepseek.js";
 import glm from "./registry/glm.js";
 import zai from "./registry/zai.js";
@@ -68,6 +69,7 @@ const REGISTRY: RegistryEntry[] = [
   cloudflare,
   cerebras,
   githubmodels,
+  modelscope,
   deepseek,
   glm,
   zai,

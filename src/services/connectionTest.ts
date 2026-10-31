@@ -27,6 +27,18 @@ export interface TestResult {
 }
 
 function hintFor(status: number, error: string, note?: string): string | undefined {
+  /**
+   * A provider that names the fix in its own error body beats any generic guess.
+   *
+   * ModelScope answers `401 Please bind your Alibaba Cloud account before use.`
+   * on a *valid* key whose account is unlinked — and it arrives this way whether
+   * the provider was added by name or as a generic OpenAI-compatible endpoint,
+   * so the registry `note` cannot be relied on to cover it. Repeating the
+   * provider's own sentence is the one hint that is never wrong here.
+   */
+  if (/(bind|associate|link) your .*account|account before use/i.test(error)) {
+    return error.trim();
+  }
   if (status === 401 || status === 403) {
     // A provider with a documented access caveat explains itself here: "re-check
     // the API key" is useless advice when the credentials are fine and the
