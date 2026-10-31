@@ -191,12 +191,25 @@ export const SETTING_DEFS: SettingDef[] = [
   {
     key: "freeTokenLimit",
     label: "Free-model token budget per user",
-    help: "Total tokens (input + output + cache) each account may spend on free combos over its lifetime. Once reached, free models stop for that user; paid models still work if they have credit. 0 means unlimited.",
+    help: "Tokens (input + output + cache) each account may spend on free combos within the period below. Once reached, free models stop for that user until the period resets; paid models still work if they have credit. 0 means unlimited.",
     type: "number",
     default: 0,
     min: 0,
     max: 1000000000,
     unit: "tokens",
+    group: "User portal",
+  },
+  {
+    key: "freeTokenPeriod",
+    label: "Free-model budget resets",
+    help: "How often each account's free-model token budget refreshes. Daily and monthly reset on the calendar; lifetime is a one-off allowance that never resets. Ignored when the budget above is 0.",
+    type: "select",
+    default: "lifetime",
+    options: [
+      { value: "daily", label: "Daily — resets each day" },
+      { value: "monthly", label: "Monthly — resets each month" },
+      { value: "lifetime", label: "Lifetime — never resets" },
+    ],
     group: "User portal",
   },
   {
@@ -509,6 +522,7 @@ export interface Settings {
   signupGrantUsd: number;
   defaultUserRpmLimit: number;
   freeTokenLimit: number;
+  freeTokenPeriod: string;
   referralEnabled: boolean;
   referralRefereeRewardUsd: number;
   referralReferrerRewardUsd: number;
@@ -654,6 +668,7 @@ export function getSettings(): Settings {
     signupGrantUsd: readNumber("signupGrantUsd"),
     defaultUserRpmLimit: readNumber("defaultUserRpmLimit"),
     freeTokenLimit: readNumber("freeTokenLimit"),
+    freeTokenPeriod: readSelect("freeTokenPeriod"),
     referralEnabled: readBoolean("referralEnabled"),
     referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),
     referralReferrerRewardUsd: readNumber("referralReferrerRewardUsd"),
@@ -812,16 +827,39 @@ export function defaultUserRpmLimit(): number | null {
   return limit > 0 ? limit : null;
 }
 
+/** The window a free-token budget is measured over. */
+export type FreeTokenPeriod = "daily" | "monthly" | "lifetime";
+
 /**
- * The lifetime free-token budget per account, or null for unlimited.
+ * The free-token budget per account and the window it resets on.
  *
  * 0 (the default) means no cap, matching the other "0 = off" settings. A user's
- * spend against it is summed from the usage log's free-combo rows, so it holds
- * across all their keys and needs no separate counter to keep in sync.
+ * spend against it is summed from the usage log's free-combo rows since
+ * {@link freeTokenWindowStart}, so it holds across all their keys and needs no
+ * separate counter to keep in sync.
  */
-export function freeTokenLimit(): number | null {
-  const limit = getSettings().freeTokenLimit;
-  return limit > 0 ? limit : null;
+export function freeTokenBudget(): { limit: number; period: FreeTokenPeriod } | null {
+  const s = getSettings();
+  if (!(s.freeTokenLimit > 0)) return null;
+  const period = s.freeTokenPeriod === "daily" || s.freeTokenPeriod === "monthly"
+    ? s.freeTokenPeriod
+    : "lifetime";
+  return { limit: s.freeTokenLimit, period };
+}
+
+/**
+ * When the current budget window opened, or null for "no lower bound" (lifetime).
+ *
+ * Daily resets at local midnight, monthly at the first of the local month — both
+ * calendar-based (not rolling), matching how a user thinks of "today" and "this
+ * month". Returned as an ISO string so the usage query compares it to the stored
+ * `ts` (which is also UTC ISO) directly.
+ */
+export function freeTokenWindowStart(period: FreeTokenPeriod): string | null {
+  if (period === "lifetime") return null;
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), period === "daily" ? now.getDate() : 1);
+  return start.toISOString();
 }
 
 /** Whether new email/password accounts must verify their address before sign-in. */

@@ -952,17 +952,17 @@ export function getUserUsage(userId: string, sinceHours = 24, filter: UsageLogFi
 }
 
 /**
- * Tokens a user has spent on FREE combos, summed from the usage log.
+ * Tokens a user has spent on FREE combos in the usage log, optionally since a
+ * lower bound. Backs the per-account free-token budget; `since` narrows it to
+ * the current window (a day, a month, or — when null/omitted — all time).
  *
- * A lifetime figure, not a window: it backs the per-account free-token budget,
- * which is a one-off allowance rather than a rate. Only rows whose combo is
- * published as `free` count — a paid combo's tokens are billed, not budgeted —
- * and all kinds are summed (prompt, completion, and both cache sides) so the
- * budget measures the real work the upstream did. `getCatalogEntry`'s access
- * is mirrored by the LEFT JOIN: a combo since unpublished counts as free when
- * it was never marked paid.
+ * Only rows whose combo is published as `free` count — a paid combo's tokens
+ * are billed, not budgeted — and all kinds are summed (prompt, completion, and
+ * both cache sides) so the budget measures the real work the upstream did.
+ * `getCatalogEntry`'s access is mirrored by the LEFT JOIN: a combo since
+ * unpublished counts as free when it was never marked paid.
  */
-export function getUserFreeTokensUsed(userId: string): number {
+export function getUserFreeTokensUsed(userId: string, since: string | null = null): number {
   const db = getDb();
   const row = db
     .prepare(`
@@ -973,8 +973,9 @@ export function getUserFreeTokensUsed(userId: string): number {
       JOIN api_keys k ON k.id = u.apiKeyId
       LEFT JOIN combo_catalog c ON c.comboName = u.combo
       WHERE k.userId = ? AND u.combo IS NOT NULL AND COALESCE(c.access, 'free') = 'free'
+        AND (? IS NULL OR u.ts >= ?)
     `)
-    .get(userId) as any;
+    .get(userId, since, since) as any;
   return Number(row?.tokens ?? 0);
 }
 

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
 import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed } from "../store/userRepos.js";
-import { resolvedPublicUrl, freeTokenLimit } from "../settings.js";
+import { resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart } from "../settings.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
@@ -308,14 +308,18 @@ export async function routeRequest(
         );
       }
       /**
-       * Free-model budget. When the operator sets a lifetime token allowance for
-       * free combos, a user who has spent it is refused — until now free models
-       * were unbounded, so a single account could run unlimited traffic through
-       * the shared connections. 0 (the default) means no cap. Paid combos are
-       * untouched: they are governed by the credit gate above, not this budget.
+       * Free-model budget. When the operator sets a token allowance for free
+       * combos, a user who has spent it within the current window (day, month, or
+       * all time) is refused — until this, free models were unbounded, so one
+       * account could run unlimited traffic through the shared connections. 0 (the
+       * default) means no cap. Paid combos are untouched: they are governed by the
+       * credit gate above, not this budget.
        */
-      const freeLimit = catalog?.access === "free" ? freeTokenLimit() : null;
-      if (freeLimit !== null && getUserFreeTokensUsed(apiKey.userId) >= freeLimit) {
+      const budget = catalog?.access === "free" ? freeTokenBudget() : null;
+      if (
+        budget &&
+        getUserFreeTokensUsed(apiKey.userId, freeTokenWindowStart(budget.period)) >= budget.limit
+      ) {
         return jsonError(
           {
             error: {

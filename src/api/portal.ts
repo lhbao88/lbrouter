@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenLimit, topupRequestsEnabled } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, topupRequestsEnabled } from "../settings.js";
 import { trustProxy } from "../config.js";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -225,13 +225,18 @@ function meView(user: User) {
       runwayDays: summary.runwayDays,
       dailyBurnUsd: microsToUsd(summary.dailyBurnMicros),
     },
-    // Lifetime free-model token budget: tokens used on free combos and the
-    // operator's cap (null = unlimited). Shown on the Overview so a user can see
-    // how much of the free allowance is left before it runs out.
-    freeTokens: {
-      used: getUserFreeTokensUsed(user.id),
-      limit: freeTokenLimit(),
-    },
+    // Free-model token budget: tokens used on free combos in the current window,
+    // the operator's cap (null = unlimited), and the window it resets on. Shown
+    // on the Overview so a user can see how much of the free allowance is left.
+    freeTokens: (() => {
+      const budget = freeTokenBudget();
+      const period = budget?.period ?? "lifetime";
+      return {
+        used: getUserFreeTokensUsed(user.id, freeTokenWindowStart(period)),
+        limit: budget?.limit ?? null,
+        period,
+      };
+    })(),
   };
 }
 

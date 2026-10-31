@@ -596,7 +596,7 @@ check("breakdown: shares still sum to the balance after spend", b1.signupRemaini
 check("breakdown: spending drew from the pool (signup share < ever)", b1.signupRemainingMicros < b1.signupEverMicros, `got ${b1.signupRemainingMicros}`);
 
 // The admin users list surfaces the breakdown.
-const adminUsers = (await adminReq("/users")).json ? await (await adminReq("/users")).json() : null;
+const adminUsers = await (await adminReq("/users")).json();
 const adminRow = adminUsers?.find((u: any) => u.id === brUser.id);
 check("admin users list carries per-source credit", Boolean(adminRow?.credit), JSON.stringify(adminRow?.credit));
 check("...as USD matching the micros", adminRow?.credit ? Math.round(adminRow.credit.addFundsEverUsd * 1e6) === 20_000_000 : false, `got ${adminRow?.credit?.addFundsEverUsd}`);
@@ -771,7 +771,7 @@ check("key detail never leaks the key hash", JSON.stringify(detail).includes("ke
   check("free-combo tokens are summed, paid excluded", freeUsed === 2_000_000 + 1500 + 7600, `got ${freeUsed}`);
 
   // Default: no cap, so the free gate adds nothing.
-  check("free budget is unlimited by default", settings.freeTokenLimit() === null);
+  check("free budget is unlimited by default", settings.freeTokenBudget() === null);
 
   // A real free combo the user can actually reach (catalog entry + routable combo).
   await adminReq("/combos", { method: "POST", body: JSON.stringify({ name: "freebudget", strategy: "fallback", models: ["openai/gpt-4o"] }) });
@@ -779,8 +779,8 @@ check("key detail never leaks the key hash", JSON.stringify(detail).includes("ke
   const budgetKey = await (await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "budget", allowedCombos: ["freebudget"] }) }, userToken)).json();
 
   // A cap below what's already used refuses a free request.
-  await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: 1000 }) });
-  check("the budget reflects the operator setting", settings.freeTokenLimit() === 1000);
+  await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: 1000, freeTokenPeriod: "lifetime" }) });
+  check("the budget reflects the operator setting", settings.freeTokenBudget()?.limit === 1000);
   const overBudget = await app.request("/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${budgetKey.key}`, "Content-Type": "application/json" },
@@ -795,14 +795,45 @@ check("key detail never leaks the key hash", JSON.stringify(detail).includes("ke
   const meFree = await (await portalReq("/me", {}, userToken)).json();
   check("/me reports free tokens used and the limit", meFree.freeTokens?.used === freeUsed && meFree.freeTokens?.limit === 1000);
 
+  /**
+   * Period windows. A daily budget counts only today's free rows: an old row
+   * (30 days back) is excluded from the window, so a user who blew a lifetime
+   * budget yesterday gets a clean slate today. This is the whole point of the
+   * reset cadence, so it is asserted directly rather than inferred.
+   */
+  // 40 days back is always in a previous calendar month, so both the daily and
+  // monthly windows exclude it regardless of what day the suite runs on.
+  const oldTs = new Date(Date.now() - 40 * 86400_000).toISOString();
+  getDb().prepare(`
+    INSERT INTO usage (id, ts, combo, model, provider, connectionId, status, latencyMs, promptTokens, completionTokens, apiKeyId)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run("old-free", oldTs, "fleet-test", "m", "p", "c1", 200, 50, 999_999, 0, keyId);
+  check("a windowless sum counts the old free row", userRepos.getUserFreeTokensUsed(userId) === freeUsed + 999_999);
+  const dayStart = settings.freeTokenWindowStart("daily")!;
+  check(
+    "a daily window excludes the old free row",
+    userRepos.getUserFreeTokensUsed(userId, dayStart) === freeUsed,
+    `got ${userRepos.getUserFreeTokensUsed(userId, dayStart)}`
+  );
+  const monthStart = settings.freeTokenWindowStart("monthly")!;
+  check("a monthly window also excludes it", userRepos.getUserFreeTokensUsed(userId, monthStart) === freeUsed);
+  check("a lifetime window has no lower bound", settings.freeTokenWindowStart("lifetime") === null);
+
+  // Under a daily budget the old row no longer counts, so a request that was
+  // blocked on the lifetime budget would pass — prove the reset works: set the
+  // cap above today's usage but below lifetime usage, under a daily period.
+  await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: freeUsed + 1000, freeTokenPeriod: "daily" }) });
+  const dayBody = await (await portalReq("/me", {}, userToken)).json();
+  check("/me uses the daily window for 'used'", dayBody.freeTokens?.used === freeUsed && dayBody.freeTokens?.period === "daily");
+
   // A brand-new user has spent nothing, so the cap does not bite for them.
   const fresh = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "freetok@example.com", password: "hunter2hunter2" }) })).json();
   const freshMe = await (await portalReq("/me", {}, fresh.token)).json();
   check("a new user starts with zero free tokens used", freshMe.freeTokens?.used === 0);
 
   // Restore the default so the rest of the suite runs unlimited.
-  await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: 0 }) });
-  check("0 restores unlimited", settings.freeTokenLimit() === null);
+  await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: 0, freeTokenPeriod: "lifetime" }) });
+  check("0 restores unlimited", settings.freeTokenBudget() === null);
 }
 
 // Another user must not be able to read this key's detail.

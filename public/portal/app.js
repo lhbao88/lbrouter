@@ -1257,10 +1257,12 @@ async function renderOverview(target) {
   const model = catalog[0]?.comboName ? catalog[0].comboName : "deepseek-v4.1-flash";
   const keyToken = firstKey ? firstKey.keyPreview : "br_…";
 
-  // Free-model token budget line, shown only when the operator set a cap.
+  // Free-model token budget line, shown only when the operator set a cap. The
+  // used figure is for the current window, so the label names the reset cadence.
   const ft = m.freeTokens;
+  const resets = ft?.period === "daily" ? " / day" : ft?.period === "monthly" ? " / month" : "";
   const freeLine = ft && ft.limit != null
-    ? `<span>Free models · <b>${num(ft.used)}${ft.limit > 0 ? ` / ${num(ft.limit)}` : ""} tokens</b>${
+    ? `<span>Free models${resets} · <b>${num(ft.used)}${ft.limit > 0 ? ` / ${num(ft.limit)}` : ""} tokens</b>${
         ft.limit > 0 && ft.used >= ft.limit ? " (budget used up)" : ""
       }</span>`
     : "";
