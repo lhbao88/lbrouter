@@ -441,7 +441,12 @@ function renderSocial() {
     const b = el("button", "social-btn");
     b.type = "button";
     b.innerHTML = `${PROVIDER_ICONS[p] || ""}<span>Continue with ${p[0].toUpperCase() + p.slice(1)}</span>`;
-    b.onclick = () => { location.href = `/api/portal/oauth/${p}/start`; };
+    b.onclick = () => {
+      // Carry a captured invite code into the OAuth flow, so a social sign-up is
+      // credited and linked to its referrer exactly like the register form.
+      const ref = state.pendingReferral ? `?ref=${encodeURIComponent(state.pendingReferral)}` : "";
+      location.href = `/api/portal/oauth/${p}/start${ref}`;
+    };
     wrap.appendChild(b);
   }
 }

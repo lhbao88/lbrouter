@@ -489,7 +489,10 @@ portal.post("/reset-password", async (c) => {
 portal.get("/oauth/:provider/start", (c) => {
   const provider = c.req.param("provider") as OAuthProviderId;
   if (provider !== "google" && provider !== "github") return c.json({ error: "Unknown provider" }, 404);
-  const begun = beginLogin(provider);
+  // A referral code from the invite link rides through the OAuth round-trip so a
+  // social sign-up is rewarded exactly like an email/password one.
+  const referralCode = c.req.query("ref");
+  const begun = beginLogin(provider, referralCode);
   if (!begun) return c.json({ error: `${provider} sign-in is not configured.` }, 404);
   return c.redirect(begun.url);
 });
@@ -515,18 +518,41 @@ portal.get("/oauth/:provider/callback", async (c) => {
 
   try {
     const profile = await completeLogin(provider, code, state);
+    // The provider's email links/creates an account only when it is verified; an
+    // unverified one is ignored so a provider that lets a user set an arbitrary
+    // address cannot be used to hijack the real owner's account.
+    const trustedEmail = profile.emailVerified ? profile.email : null;
     // Registration can be closed only to NEW accounts: an existing account signs
     // in as usual, and one linked to a known email is not "new" either. Only when
     // the callback would create a fresh account do we turn the visitor away —
     // otherwise an operator who closes sign-ups would lock existing social users out.
     const returning =
       getUserByOAuth(provider, profile.providerUserId) ||
-      (profile.email ? getUserByEmail(profile.email) : null);
+      (trustedEmail ? getUserByEmail(trustedEmail) : null);
     if (!returning && !registrationEnabled()) {
       return oauthError(c, `New sign-ups are closed. ${signupDisabledNotice()}`);
     }
-    const user = findOrCreateOAuthUser(provider, profile.providerUserId, profile.email, profile.displayName);
+    const { user, created } = findOrCreateOAuthUser(
+      provider,
+      profile.providerUserId,
+      profile.email,
+      profile.displayName,
+      profile.emailVerified
+    );
     if (user.disabled) return oauthError(c, "This account has been disabled.");
+
+    // A social sign-up is a real signup: honour the referral link and grant the
+    // same welcome credit the email/password path does. OAuth accounts are created
+    // email-verified (the provider vouches for the address), so there is no separate
+    // verify step — everything lands here. Only a genuinely new account is rewarded;
+    // a returning login must not re-credit or re-refer.
+    if (created) {
+      applyReferral(user.id, profile.referralCode);
+      const grant = signupGrantUsd();
+      if (grant > 0) adjustWallet(user.id, usdToMicros(grant), "signup_grant", "signup");
+      grantReferralReward(user.id, clientIp(c));
+    }
+
     const token = issueToken(user);
     // Redirect with the token in the fragment; the portal app stores it and cleans the URL.
     return c.redirect(`${resolvedPublicUrl()}/#token=${encodeURIComponent(token)}`);

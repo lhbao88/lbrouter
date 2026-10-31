@@ -466,6 +466,96 @@ check("the headline count excludes the unrewarded one", refDup.count === 2, `got
 await settings.updateSetting("referralEnabled", false);
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 7b. Social (Google/GitHub) signup honors credit + referral, verified-email only
+// ────────────────────────────────────────────────────────────────────────────────
+// The OAuth exchange/profile fetches go through global fetch; stub it so the
+// callback runs with no network. Each provider's token endpoint returns a token;
+// profile endpoints return a canned profile chosen by the email in the URL.
+const realFetch = globalThis.fetch;
+let profileEmail = "social@example.com";
+let profileEmailVerified = true;
+globalThis.fetch = (async (input: any) => {
+  const url = String(input);
+  const json = (obj: unknown) => new Response(JSON.stringify(obj), { status: 200, headers: { "Content-Type": "application/json" } });
+  if (url.includes("oauth2.googleapis.com/token") || url.includes("github.com/login/oauth/access_token")) {
+    return json({ access_token: "fake-access-token" });
+  }
+  if (url.includes("openidconnect.googleapis.com")) {
+    return json({ sub: `g-${profileEmail}`, email: profileEmail, email_verified: profileEmailVerified, name: "Social User" });
+  }
+  if (url.includes("api.github.com/user/emails")) {
+    return json([{ email: profileEmail, primary: true, verified: profileEmailVerified }]);
+  }
+  if (url.includes("api.github.com/user")) {
+    return json({ id: 4242, login: "octo", email: null });
+  }
+  return realFetch(input as any);
+}) as typeof fetch;
+
+// Enable Google sign-in so beginLogin produces a redirect and the callback runs.
+await settings.updateSetting("googleAuthEnabled", true);
+await settings.updateSetting("googleClientId", "test-client");
+await settings.updateSetting("googleClientSecret", "test-secret");
+await settings.updateSetting("signupGrantUsd", 3);
+
+// Drive a full begin→callback by extracting the state the start route planted.
+async function socialLogin(ref: string | null, provider = "google"): Promise<string> {
+  const start = await app.request(`/api/portal/oauth/${provider}/start${ref ? `?ref=${encodeURIComponent(ref)}` : ""}`, {
+    redirect: "manual",
+  });
+  const location = start.headers.get("location") || "";
+  const state = new URL(location).searchParams.get("state") || "";
+  const cb = await app.request(`/api/portal/oauth/${provider}/callback?code=abc&state=${encodeURIComponent(state)}`, {
+    redirect: "manual",
+  });
+  return cb.headers.get("location") || "";
+}
+
+// A brand-new social signup gets the signup credit (no referral code).
+profileEmail = "fresh-social@example.com";
+profileEmailVerified = true;
+const freshRedirect = await socialLogin(null);
+check("social signup returns a token redirect", freshRedirect.includes("#token="), freshRedirect);
+const freshUser = userRepos.getUserByEmail("fresh-social@example.com");
+check("social signup created the account", Boolean(freshUser));
+check("social signup got the signup credit", userRepos.getWallet(freshUser!.id).balanceMicros === 3_000_000, `got ${userRepos.getWallet(freshUser!.id).balanceMicros}`);
+
+// Logging in again must NOT re-credit.
+await socialLogin(null);
+check("a returning social login does not re-credit", userRepos.getWallet(freshUser!.id).balanceMicros === 3_000_000, `got ${userRepos.getWallet(freshUser!.id).balanceMicros}`);
+
+// A social signup carried by an invite link is referred and rewarded.
+await settings.updateSetting("referralEnabled", true);
+const referrer = userRepos.getUserByEmail("ada@example.com")!;
+const referrerCode2 = userRepos.ensureReferralCode(referrer.id);
+const socialReferrerBal = userRepos.getWallet(referrer.id).balanceMicros;
+profileEmail = "invited-social@example.com";
+profileEmailVerified = true;
+await socialLogin(referrerCode2);
+const invitedSocial = userRepos.getUserByEmail("invited-social@example.com");
+check("referred social signup created the account", Boolean(invitedSocial));
+check("referred social signup is linked to the referrer", invitedSocial?.referredBy === referrer.id, `got ${invitedSocial?.referredBy}`);
+check("referrer earned from a social signup", userRepos.getWallet(referrer.id).balanceMicros === socialReferrerBal + 5_000_000, `got ${userRepos.getWallet(referrer.id).balanceMicros}`);
+await settings.updateSetting("referralEnabled", false);
+
+// Security: an UNVERIFIED provider email must not auto-link to an existing
+// account with that address, nor be stored on a new account.
+profileEmail = "ada@example.com";
+profileEmailVerified = false;
+const verifiedUserCountBefore = userRepos.getAllUsers().length;
+const unverifiedRedirect = await socialLogin(null);
+check("unverified-email social signup still signs in", unverifiedRedirect.includes("#token="));
+check("...creating a separate, email-less account (no takeover)", userRepos.getAllUsers().length === verifiedUserCountBefore + 1);
+const adaAfter = userRepos.getUserByEmail("ada@example.com")!;
+const linkedFromUnverified = userRepos.getUserByOAuth("google", "g-ada@example.com");
+check("...the oauth identity was not linked to the real ada@ account", linkedFromUnverified?.id !== adaAfter.id, `got ${linkedFromUnverified?.id}`);
+check("...and the new account carries no email", linkedFromUnverified?.email === null, `got ${linkedFromUnverified?.email}`);
+
+globalThis.fetch = realFetch;
+await settings.updateSetting("googleAuthEnabled", false);
+await settings.updateSetting("signupGrantUsd", 0);
+
+// ────────────────────────────────────────────────────────────────────────────────
 // 8. Low-balance alert
 // ────────────────────────────────────────────────────────────────────────────────
 

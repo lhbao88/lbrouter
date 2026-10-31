@@ -371,32 +371,50 @@ export function getUserByOAuth(provider: OAuthProviderId, providerUserId: string
  * with Google on the same address); otherwise create a fresh account. The new
  * account is created email-verified — the provider already verified it.
  */
+/**
+ * Resolve the account behind a social login, creating one if needed.
+ *
+ * The provider's email is trusted only when it is verified:
+ *  - an unverified email never auto-links an OAuth identity to a *different*
+ *    existing account (that would be an account-takeover: a provider letting a
+ *    user set an arbitrary address could hijack the real owner's account), and
+ *  - an unverified email is not stored on a new account (it would collide with —
+ *    and reveal the existence of — a real account at that address), so the
+ *    account is created with a null email.
+ *
+ * `created` is true only when this call made a brand-new account, so the caller
+ * grants signup credit and referral rewards to fresh sign-ups alone.
+ */
 export function findOrCreateOAuthUser(
   provider: OAuthProviderId,
   providerUserId: string,
   email: string | null,
-  displayName: string
-): User {
+  displayName: string,
+  emailVerified = true
+): { user: User; created: boolean } {
   const db = getDb();
+  const trustedEmail = emailVerified ? email : null;
+
   const link = db
     .prepare("SELECT userId FROM user_oauth WHERE provider = ? AND providerUserId = ?")
     .get(provider, providerUserId) as any;
   if (link) {
     const user = getUserById(link.userId);
-    if (user) return user;
+    if (user) return { user, created: false };
   }
 
-  let user = email ? getUserByEmail(email) : null;
+  let user = trustedEmail ? getUserByEmail(trustedEmail) : null;
+  const created = !user;
   if (!user) {
-    user = createUser({ email, displayName, emailVerified: true });
+    user = createUser({ email: trustedEmail, displayName, emailVerified: true });
   }
 
   db.prepare(`
     INSERT OR IGNORE INTO user_oauth (provider, providerUserId, userId, email, createdAt)
     VALUES (?, ?, ?, ?, ?)
-  `).run(provider, providerUserId, user.id, email ? email.trim().toLowerCase() : null, new Date().toISOString());
+  `).run(provider, providerUserId, user.id, trustedEmail ? trustedEmail.trim().toLowerCase() : null, new Date().toISOString());
 
-  return user;
+  return { user, created };
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

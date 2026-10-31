@@ -92,6 +92,8 @@ function redirectUri(provider: OAuthProviderId): string {
 interface PendingLogin {
   provider: OAuthProviderId;
   codeVerifier?: string;
+  /** A referral code captured from the invite link, replayed at account creation. */
+  referralCode?: string;
   createdAt: number;
 }
 
@@ -106,13 +108,14 @@ function prunePending(): void {
 }
 
 /** Build the provider consent URL and remember the state. Null if unavailable. */
-export function beginLogin(provider: OAuthProviderId): { url: string } | null {
+export function beginLogin(provider: OAuthProviderId, referralCode?: string): { url: string } | null {
   const cfg = providerConfig(provider);
   if (!cfg) return null;
   prunePending();
 
   const state = randomBytes(16).toString("hex");
   const login: PendingLogin = { provider, createdAt: Date.now() };
+  if (referralCode && referralCode.trim()) login.referralCode = referralCode.trim();
 
   let codeChallenge: string | undefined;
   let codeChallengeMethod: "S256" | "plain" = "S256";
@@ -149,7 +152,11 @@ export interface SocialProfile {
   provider: OAuthProviderId;
   providerUserId: string;
   email: string | null;
+  /** The provider vouches that `email` is verified and belongs to this person. */
+  emailVerified: boolean;
   displayName: string;
+  /** Carried from the invite link through the OAuth round-trip, if one was used. */
+  referralCode?: string;
 }
 
 /**
@@ -174,9 +181,11 @@ export async function completeLogin(
   pending.delete(state);
 
   const accessToken = await exchangeSocialCode(cfg, provider, code, login.codeVerifier);
-  return provider === "google"
+  const profile = provider === "google"
     ? await fetchGoogleProfile(accessToken)
     : await fetchGithubProfile(accessToken);
+  if (login.referralCode) profile.referralCode = login.referralCode;
+  return profile;
 }
 
 async function exchangeSocialCode(
@@ -219,6 +228,7 @@ async function fetchGoogleProfile(accessToken: string): Promise<SocialProfile> {
     provider: "google",
     providerUserId: p.sub,
     email: p.email ?? null,
+    emailVerified: Boolean(p.email && p.email_verified),
     displayName: p.name || (p.email ? p.email.split("@")[0] : "Google user"),
   };
 }
@@ -235,12 +245,16 @@ async function fetchGithubProfile(accessToken: string): Promise<SocialProfile> {
 
   // GitHub often withholds the email from /user; fetch the verified primary.
   let email = p.email ?? null;
+  let emailVerified = false;
   if (!email) {
     try {
       const emailsRes = await fetch("https://api.github.com/user/emails", { headers, signal: AbortSignal.timeout(15_000) });
       if (emailsRes.ok) {
         const emails = (await emailsRes.json()) as Array<{ email: string; primary: boolean; verified: boolean }>;
-        email = emails.find((e) => e.primary && e.verified)?.email ?? emails.find((e) => e.verified)?.email ?? null;
+        const primary = emails.find((e) => e.primary && e.verified);
+        const anyVerified = primary ?? emails.find((e) => e.verified);
+        email = anyVerified?.email ?? null;
+        emailVerified = Boolean(anyVerified);
       }
     } catch {
       /* email stays null — the account is still usable */
@@ -251,6 +265,7 @@ async function fetchGithubProfile(accessToken: string): Promise<SocialProfile> {
     provider: "github",
     providerUserId: String(p.id),
     email,
+    emailVerified,
     displayName: p.name || p.login || "GitHub user",
   };
 }
