@@ -176,6 +176,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 25");
   }
 
+  if (version < 26) {
+    console.log("Running migration 026...");
+    migration026(db);
+    db.pragma("user_version = 26");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -606,6 +612,75 @@ function migration025(db: Database.Database) {
       )
     WHERE EXISTS (
       SELECT 1 FROM combo_catalog c WHERE c.comboName = usage.combo AND c.access = 'paid'
+    )
+  `);
+}
+
+/**
+ * Rebuild history's cost from the ledger, the source of truth.
+ *
+ * migration025 backfilled `costMicros` from the *current* catalog price, which is
+ * wrong exactly in the case that motivated it: a combo that was discounted (or
+ * has since been repriced) prices the old rows at today's number, so a key's spend
+ * still did not match what was charged. The debit row in `credit_transactions` —
+ * written when the call was billed, ref `usage:<id>:<combo>` — is the real number.
+ *
+ * For every usage row a debit exists for, overwrite `costMicros` with the
+ * magnitude of that debit, and `uncachedCostMicros` with the charge-time uncached
+ * cost derived from the same settled figure (so cache-saved stays consistent with
+ * the frozen spend). Rows with no debit (free combos, operator keys, failed calls)
+ * keep the 0 they should have. Idempotent: running it twice changes nothing.
+ */
+function migration026(db: Database.Database) {
+  realignUsageCostFromLedger(db);
+}
+
+/**
+ * Overwrite each usage row's `costMicros` with the amount actually debited for it
+ * (ledger ref `usage:<id>:<combo>`), and re-derive `uncachedCostMicros` from that
+ * settled figure so cache-saved stays consistent. Rows with no debit are left
+ * alone. Exported so a test can run it against seeded data; idempotent.
+ */
+export function realignUsageCostFromLedger(db: Database.Database): void {
+  db.exec(`
+    UPDATE usage
+    SET costMicros = (
+          SELECT -ct.amountMicros FROM credit_transactions ct
+          WHERE ct.type = 'debit' AND ct.ref LIKE 'usage:' || usage.id || ':%'
+          ORDER BY ct.createdAt DESC LIMIT 1
+        ),
+        uncachedCostMicros = (
+          SELECT CAST(
+            -ct.amountMicros
+            -- Same ratio derivation as cost + uncached share the same formula:
+            -- uncached = cost * (p + cr + cw + c*rOut) / (p + cr*rRead + cw*rWrite + c*rOut)
+            * (
+                usage.promptTokens + usage.cacheReadTokens + usage.cacheWriteTokens
+                + usage.completionTokens * COALESCE(
+                    (SELECT 1.0 * c.priceOutputPerMTokensMicros / c.priceInputPerMTokensMicros
+                     FROM combo_catalog c WHERE c.comboName = usage.combo), 1.0)
+              )
+            * 1.0
+            / NULLIF(
+                usage.promptTokens
+                + usage.cacheReadTokens * COALESCE(
+                    (SELECT 1.0 * c.priceCacheReadPerMTokensMicros / c.priceInputPerMTokensMicros
+                     FROM combo_catalog c WHERE c.comboName = usage.combo), 0.1)
+                + usage.cacheWriteTokens * COALESCE(
+                    (SELECT 1.0 * c.priceCacheWritePerMTokensMicros / c.priceInputPerMTokensMicros
+                     FROM combo_catalog c WHERE c.comboName = usage.combo), 1.25)
+                + usage.completionTokens * COALESCE(
+                    (SELECT 1.0 * c.priceOutputPerMTokensMicros / c.priceInputPerMTokensMicros
+                     FROM combo_catalog c WHERE c.comboName = usage.combo), 1.0),
+              0)
+          AS INTEGER)
+          FROM credit_transactions ct
+          WHERE ct.type = 'debit' AND ct.ref LIKE 'usage:' || usage.id || ':%'
+          ORDER BY ct.createdAt DESC LIMIT 1
+        )
+    WHERE EXISTS (
+      SELECT 1 FROM credit_transactions ct
+      WHERE ct.type = 'debit' AND ct.ref LIKE 'usage:' || usage.id || ':%'
     )
   `);
 }

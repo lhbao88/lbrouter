@@ -618,6 +618,32 @@ check("...as USD matching the micros", adminRow?.credit ? Math.round(adminRow.cr
   userRepos.upsertCatalogEntry("frozen-combo", { access: "free" });
   const spendFree = userRepos.getUsageByKey(spUser.id).find((k: any) => k.id === spKey.id).spendMicros;
   check("...nor does turning the combo free", spendFree === spendBefore, `${spendFree} vs ${spendBefore}`);
+
+  /**
+   * Historical realignment (migration 026). A row that predates the frozen cost —
+   * or was backfilled at a since-lowered price — carries a wrong costMicros. The
+   * ledger debit is authoritative; realignUsageCostFromLedger must restore it to
+   * the amount actually charged, not today's re-priced figure.
+   */
+  userRepos.upsertCatalogEntry("frozen-combo", {
+    access: "paid", priceInputPerMTokensMicros: 1_000_000, priceOutputPerMTokensMicros: 2_000_000,
+  });
+  repos.logUsage({
+    ts: new Date().toISOString(), combo: "frozen-combo", model: "m", provider: "p", connectionId: "c",
+    proxyId: null, status: 200, latencyMs: 10, promptTokens: 500_000, completionTokens: 250_000,
+    cacheReadTokens: 0, cacheWriteTokens: 0, error: null, apiKeyId: spKey.id,
+  });
+  // Simulate a stale backfill: knock the stored cost down, as 025 would at a
+  // discounted price. The ledger still holds the real $1.00 debit.
+  getDb().prepare("UPDATE usage SET costMicros = 200000 WHERE apiKeyId = ?").run(spKey.id);
+  const beforeRealign = userRepos.getUsageByKey(spUser.id).find((k: any) => k.id === spKey.id).spendMicros;
+  const ledgerReal = repos.getApiKeyById(spKey.id)!.spendMicros;
+  check("a mispriced historical row is stale before realign", beforeRealign < ledgerReal, `${beforeRealign} vs ${ledgerReal}`);
+
+  const { realignUsageCostFromLedger } = await import("../src/store/db.js");
+  realignUsageCostFromLedger(getDb());
+  const afterRealign = userRepos.getUsageByKey(spUser.id).find((k: any) => k.id === spKey.id).spendMicros;
+  check("realign restores spend to what the ledger charged", afterRealign === ledgerReal, `${afterRealign} vs ${ledgerReal}`);
 }
 
 await settings.updateSetting("googleAuthEnabled", false);
