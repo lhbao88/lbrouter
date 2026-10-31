@@ -1252,6 +1252,14 @@ async function renderOverview(target) {
   const model = catalog[0]?.comboName ? catalog[0].comboName : "deepseek-v4.1-flash";
   const keyToken = firstKey ? firstKey.keyPreview : "br_…";
 
+  // Free-model token budget line, shown only when the operator set a cap.
+  const ft = m.freeTokens;
+  const freeLine = ft && ft.limit != null
+    ? `<span>Free models · <b>${num(ft.used)}${ft.limit > 0 ? ` / ${num(ft.limit)}` : ""} tokens</b>${
+        ft.limit > 0 && ft.used >= ft.limit ? " (budget used up)" : ""
+      }</span>`
+    : "";
+
   const u = m.usage.last24;
   const prev = summary.last24.previous;
   const series = summary.series;
@@ -1295,6 +1303,7 @@ async function renderOverview(target) {
         <span class="hero-status"><span class="dot ${dotClass}"></span>${statusText}</span>
         <span>Burn rate · <b>${m.usage.dailyBurnUsd > 0 ? `${usd(m.usage.dailyBurnUsd)}/day` : "—"}</b></span>
         <span>Runway · <b>${runway === null ? "—" : `~${runway} days`}</b></span>
+        ${freeLine}
         <span class="hero-actions">
           <button class="btn btn-primary btn-sm" onclick="switchView('wallet')">Add funds</button>
         </span>

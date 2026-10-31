@@ -189,6 +189,17 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
   {
+    key: "freeTokenLimit",
+    label: "Free-model token budget per user",
+    help: "Total tokens (input + output + cache) each account may spend on free combos over its lifetime. Once reached, free models stop for that user; paid models still work if they have credit. 0 means unlimited.",
+    type: "number",
+    default: 0,
+    min: 0,
+    max: 1000000000,
+    unit: "tokens",
+    group: "User portal",
+  },
+  {
     key: "referralEnabled",
     label: "Referral program",
     help: "Give each user a referral link. When someone signs up with it, both can be rewarded with credit (amounts below). Turning this off hides referral UI and stops new rewards; existing balances are untouched.",
@@ -489,6 +500,7 @@ export interface Settings {
   signupDisabledMessage: string;
   signupGrantUsd: number;
   defaultUserRpmLimit: number;
+  freeTokenLimit: number;
   referralEnabled: boolean;
   referralRefereeRewardUsd: number;
   referralReferrerRewardUsd: number;
@@ -632,6 +644,7 @@ export function getSettings(): Settings {
     signupDisabledMessage: readString("signupDisabledMessage"),
     signupGrantUsd: readNumber("signupGrantUsd"),
     defaultUserRpmLimit: readNumber("defaultUserRpmLimit"),
+    freeTokenLimit: readNumber("freeTokenLimit"),
     referralEnabled: readBoolean("referralEnabled"),
     referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),
     referralReferrerRewardUsd: readNumber("referralReferrerRewardUsd"),
@@ -786,6 +799,18 @@ export function signupGrantUsd(): number {
  */
 export function defaultUserRpmLimit(): number | null {
   const limit = getSettings().defaultUserRpmLimit;
+  return limit > 0 ? limit : null;
+}
+
+/**
+ * The lifetime free-token budget per account, or null for unlimited.
+ *
+ * 0 (the default) means no cap, matching the other "0 = off" settings. A user's
+ * spend against it is summed from the usage log's free-combo rows, so it holds
+ * across all their keys and needs no separate counter to keep in sync.
+ */
+export function freeTokenLimit(): number | null {
+  const limit = getSettings().freeTokenLimit;
   return limit > 0 ? limit : null;
 }
 

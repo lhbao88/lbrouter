@@ -1,8 +1,8 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
-import { getCatalogEntry, getPublishedCatalog, hasCredit } from "../store/userRepos.js";
-import { resolvedPublicUrl } from "../settings.js";
+import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed } from "../store/userRepos.js";
+import { resolvedPublicUrl, freeTokenLimit } from "../settings.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
@@ -302,6 +302,27 @@ export async function routeRequest(
                 "Your credit has run out. Top up your wallet to keep using paid models: " +
                 `${resolvedPublicUrl()}/app#wallet`,
               type: "insufficient_credit",
+            },
+          },
+          402
+        );
+      }
+      /**
+       * Free-model budget. When the operator sets a lifetime token allowance for
+       * free combos, a user who has spent it is refused — until now free models
+       * were unbounded, so a single account could run unlimited traffic through
+       * the shared connections. 0 (the default) means no cap. Paid combos are
+       * untouched: they are governed by the credit gate above, not this budget.
+       */
+      const freeLimit = catalog?.access === "free" ? freeTokenLimit() : null;
+      if (freeLimit !== null && getUserFreeTokensUsed(apiKey.userId) >= freeLimit) {
+        return jsonError(
+          {
+            error: {
+              message:
+                "You have used your free-model token budget. Paid models are still available if you have credit: " +
+                `${resolvedPublicUrl()}/app#catalog`,
+              type: "free_token_limit",
             },
           },
           402

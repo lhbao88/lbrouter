@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenLimit } from "../settings.js";
 import { trustProxy } from "../config.js";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -51,6 +51,7 @@ import {
   getUserUsageBreakdown,
   getUserSpendSeries,
   getUserWalletSummary,
+  getUserFreeTokensUsed,
   usageWindow,
   issueEmailToken,
   consumeEmailToken,
@@ -223,6 +224,13 @@ function meView(user: User) {
       // account's own history rather than extrapolating a single day.
       runwayDays: summary.runwayDays,
       dailyBurnUsd: microsToUsd(summary.dailyBurnMicros),
+    },
+    // Lifetime free-model token budget: tokens used on free combos and the
+    // operator's cap (null = unlimited). Shown on the Overview so a user can see
+    // how much of the free allowance is left before it runs out.
+    freeTokens: {
+      used: getUserFreeTokensUsed(user.id),
+      limit: freeTokenLimit(),
     },
   };
 }

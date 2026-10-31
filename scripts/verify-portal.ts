@@ -561,6 +561,51 @@ check(
 );
 check("key detail never leaks the key hash", JSON.stringify(detail).includes("keyHash") === false);
 
+// ── Free-model token budget ─────────────────────────────────────────────────
+// The seeded rows above include free-combo traffic (fleet-test). With a budget
+// set, that usage counts against it and a free request past the cap is refused;
+// 0 means unlimited (the default), which every earlier section ran under.
+{
+  // Free-combo tokens already logged for this user: the paidcombo/freecombo
+  // section (freecombo: 1M+1M), plus u1 (1000+500) and u4 (200+100+7000+300).
+  const freeUsed = userRepos.getUserFreeTokensUsed(userId);
+  check("free-combo tokens are summed, paid excluded", freeUsed === 2_000_000 + 1500 + 7600, `got ${freeUsed}`);
+
+  // Default: no cap, so the free gate adds nothing.
+  check("free budget is unlimited by default", settings.freeTokenLimit() === null);
+
+  // A real free combo the user can actually reach (catalog entry + routable combo).
+  await adminReq("/combos", { method: "POST", body: JSON.stringify({ name: "freebudget", strategy: "fallback", models: ["openai/gpt-4o"] }) });
+  await adminReq("/catalog/freebudget", { method: "PUT", body: JSON.stringify({ access: "free", visibility: "public" }) });
+  const budgetKey = await (await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "budget", allowedCombos: ["freebudget"] }) }, userToken)).json();
+
+  // A cap below what's already used refuses a free request.
+  await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: 1000 }) });
+  check("the budget reflects the operator setting", settings.freeTokenLimit() === 1000);
+  const overBudget = await app.request("/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${budgetKey.key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "@freebudget", messages: [{ role: "user", content: "hi" }] }),
+  });
+  const overBody = await overBudget.json() as any;
+  check("a free request past the budget is refused", overBudget.status === 402, `got ${overBudget.status}`);
+  check("...typed as free_token_limit", overBody?.error?.type === "free_token_limit");
+  check("...and nothing ran upstream", /free-model token budget/i.test(overBody?.error?.message));
+
+  // /me reports the budget for the portal to show.
+  const meFree = await (await portalReq("/me", {}, userToken)).json();
+  check("/me reports free tokens used and the limit", meFree.freeTokens?.used === freeUsed && meFree.freeTokens?.limit === 1000);
+
+  // A brand-new user has spent nothing, so the cap does not bite for them.
+  const fresh = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "freetok@example.com", password: "hunter2hunter2" }) })).json();
+  const freshMe = await (await portalReq("/me", {}, fresh.token)).json();
+  check("a new user starts with zero free tokens used", freshMe.freeTokens?.used === 0);
+
+  // Restore the default so the rest of the suite runs unlimited.
+  await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: 0 }) });
+  check("0 restores unlimited", settings.freeTokenLimit() === null);
+}
+
 // Another user must not be able to read this key's detail.
 const otherUser = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "nosy@example.com", password: "hunter2hunter2" }) })).json();
 check("a key detail is not readable by another user", (await portalReq(`/keys/${keyId}/usage`, {}, otherUser.token)).status === 404);
