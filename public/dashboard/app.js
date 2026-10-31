@@ -3900,6 +3900,33 @@ function clearUsersSearch() {
   renderUsers();
 }
 
+/**
+ * A user's balance broken into where the money came from. The headline is the
+ * current total; beneath it, each source's share of what is *left* (signup bonus,
+ * referral payouts, add-funds), with the lifetime ever-credited amount on hover.
+ * Only sources that still hold something are shown; an empty wallet is just "$0.00".
+ */
+function balanceCell(u) {
+  const c = u.credit || {};
+  const total = u.balanceUsd || 0;
+  const parts = [
+    { key: "signup", label: "Signup", rem: c.signupRemainingUsd || 0, ever: c.signupEverUsd || 0 },
+    { key: "referral", label: "Referral", rem: c.referralRemainingUsd || 0, ever: c.referralEverUsd || 0 },
+    { key: "funds", label: "Add funds", rem: c.addFundsRemainingUsd || 0, ever: c.addFundsEverUsd || 0 },
+  ].filter((p) => p.rem > 0.004);
+  const sub = parts.length
+    ? parts
+        .map(
+          (p) =>
+            `<span class="bal-part bal-${p.key}" title="${p.label}: $${p.rem.toFixed(2)} left of $${p.ever.toFixed(2)} credited">${p.label} $${p.rem.toFixed(2)}</span>`
+        )
+        .join("")
+    : "";
+  return `<td class="num users-cell-balance"><div class="users-balance-total">$${total.toFixed(2)}</div>${
+    sub ? `<div class="users-balance-parts">${sub}</div>` : ""
+  }</td>`;
+}
+
 function renderUsers() {
   const host = document.getElementById("usersList");
   if (!usersState.length) {
@@ -3963,7 +3990,7 @@ function renderUsers() {
             </div>
           </div>
         </td>
-        <td class="num">$${(u.balanceUsd || 0).toFixed(2)}</td>
+        ${balanceCell(u)}
         <td class="mono users-joined">${new Date(u.createdAt).toLocaleDateString()}</td>
         <td class="users-cell-actions">
           ${u.email ? `<button class="btn btn-sm btn-ghost" onclick="composeEmail('${Modal.escape(u.id)}')">Email</button>` : ""}

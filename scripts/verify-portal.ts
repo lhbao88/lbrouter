@@ -556,6 +556,41 @@ await settings.updateSetting("googleAuthEnabled", false);
 await settings.updateSetting("signupGrantUsd", 0);
 
 // ────────────────────────────────────────────────────────────────────────────────
+// 7c. Credit breakdown by source (admin Balance column)
+// ────────────────────────────────────────────────────────────────────────────────
+// An account with a signup grant + a referral payout + an admin add-funds, then a
+// debit. The ever-amounts never move; the remaining shares must sum to the balance
+// and be spent down pooled across sources.
+const brUser = userRepos.createUser({ email: "breakdown@example.com", displayName: "Breakdown", emailVerified: true });
+userRepos.adjustWallet(brUser.id, 10_000_000, "signup_grant", "signup"); // $10 signup
+userRepos.adjustWallet(brUser.id, 2_000_000, "adjustment", "referral:someone"); // $2 referral
+userRepos.adjustWallet(brUser.id, 20_000_000, "topup", "admin"); // $20 add funds
+const b0 = userRepos.getCreditBreakdown(brUser.id);
+const balance0 = userRepos.getWallet(brUser.id).balanceMicros;
+check("breakdown: signup ever recorded", b0.signupEverMicros === 10_000_000, `got ${b0.signupEverMicros}`);
+check("breakdown: referral ever recorded", b0.referralEverMicros === 2_000_000, `got ${b0.referralEverMicros}`);
+check("breakdown: add-funds ever recorded", b0.addFundsEverMicros === 20_000_000, `got ${b0.addFundsEverMicros}`);
+check("breakdown: shares sum to the balance", b0.signupRemainingMicros + b0.referralRemainingMicros + b0.addFundsRemainingMicros === balance0, `got sum ${b0.signupRemainingMicros + b0.referralRemainingMicros + b0.addFundsRemainingMicros} vs ${balance0}`);
+
+// Spend $6: every share shrinks proportionally, sum still equals the balance.
+userRepos.adjustWallet(brUser.id, -6_000_000, "debit", "usage:x:y");
+const b1 = userRepos.getCreditBreakdown(brUser.id);
+const balance1 = userRepos.getWallet(brUser.id).balanceMicros;
+check("breakdown: ever-amounts are stable across a debit", b1.signupEverMicros === 10_000_000 && b1.referralEverMicros === 2_000_000 && b1.addFundsEverMicros === 20_000_000);
+check("breakdown: shares still sum to the balance after spend", b1.signupRemainingMicros + b1.referralRemainingMicros + b1.addFundsRemainingMicros === balance1);
+check("breakdown: spending drew from the pool (signup share < ever)", b1.signupRemainingMicros < b1.signupEverMicros, `got ${b1.signupRemainingMicros}`);
+
+// The admin users list surfaces the breakdown.
+const adminUsers = (await adminReq("/users")).json ? await (await adminReq("/users")).json() : null;
+const adminRow = adminUsers?.find((u: any) => u.id === brUser.id);
+check("admin users list carries per-source credit", Boolean(adminRow?.credit), JSON.stringify(adminRow?.credit));
+check("...as USD matching the micros", adminRow?.credit ? Math.round(adminRow.credit.addFundsEverUsd * 1e6) === 20_000_000 : false, `got ${adminRow?.credit?.addFundsEverUsd}`);
+
+await settings.updateSetting("googleAuthEnabled", false);
+await settings.updateSetting("signupGrantUsd", 0);
+await settings.updateSetting("referralEnabled", false);
+
+// ────────────────────────────────────────────────────────────────────────────────
 // 8. Low-balance alert
 // ────────────────────────────────────────────────────────────────────────────────
 

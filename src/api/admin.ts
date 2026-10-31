@@ -57,6 +57,7 @@ import {
   updateUser,
   countAdmins,
   getWallet,
+  getCreditBreakdown,
   adjustWallet,
   getTransactions,
   getAllCatalog,
@@ -1873,6 +1874,7 @@ admin.delete("/catalog/:combo", (c) => {
 
 function userView(u: ReturnType<typeof getAllUsers>[number]) {
   const wallet = getWallet(u.id);
+  const credit = getCreditBreakdown(u.id);
   return {
     id: u.id,
     email: u.email,
@@ -1882,6 +1884,20 @@ function userView(u: ReturnType<typeof getAllUsers>[number]) {
     hasPassword: u.hasPassword,
     balanceUsd: microsToUsd(wallet.balanceMicros),
     balanceMicros: wallet.balanceMicros,
+    /**
+     * Where the balance came from, in USD: how much each source has ever credited
+     * (`*EverUsd`) and each source's share of the current balance (`*RemainingUsd`,
+     * which sum to the balance). Lets the admin list show signup vs referral vs
+     * add-funds rather than one opaque total.
+     */
+    credit: {
+      signupEverUsd: microsToUsd(credit.signupEverMicros),
+      referralEverUsd: microsToUsd(credit.referralEverMicros),
+      addFundsEverUsd: microsToUsd(credit.addFundsEverMicros),
+      signupRemainingUsd: microsToUsd(credit.signupRemainingMicros),
+      referralRemainingUsd: microsToUsd(credit.referralRemainingMicros),
+      addFundsRemainingUsd: microsToUsd(credit.addFundsRemainingMicros),
+    },
     /** Whether this account signed up through someone's referral link. */
     referred: Boolean(u.referredBy),
     createdAt: u.createdAt,

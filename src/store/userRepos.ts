@@ -421,6 +421,100 @@ export function findOrCreateOAuthUser(
 // Wallet + ledger
 // ────────────────────────────────────────────────────────────────────────────────
 
+export interface CreditBreakdown {
+  signupEverMicros: number;
+  referralEverMicros: number;
+  addFundsEverMicros: number;
+  signupRemainingMicros: number;
+  referralRemainingMicros: number;
+  addFundsRemainingMicros: number;
+}
+
+/**
+ * Where an account's credit came from, for the admin users list.
+ *
+ * Two honest measures, because one number cannot answer both questions a credit
+ * column invites:
+ *  - `*EverMicros`: everything each source has credited over the account's life
+ *    (signup bonus, referral payouts, add-funds/admin top-ups). Stable and never
+ *    negative — "how much has this source ever given them".
+ *  - `*RemainingMicros`: each source's share of the *current* balance. Debits are
+ *    spread across the sources holding credit in proportion to their balances at
+ *    the time (money spent pooled), and the three shares are reconciled to sum to
+ *    exactly the wallet balance — the one invariant an operator will check.
+ *
+ * A manual positive adjustment with a referral ref counts as referral; any other
+ * positive non-signup credit (admin add-credit, gateway top-up) is "add funds".
+ */
+export function getCreditBreakdown(userId: string): CreditBreakdown {
+  const rows = getDb()
+    .prepare(
+      "SELECT amountMicros, type, ref FROM credit_transactions WHERE userId = ? ORDER BY createdAt ASC, rowid ASC"
+    )
+    .all(userId) as Array<{ amountMicros: number; type: string; ref: string | null }>;
+
+  const bucketOf = (type: string, ref: string | null): keyof CreditBuckets => {
+    if (type === "signup_grant") return "signup";
+    if ((ref || "").startsWith("referral")) return "referral";
+    return "addFunds";
+  };
+
+  const ever: CreditBuckets = { signup: 0, referral: 0, addFunds: 0 };
+  const pool: CreditBuckets = { signup: 0, referral: 0, addFunds: 0 };
+
+  for (const r of rows) {
+    const amt = r.amountMicros || 0;
+    if (amt > 0) {
+      const b = bucketOf(r.type, r.ref);
+      ever[b] += amt;
+      pool[b] += amt;
+    } else if (amt < 0) {
+      const total = pool.signup + pool.referral + pool.addFunds;
+      if (total <= 0) continue;
+      const take = Math.min(-amt, total);
+      // Floor the two smaller shares, give the whole rounding remainder to the
+      // add-funds bucket; with take <= total none of the shares overshoots.
+      const s = Math.floor((take * pool.signup) / total);
+      const rf = Math.floor((take * pool.referral) / total);
+      const af = take - s - rf;
+      pool.signup -= s;
+      pool.referral -= rf;
+      pool.addFunds -= af;
+    }
+  }
+
+  pool.signup = Math.max(0, pool.signup);
+  pool.referral = Math.max(0, pool.referral);
+  pool.addFunds = Math.max(0, pool.addFunds);
+
+  // Reconcile to the wallet's true balance — adjustWallet clamps a debit at zero,
+  // so the ledger sum can differ from the balance by a hair, and this keeps the
+  // three shares adding up to what the user actually has.
+  const balance = getWallet(userId).balanceMicros;
+  let diff = balance - (pool.signup + pool.referral + pool.addFunds);
+  for (const k of ["addFunds", "referral", "signup"] as Array<keyof CreditBuckets>) {
+    if (diff === 0) break;
+    const adj = diff > 0 ? diff : Math.max(diff, -pool[k]);
+    pool[k] += adj;
+    diff -= adj;
+  }
+
+  return {
+    signupEverMicros: ever.signup,
+    referralEverMicros: ever.referral,
+    addFundsEverMicros: ever.addFunds,
+    signupRemainingMicros: pool.signup,
+    referralRemainingMicros: pool.referral,
+    addFundsRemainingMicros: pool.addFunds,
+  };
+}
+
+interface CreditBuckets {
+  signup: number;
+  referral: number;
+  addFunds: number;
+}
+
 export function getWallet(userId: string): Wallet {
   const db = getDb();
   const row = db.prepare("SELECT * FROM wallets WHERE userId = ?").get(userId) as any;
