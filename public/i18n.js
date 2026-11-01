@@ -344,6 +344,11 @@
     "Input": "输入",
     "Output": "输出",
     "No charge for this model": "此模型不收费",
+    "Free within your free-token budget — shared across all free models.": "在免费 Token 额度内免费 —— 所有免费模型共用同一额度。",
+    "Claim yours": "立即领取",
+    "Use any free model on the gateway, on the house. No card, no subscription — mint a key and start in a minute.": "免费使用网关上的任意免费模型，由我们请客。无需银行卡、无需订阅 —— 生成密钥即可在一分钟内开始。",
+    "You have used your free-token budget. Paid models still work if you have credit, or wait for it to reset.": "你的免费 Token 额度已用完。若账户有余额，付费模型仍可使用，或等待额度重置。",
+    "All free models draw from this same allowance. Paid models are billed to your credit instead.": "所有免费模型都从这一份额度中扣除。付费模型则从你的余额中计费。",
     "Model id": "模型 ID",
     "Try it": "试一试",
     "Copy the id to use in a request": "复制 ID 以在请求中使用",
@@ -1087,6 +1092,15 @@
     ["^(\\d+)Ms$", "$1 毫秒"],
     ["^HTTP (\\d+) · model (.+)$", "HTTP $1 · 模型 $2"],
     ["^HTTP (\\d+)$", "HTTP $1"],
+    // Free-token allowance: landing banner + Models-tab budget banner.
+    ["^(\\S+) free tokens a day$", "每天 $1 免费 Token"],
+    ["^(\\S+) free tokens a month$", "每月 $1 免费 Token"],
+    ["^(\\S+) free tokens for life$", "$1 免费 Token（永久）"],
+    ["^Free models share one budget: (\\S+) tokens a day$", "免费模型共用一个额度：每天 $1 Token"],
+    ["^Free models share one budget: (\\S+) tokens a month$", "免费模型共用一个额度：每月 $1 Token"],
+    ["^Free models share one budget: (\\S+) tokens in total$", "免费模型共用一个额度：共 $1 Token"],
+    ["^(\\S+) used · budget used up$", "已用 $1 · 额度已用完"],
+    ["^(\\S+) used · (\\S+) left$", "已用 $1 · 剩余 $2"],
     ["^(\\S+) — (\\S+)$", null]
   ];
 
@@ -1181,6 +1195,15 @@
     ["^(\\d+)Ms$", "$1ms"],
     ["^HTTP (\\d+) · model (.+)$", "HTTP $1 · mô hình $2"],
     ["^HTTP (\\d+)$", "HTTP $1"],
+    // Free-token allowance: landing banner + Models-tab budget banner.
+    ["^(\\S+) free tokens a day$", "$1 token miễn phí mỗi ngày"],
+    ["^(\\S+) free tokens a month$", "$1 token miễn phí mỗi tháng"],
+    ["^(\\S+) free tokens for life$", "$1 token miễn phí trọn đời"],
+    ["^Free models share one budget: (\\S+) tokens a day$", "Mô hình miễn phí dùng chung một hạn mức: $1 token mỗi ngày"],
+    ["^Free models share one budget: (\\S+) tokens a month$", "Mô hình miễn phí dùng chung một hạn mức: $1 token mỗi tháng"],
+    ["^Free models share one budget: (\\S+) tokens in total$", "Mô hình miễn phí dùng chung một hạn mức: tổng $1 token"],
+    ["^(\\S+) used · budget used up$", "đã dùng $1 · hết hạn mức"],
+    ["^(\\S+) used · (\\S+) left$", "đã dùng $1 · còn $2"],
     ["^(\\S+) — (\\S+)$", null],
   ];
 
@@ -1477,6 +1500,11 @@
     "Input": "Input",
     "Output": "Output",
     "No charge for this model": "Mô hình này không tính phí",
+    "Free within your free-token budget — shared across all free models.": "Miễn phí trong hạn mức token miễn phí của bạn — dùng chung cho mọi mô hình miễn phí.",
+    "Claim yours": "Nhận ngay",
+    "Use any free model on the gateway, on the house. No card, no subscription — mint a key and start in a minute.": "Dùng mọi mô hình miễn phí trên gateway, chúng tôi bao. Không cần thẻ, không cần đăng ký — tạo khóa và bắt đầu trong một phút.",
+    "You have used your free-token budget. Paid models still work if you have credit, or wait for it to reset.": "Bạn đã dùng hết hạn mức token miễn phí. Mô hình trả phí vẫn dùng được nếu còn số dư, hoặc chờ hạn mức được làm mới.",
+    "All free models draw from this same allowance. Paid models are billed to your credit instead.": "Mọi mô hình miễn phí đều trừ vào cùng một hạn mức này. Mô hình trả phí được tính vào số dư của bạn.",
     "Model id": "ID mô hình",
     "Try it": "Thử ngay",
     "Copy the id to use in a request": "Sao chép ID để dùng trong yêu cầu",
