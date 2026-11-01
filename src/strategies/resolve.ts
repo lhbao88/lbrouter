@@ -215,9 +215,16 @@ export function resolveDirectAll(
   const candidates = [...registryConns, ...prefixConns];
 
   const ordered = orderPool(candidates, mode, entry.id);
-  return selectByModel(ordered, modelId).map((conn) =>
-    buildTarget(conn.provider === entry.id ? entry.id : conn.provider, modelId, conn)
-  );
+  return selectByModel(ordered, modelId).map((conn) => {
+    /**
+     * A compatible endpoint carries the registry id `custom`, so a target built
+     * from it would log `custom/<model>` and merge every gateway into one Usage
+     * row. The prefix the caller actually used (here it happens to equal the
+     * registry id) is the right address, exactly as the pure-prefix branch sets.
+     */
+    const target = buildTarget(conn.provider === entry.id ? entry.id : conn.provider, modelId, conn);
+    return conn.provider === entry.id ? target : { ...target, address: `${providerAlias}/${modelId}` };
+  });
 }
 
 /**
