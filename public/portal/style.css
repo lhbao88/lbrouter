@@ -751,6 +751,9 @@ a, .linklike {
  * operator set. Shown only when there is one; the section stays hidden (and its
  * padding with it) otherwise. */
 .landing-free[hidden] { display: none; }
+/* Sits right under the hero, so it uses a tight vertical rhythm rather than the
+ * full section padding — a banner, not another chapter. */
+.landing-free { padding-top: clamp(0.75rem, 2vw, 1.25rem); padding-bottom: clamp(0.75rem, 2vw, 1.25rem); }
 .free-allowance {
   display: flex; align-items: center; gap: clamp(1rem, 3vw, 2rem); flex-wrap: wrap;
   padding: clamp(1.4rem, 3vw, 2.2rem) clamp(1.4rem, 3vw, 2.4rem);

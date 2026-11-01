@@ -130,6 +130,23 @@
     every label driven by the same data, so nothing here can claim a number the
     gateway cannot back.
   -->
+  <!--
+    Free-model allowance, filled from /meta and shown only when the operator has
+    set a budget. Advertises "N free tokens a day/month" to draw sign-ups; hidden
+    entirely when the budget is off so it never makes an empty promise. Sits high
+    on the page, right under the hero, so it is seen without scrolling far.
+  -->
+  <section class="landing-section landing-free" id="freeAllowance" hidden>
+    <div class="free-allowance">
+      <div class="free-allowance-badge" id="freeAllowanceBadge">Free</div>
+      <div class="free-allowance-body">
+        <h2 class="free-allowance-title" id="freeAllowanceTitle"></h2>
+        <p class="free-allowance-sub" id="freeAllowanceSub"></p>
+      </div>
+      <button class="btn btn-primary" onclick="showAuth('register')">Claim yours</button>
+    </div>
+  </section>
+
   <section class="landing-stats" id="landingStats">
     <div class="stat-cell"><b data-count="0" id="statModels">0</b><span id="statModelsLabel">Models published</span></div>
     <div class="stat-cell"><b data-count="0" id="statPaid">0</b><span id="statPaidLabel">Paid models</span></div>
@@ -231,22 +248,6 @@ model    = "your-combo"   # routing is ours</pre>
       This gateway is a personal project, not a company — see the
       <a href="/terms" target="_blank" rel="noopener">Terms</a>.
     </p>
-  </section>
-
-  <!--
-    Free-model allowance, filled from /meta and shown only when the operator has
-    set a budget. Advertises "N free tokens a day/month" to draw sign-ups; hidden
-    entirely when the budget is off so it never makes an empty promise.
-  -->
-  <section class="landing-section landing-free" id="freeAllowance" hidden>
-    <div class="free-allowance">
-      <div class="free-allowance-badge" id="freeAllowanceBadge">Free</div>
-      <div class="free-allowance-body">
-        <h2 class="free-allowance-title" id="freeAllowanceTitle"></h2>
-        <p class="free-allowance-sub" id="freeAllowanceSub"></p>
-      </div>
-      <button class="btn btn-primary" onclick="showAuth('register')">Claim yours</button>
-    </div>
   </section>
 
   <section class="landing-section landing-faq">
