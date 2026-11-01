@@ -15,10 +15,11 @@ import {
 } from "../src/store/repos.js";
 import { resolveDirectAll } from "../src/strategies/resolve.js";
 import { executeFallback } from "../src/strategies/fallback.js";
+import { resetExhausted } from "../src/strategies/comboMemory.js";
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
-let mode: "ok" | "429" | "500" | "401" | "403" | "410" | "404" | "400-model" | "400-body" | "400-context" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
+let mode: "ok" | "429" | "500" | "401" | "403" | "410" | "404" | "400-model" | "400-body" | "400-context" | "402-pass" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
 const hits: string[] = [];
 /** Every model the fake upstream was asked for, in order. */
 const askedModels: string[] = [];
@@ -33,6 +34,13 @@ const server = createServer((req, res) => {
   req.on("end", () => {
     const payload = JSON.parse(Buffer.concat(body).toString() || "{}");
     askedModels.push(payload.model);
+
+    // An exhausted pass for one specific member, leaving the other members to
+    // answer normally. Used by the combo-memory cases below.
+    if (payload.model === "model-pass-exhausted") {
+      res.writeHead(402, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "Your Pass allowance for this period is used up" } }));
+    }
 
     // Rate-limit only the first attempt so the second key can answer.
     if (mode === "429-then-ok" && attempt === 1) {
@@ -74,6 +82,12 @@ const server = createServer((req, res) => {
       return res.end(JSON.stringify({ error: { message: `model ${payload.model} is not supported` } }));
     }
     // A 400 about the request itself, which is identical on every member.
+    // A 402 whose body says the account's pass is used up — not a dead model,
+    // just no room this period. Distinct from a bare 402 (a gateway hiccup).
+    if (mode === "402-pass") {
+      res.writeHead(402, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "Your Pass allowance for this period is used up, and your account is set not to spend wallet balance beyond it." } }));
+    }
     if (mode === "400-body") {
       res.writeHead(400, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "Invalid request content: a tool_choice was set but no tools were specified." } }));
@@ -522,6 +536,51 @@ try {
     const { updateConnection: resetConn } = await import("../src/store/repos.js");
     resetConn(first.id, { models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
     resetConn(second.id, { models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
+  }
+
+  /**
+   * ── An exhausted pass is remembered across requests, not re-tried first ────
+   *
+   * The reported bug: a combo listed a member whose account was out of pass
+   * (402 "Pass allowance used up") ahead of a working one. The first request
+   * paid the 402, fell through, and succeeded — but *every* later request did the
+   * same, because nothing kept the verdict. Here the two configs share one
+   * upstream: on the very first request both keys are asked (the combo's fixed
+   * order), and only then is the first marked out of pass.
+   */
+  {
+    resetExhausted();
+    const passA = createConnection({
+      provider: "groq", label: "pass-a", authType: "apikey", credentials: { apiKey: "pass-a" },
+      priority: 0, models: [{ id: "model-pass-exhausted", name: "P" }],
+    });
+    const passB = createConnection({
+      provider: "groq", label: "pass-b", authType: "apikey", credentials: { apiKey: "pass-b" },
+      priority: 1, models: [{ id: "model-b", name: "B" }],
+    });
+    made.push(passA.id, passB.id);
+
+    mode = "ok"; // the 402 for the pass member is keyed on its model id above
+    const passTargets = [
+      { provider: "groq", model: "model-pass-exhausted", connection: passA, proxy: null },
+      { provider: "groq", model: "model-b", connection: passB, proxy: null },
+    ];
+    const passBody = { model: "model-pass-exhausted", messages: [{ role: "user", content: "hi" }] };
+    const comboOpts = { combo: "passcombo", scope: "distinct-models" as const };
+
+    // First request: the pass member 402s, the next answers.
+    askedModels.length = 0;
+    clearUsageLogs();
+    let r = await executeFallback(passTargets, passBody, "openai", comboOpts);
+    check("an exhausted pass still falls through", r.response.status === 200, `status=${r.response.status}`);
+    check("both members were tried the first time", askedModels.join(",") === "model-pass-exhausted,model-b", askedModels.join(","));
+
+    // Second request: the pass member must NOT be tried first — it goes behind.
+    askedModels.length = 0;
+    r = await executeFallback(passTargets, passBody, "openai", comboOpts);
+    check("the exhausted member is demoted on the next request", askedModels[0] === "model-b", askedModels.join(","));
+
+    resetExhausted();
   }
 
   /**

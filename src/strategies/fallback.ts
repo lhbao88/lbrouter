@@ -22,6 +22,12 @@ import { beginLiveRequest, finishLiveRequest } from "../store/liveTraffic.js";
 import { ensureFreshConnection, OAuthRefreshError } from "../oauth/refresh.js";
 import { getSettings } from "../settings.js";
 import { conversationKey, preferAffineGroups, rememberAffine, forgetAffine } from "./affinity.js";
+import {
+  demoteExhausted,
+  rememberExhausted,
+  forgetExhausted,
+  isPassExhausted,
+} from "./comboMemory.js";
 
 export interface FallbackResult {
   response: Response;
@@ -135,7 +141,13 @@ export async function executeFallback(
     if (!keys.has(scope)) keys.set(scope, conversationKey(body, scope));
     return keys.get(scope)!;
   };
-  const ordered = preferAffineGroups(targets, keyFor, affinityTtl);
+  const affineOrdered = preferAffineGroups(targets, keyFor, affinityTtl);
+  // A member that said "pass exhausted" on a recent request goes behind the
+  // members that did not, for this combo, until the pass window expires. Applied
+  // after affinity (which only reorders *within* a member's own group) so the
+  // two never fight, and never removing anything: if every member is demoted the
+  // chain still runs, just in a different order.
+  const ordered = demoteExhausted(affineOrdered, combo, settings.passExhaustedTtlSeconds * 1000);
 
   for (let i = 0; i < ordered.length; i++) {
     const target = ordered[i];
@@ -306,6 +318,16 @@ export async function executeFallback(
         // definitive verdict acts (see `isModelRetired`); a bare 404 does not.
         retireReportedModel(connection.id, target.model, response.status, errorText);
 
+        // An exhausted pass is not a dead model — the account is merely out of
+        // room this period — so it is not retired. It is remembered instead, and
+        // the whole member is put behind the other combo members on the next
+        // request until the pass window expires. Without this the member came
+        // back to the head of the combo the moment its cooldown lapsed, paid a
+        // wasted round trip, and was pushed out by fallback again — every cycle.
+        if (response.status === 402 && isPassExhausted(errorText)) {
+          rememberExhausted(combo, target);
+        }
+
         record(response.status, latencyMs, errorText, undefined, {
           // A client/request fault is not the connection's health problem, and
           // must not damp its balancing weight. A 400 (malformed body), 404/422
@@ -383,6 +405,10 @@ export async function executeFallback(
       if (connection.lastError || connection.cooldownUntil) {
         updateConnection(connection.id, { lastError: null, cooldownUntil: null });
       }
+      // The member answered, so any earlier "pass exhausted" verdict about it is
+      // spent: drop it now rather than let it demote a working member until the
+      // window lapses.
+      forgetExhausted(combo, target);
 
       const isStreaming = body.stream || false;
 

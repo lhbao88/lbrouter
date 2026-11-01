@@ -130,6 +130,17 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "General",
   },
   {
+    key: "passExhaustedTtlSeconds",
+    label: "Exhausted-pass demotion lifetime",
+    help: "When a combo member answers 402 (a used-up pass, insufficient balance), it is put behind the other members for this many seconds instead of being retried first on every request. Set to the interval your provider refills the pass — 0 keeps the plain per-request behaviour.",
+    type: "number",
+    default: 1800,
+    min: 0,
+    max: 604800,
+    unit: "seconds",
+    group: "General",
+  },
+  {
     key: "cacheAffinityMaxEntries",
     label: "Cache affinity capacity",
     help: "Maximum remembered conversation/model pairs. Oldest successful turns are evicted when full.",
@@ -517,6 +528,7 @@ export interface Settings {
   promptCacheFirstTurn: boolean;
   cacheAffinityTtlSeconds: number;
   cacheAffinityMaxEntries: number;
+  passExhaustedTtlSeconds: number;
   signupEnabled: boolean;
   signupDisabledMessage: string;
   signupGrantUsd: number;
@@ -663,6 +675,7 @@ export function getSettings(): Settings {
     promptCacheFirstTurn: readBoolean("promptCacheFirstTurn"),
     cacheAffinityTtlSeconds: readNumber("cacheAffinityTtlSeconds"),
     cacheAffinityMaxEntries: readNumber("cacheAffinityMaxEntries"),
+    passExhaustedTtlSeconds: readNumber("passExhaustedTtlSeconds"),
     signupEnabled: readBoolean("signupEnabled"),
     signupDisabledMessage: readString("signupDisabledMessage"),
     signupGrantUsd: readNumber("signupGrantUsd"),

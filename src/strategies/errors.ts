@@ -1,4 +1,5 @@
 import type { ErrorClassification } from "../types.js";
+import { isPassExhausted } from "./comboMemory.js";
 
 /**
  * Whether the next target serves the *same model* or a *different* one.
@@ -166,11 +167,21 @@ export function classifyError(
     };
   }
 
-  // Payment required (insufficient quota) → fallback
+  /**
+   * Payment required. Two very different things wear this status code.
+   *
+   * An *exhausted pass* — "Pass allowance used up", "insufficient balance", a
+   * lapsed free tier — will not clear in a few minutes; it clears when the
+   * period rolls over or the operator tops up. The member should be demoted out
+   * of the combo's way for a long while (and, separately, remembered across
+   * requests — see `comboMemory`), so the cooldown here is measured in hours,
+   * not minutes. A bare `402` with no such wording is treated as a gateway's
+   * transient billing error and kept on the old five-minute cooldown.
+   */
   if (status === 402) {
     return {
       shouldFallback: true,
-      cooldownMs: 300_000, // 5 min
+      cooldownMs: isPassExhausted(errorText(responseBody)) ? 3_600_000 : 300_000, // 1h vs 5 min
       retryAfter: null,
     };
   }
