@@ -135,6 +135,22 @@ export function forgetExhausted(combo: string | null, target: ResolvedTarget): v
   exhausted.delete(memberKey(combo, target));
 }
 
+/**
+ * Drop every demotion for one combo.
+ *
+ * Called when the operator edits the combo. The memory is a guess at "this
+ * member will fail again this window"; an edit — reordering, adding or removing
+ * a member — is the operator saying the guess may be stale, and they expect the
+ * combo to run in the order they just set. Keeping the guess would hide the new
+ * order behind a demoted member the edit did not even touch.
+ */
+export function forgetComboExhausted(combo: string): void {
+  const prefix = JSON.stringify([combo]).slice(0, -1); // `["name"` — memberKey starts with it
+  for (const key of exhausted.keys()) {
+    if (key.startsWith(prefix)) exhausted.delete(key);
+  }
+}
+
 /** Drop every entry. Exported for tests, and for a settings reset. */
 export function resetExhausted(): void {
   exhausted.clear();

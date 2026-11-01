@@ -41,6 +41,7 @@ import { resetRotation } from "../net/resolveProxy.js";
 import { resolvePacing, defaultPacingFor, normalizePacing } from "../net/pacing.js";
 import { closeDispatcher } from "../net/dispatchers.js";
 import { callbackPage } from "../oauth/callbackPage.js";
+import { forgetComboExhausted } from "../strategies/comboMemory.js";
 import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy } from "../types.js";
 import { enabledModels, isModelEnabled, mergeScannedModels, servesModel } from "../services/models.js";
 import { decodeJwtPayload } from "../executors/codex.js";
@@ -1615,6 +1616,14 @@ admin.patch("/combos/:name", async (c) => {
       costs: data.costs ?? existing.costs,
       description: data.description ?? existing.description,
     });
+
+    // An edit — a reorder, an added or removed member — is the operator setting
+    // the order they want the combo to run in. Drop any remembered "out of pass"
+    // demotion for it, or a member demoted before the edit keeps hiding that new
+    // order until the window lapses. Both the old and new name: a rename moves
+    // the memory key with it.
+    forgetComboExhausted(name);
+    if (nextName !== name) forgetComboExhausted(nextName);
 
     return c.json(combo);
   } catch (error: any) {

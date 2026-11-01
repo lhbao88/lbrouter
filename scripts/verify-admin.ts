@@ -1560,6 +1560,41 @@ const collide = await req("/api/combos/admin-test-renamed", {
 });
 check("renaming onto an existing combo is a 409", collide.status === 409, `got ${collide.status}`);
 
+/**
+ * Editing a combo must clear any remembered "out of pass" demotion for it, so
+ * the order the operator just saved is the order it runs in — otherwise a member
+ * demoted before the edit keeps hiding the new order until the window lapses.
+ */
+{
+  const mem = await import("../src/strategies/comboMemory.js");
+  mem.resetExhausted();
+  const conn = repos.createConnection({
+    provider: "groq", label: "mem-c", authType: "apikey", credentials: { apiKey: "k" },
+    priority: 0, models: [{ id: "m1", name: "M1" }],
+  });
+  const target = { provider: "groq", model: "m1", connection: conn, proxy: null };
+
+  // Two members; mark the first out of pass within the edited combo.
+  await req("/api/combos", { method: "POST", body: JSON.stringify({ name: "mem-combo", strategy: "fallback", models: ["custom/m1", "custom/m2"] }) });
+  mem.rememberExhausted("mem-combo", target);
+  const other = { ...target, connection: repos.createConnection({ provider: "groq", label: "mem-c2", authType: "apikey", credentials: { apiKey: "k2" }, priority: 1, models: [{ id: "m2", name: "M2" }] }) };
+  mem.rememberExhausted("mem-combo", other);
+  check("both members demoted before the edit", mem.demoteExhausted([target, other], "mem-combo", 60_000).length === 2);
+
+  const patched = await req("/api/combos/mem-combo", { method: "PATCH", body: JSON.stringify({ models: ["custom/m2", "custom/m1"] }) });
+  check("editing the combo succeeds", patched.status === 200, `got ${patched.status}`);
+  check(
+    "the edit clears the remembered demotion, so the saved order stands",
+    mem.demoteExhausted([other, target], "mem-combo", 60_000)[0] === other,
+    "first target is not the one the operator put first"
+  );
+
+  repos.deleteConnection(conn.id);
+  repos.deleteConnection(other.connection.id);
+  await req("/api/combos/mem-combo", { method: "DELETE" });
+  mem.resetExhausted();
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // Live traffic — the Usage tab's animation feed
 // ────────────────────────────────────────────────────────────────────────────────
