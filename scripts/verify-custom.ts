@@ -150,6 +150,31 @@ try {
   const target = pool.find((t) => t.connection.id === conn.id);
   check("router includes the custom target", !!target, `${pool.length} in pool`);
 
+  /**
+   * A compatible endpoint given a prefix that is also a registry id.
+   *
+   * `modelscope` is a registry provider, but a connection can store
+   * `provider: "custom"` with `modelPrefix: "modelscope"`. The registry branch
+   * of `resolveDirectAll` used to ask only `getConnectionsByProvider`, which
+   * files that connection under `custom`, so the model resolved to nothing and a
+   * combo member silently vanished. It must be found via its own prefix too.
+   */
+  {
+    const shadow = createConnection({
+      provider: "custom", label: "shadow-modelscope", authType: "apikey",
+      credentials: { apiKey: "k" },
+      baseUrl: `${root}/v1/chat/completions`, endpointName: "ModelScope",
+      modelPrefix: "modelscope", models: [{ id: "llama3.2:3b", name: "L" }],
+    });
+    const shadowPool = resolveDirectAll("modelscope", "llama3.2:3b");
+    check(
+      "a custom endpoint whose prefix is a registry id still resolves",
+      shadowPool.some((t) => t.connection.id === shadow.id),
+      `${shadowPool.length} in pool`
+    );
+    deleteConnection(shadow.id);
+  }
+
   if (target) {
     const retried = await executeFallback(
       [target],

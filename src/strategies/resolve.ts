@@ -1,5 +1,5 @@
 import type { Connection, ResolvedTarget } from "../types.js";
-import { getComboByName, getAllConnections } from "../store/repos.js";
+import { getComboByName, getAllConnections, getConnectionsByProvider } from "../store/repos.js";
 import { REGISTRY, resolveProviderKey, PROVIDER_MODELS } from "../providers/index.js";
 import { orderConnections, orderPool, type BalanceMode } from "./connectionPool.js";
 import { getSettings } from "../settings.js";
@@ -196,9 +196,27 @@ export function resolveDirectAll(
     }));
   }
 
-  const ordered = orderConnections(entry.id, mode);
+  /**
+   * A registry id the word also *is* an endpoint prefix for.
+   *
+   * `modelscope` is both a registry provider (`provider: "modelscope"`) and the
+   * `modelPrefix` a compatible-endpoint connection can be given. When a
+   * connection stores `provider: "custom"` with `modelPrefix: "modelscope"`, the
+   * registry branch below asks `getConnectionsByProvider("modelscope")`, which
+   * finds nothing — the connection is filed under `custom` — so the model
+   * resolved to no target at all and a combo member silently vanished. Gather
+   * this id's own connections plus any endpoint connection whose own prefix is
+   * the same word, so whichever way it was configured is addressable.
+   */
+  const registryConns = getConnectionsByProvider(entry.id);
+  const prefixConns = connectionsByPrefix(providerAlias).filter(
+    (conn) => conn.provider !== entry.id
+  );
+  const candidates = [...registryConns, ...prefixConns];
+
+  const ordered = orderPool(candidates, mode, entry.id);
   return selectByModel(ordered, modelId).map((conn) =>
-    buildTarget(entry.id, modelId, conn)
+    buildTarget(conn.provider === entry.id ? entry.id : conn.provider, modelId, conn)
   );
 }
 
