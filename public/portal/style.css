@@ -1610,6 +1610,30 @@ a, .linklike {
 .price-default { text-decoration: underline dotted 1px; text-underline-offset: 3px; cursor: help; }
 .price-footnote { color: var(--text-faint); font-size: 11.5px; margin: 0.45rem 0 0; }
 
+/* A free model's note: no charge today, but it draws from one shared budget. */
+.free-note { color: var(--signal-deep); font-size: 11.5px; margin: 0.45rem 0 0; }
+
+/* Budget banner above the Models grid. */
+.free-budget {
+  background: color-mix(in srgb, var(--signal) 7%, var(--ink-850));
+  border: 1px solid color-mix(in srgb, var(--signal) 28%, var(--line));
+  border-radius: var(--radius);
+  padding: 0.9rem 1.1rem;
+  margin-bottom: 1.1rem;
+}
+.free-budget.spent {
+  background: color-mix(in srgb, var(--rose) 8%, var(--ink-850));
+  border-color: color-mix(in srgb, var(--rose) 32%, var(--line));
+}
+.free-budget-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.free-budget-title { font-weight: 600; font-size: 13.5px; color: var(--text); }
+.free-budget-count { font-size: 12.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.free-budget.spent .free-budget-count { color: var(--rose); }
+.free-budget-bar { height: 6px; border-radius: 999px; background: var(--ink-700); overflow: hidden; margin: 0.6rem 0 0.5rem; }
+.free-budget-bar i { display: block; height: 100%; border-radius: 999px; background: var(--signal-deep); transition: width 0.3s; }
+.free-budget.spent .free-budget-bar i { background: var(--rose); }
+.free-budget-hint { margin: 0; font-size: 12px; color: var(--text-faint); }
+
 /* A token total with its billed split underneath, so a cached call reads as
  * cheap rather than as an unexplained smaller number. */
 .tok-total { display: block; font-variant-numeric: tabular-nums; }

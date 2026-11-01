@@ -1792,6 +1792,16 @@ function activityStrip(activity) {
 async function renderCatalog(target) {
   const catalog = await api("GET", "/catalog");
   state.catalog = catalog;
+  const me = state.me || (await api("GET", "/me").catch(() => state.me));
+  // The free-model card promises "no charge" — true, but only within the
+  // account's shared free-token budget, so the banner and the per-card note say
+  // so plainly rather than letting a user assume free models are unlimited.
+  const ft = me?.freeTokens;
+  const hasFreeCap = !!(ft && ft.limit > 0);
+  const freeNote = hasFreeCap
+    ? `<p class="free-note">Free within your free-token budget — shared across all free models.</p>`
+    : "";
+
   const cards = catalog.length
     ? catalog.map((c) => `
       <div class="card">
@@ -1817,6 +1827,7 @@ async function renderCatalog(target) {
               : `<span>No charge for this model</span>`
           }
         </div>
+        ${c.access === "free" ? freeNote : ""}
         ${c.access === "paid" && (c.priceCacheReadPerMTokensUsd == null || c.priceCacheWritePerMTokensUsd == null)
           ? `<p class="price-footnote">* Billing default — the operator has not set this cache price.</p>`
           : ""}
@@ -1850,8 +1861,38 @@ async function renderCatalog(target) {
 
   target.innerHTML = `
     <div class="view-head"><h2>Models</h2><p>Shared models you can attach to an API key, with their prices and live health.</p></div>
+    ${hasFreeCap ? freeBudgetBanner(ft, me) : ""}
     <div class="cards grid grid-2">${cards}</div>
   `;
+}
+
+/**
+ * A banner above the Models grid explaining the free-token budget.
+ *
+ * Names the cadence and shows remaining vs the cap, so a user reading the free
+ * models knows they share one allowance rather than each being unlimited. Turns
+ * to a warning once the budget is spent.
+ */
+function freeBudgetBanner(ft, me) {
+  const per = ft.period === "daily" ? "a day" : ft.period === "monthly" ? "a month" : "in total";
+  const used = ft.used || 0;
+  const limit = ft.limit;
+  const left = Math.max(0, limit - used);
+  const spent = used >= limit;
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  return `
+    <div class="free-budget ${spent ? "spent" : ""}">
+      <div class="free-budget-head">
+        <span class="free-budget-title">Free models share one budget: ${compactTokens(limit)} tokens ${per}</span>
+        <span class="free-budget-count">${compactTokens(used)} used · ${spent ? "budget used up" : `${compactTokens(left)} left`}</span>
+      </div>
+      <div class="free-budget-bar"><i style="width:${pct}%"></i></div>
+      <p class="free-budget-hint">${
+        spent
+          ? "You have used your free-token budget. Paid models still work if you have credit, or wait for it to reset."
+          : "All free models draw from this same allowance. Paid models are billed to your credit instead."
+      }</p>
+    </div>`;
 }
 
 /**
