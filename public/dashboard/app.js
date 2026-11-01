@@ -2357,8 +2357,8 @@ async function comboForm({ mode, groups, combo }) {
       },
       validate: (v) => {
         if (!v.name) return "Give the combo a name.";
-        if (!/^[a-zA-Z0-9._-]+$/.test(v.name)) {
-          return "Name may only use letters, numbers, dot, dash and underscore.";
+        if (!/^[a-zA-Z0-9._:-]+$/.test(v.name)) {
+          return "Name may only use letters, numbers, dot, dash, colon and underscore.";
         }
         if (!v.modelsOrdered || v.modelsOrdered.length === 0) return "Select at least one model.";
         if (v.strategy === "fusion" && v.modelsOrdered.length < 2) {

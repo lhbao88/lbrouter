@@ -1487,6 +1487,16 @@ const badName = await req("/api/combos", {
 });
 check("a combo name with illegal characters is rejected", badName.status === 400);
 
+// A colon is allowed in a combo name (e.g. "model:free"): it is a plain part of
+// the id, and the only special colon is a leading "combo:" routing prefix.
+const colonCombo = await req("/api/combos", {
+  method: "POST",
+  body: JSON.stringify({ name: "colon:free", strategy: "fallback", models: ["custom/x"] }),
+});
+check("a colon is allowed in a combo name", colonCombo.status === 201, `got ${colonCombo.status}`);
+check("...and it is stored under that exact name", repos.getComboByName("colon:free") !== null);
+if (colonCombo.status === 201) await req("/api/combos/colon%3Afree", { method: "DELETE" });
+
 const badStrategy = await req("/api/combos", {
   method: "POST",
   body: JSON.stringify({ name: "admin-test-combo", strategy: "telepathy", models: ["custom/x"] }),

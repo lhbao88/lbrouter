@@ -1521,9 +1521,9 @@ admin.post("/combos", async (c) => {
     if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
     const name = String(data.name ?? "").trim();
-    if (!/^[a-zA-Z0-9._-]{1,48}$/.test(name)) {
+    if (!/^[a-zA-Z0-9._:-]{1,48}$/.test(name)) {
       return c.json(
-        { error: "Name may only use letters, numbers, dot, dash and underscore (max 48)" },
+        { error: "Name may only use letters, numbers, dot, dash, colon and underscore (max 48)" },
         400
       );
     }
@@ -1594,9 +1594,9 @@ admin.patch("/combos/:name", async (c) => {
     let nextName = existing.name;
     if (data.name !== undefined) {
       nextName = String(data.name).trim();
-      if (!/^[a-zA-Z0-9._-]{1,48}$/.test(nextName)) {
+      if (!/^[a-zA-Z0-9._:-]{1,48}$/.test(nextName)) {
         return c.json(
-          { error: "Name may only use letters, numbers, dot, dash and underscore (max 48)" },
+          { error: "Name may only use letters, numbers, dot, dash, colon and underscore (max 48)" },
           400
         );
       }
