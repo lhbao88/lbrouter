@@ -271,6 +271,12 @@ portal.get("/meta", (c) => {
     // Whether the "Ask the operator for credit" path is offered. The portal hides
     // the link when this is false, and the routes below refuse it too.
     topupRequestsEnabled: topupRequestsEnabled(),
+    // The free-model token allowance, so the landing can advertise it ("N free
+    // tokens a day/month"): null limit means unlimited is off (no band shown).
+    freeTokens: (() => {
+      const budget = freeTokenBudget();
+      return budget ? { limit: budget.limit, period: budget.period } : null;
+    })(),
     social: availableProviders(),
   });
 });

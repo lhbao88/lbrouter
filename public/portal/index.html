@@ -233,6 +233,22 @@ model    = "your-combo"   # routing is ours</pre>
     </p>
   </section>
 
+  <!--
+    Free-model allowance, filled from /meta and shown only when the operator has
+    set a budget. Advertises "N free tokens a day/month" to draw sign-ups; hidden
+    entirely when the budget is off so it never makes an empty promise.
+  -->
+  <section class="landing-section landing-free" id="freeAllowance" hidden>
+    <div class="free-allowance">
+      <div class="free-allowance-badge" id="freeAllowanceBadge">Free</div>
+      <div class="free-allowance-body">
+        <h2 class="free-allowance-title" id="freeAllowanceTitle"></h2>
+        <p class="free-allowance-sub" id="freeAllowanceSub"></p>
+      </div>
+      <button class="btn btn-primary" onclick="showAuth('register')">Claim yours</button>
+    </div>
+  </section>
+
   <section class="landing-section landing-faq">
     <h2 class="section-title">Questions</h2>
     <div class="faq-grid">

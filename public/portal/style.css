@@ -746,6 +746,35 @@ a, .linklike {
 }
 .landing-cta-band p { color: var(--stage-dim); margin: 0 0 1.8rem; }
 
+/* ── Free allowance band ────────────────────────────────────────────────
+ * A single high-contrast card that advertises the free-model token budget the
+ * operator set. Shown only when there is one; the section stays hidden (and its
+ * padding with it) otherwise. */
+.landing-free[hidden] { display: none; }
+.free-allowance {
+  display: flex; align-items: center; gap: clamp(1rem, 3vw, 2rem); flex-wrap: wrap;
+  padding: clamp(1.4rem, 3vw, 2.2rem) clamp(1.4rem, 3vw, 2.4rem);
+  border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--stage-signal) 34%, var(--stage-line));
+  background:
+    radial-gradient(120% 180% at 0% 0%, color-mix(in srgb, var(--stage-signal) 12%, transparent), transparent 60%),
+    var(--stage-panel-solid);
+}
+.free-allowance-badge {
+  flex: none; display: grid; place-items: center;
+  width: 3.4rem; height: 3.4rem; border-radius: 50%;
+  background: color-mix(in srgb, var(--stage-signal) 18%, transparent);
+  color: var(--stage-signal); font-weight: 800; font-size: 0.85rem; letter-spacing: 0.02em;
+  border: 1px solid color-mix(in srgb, var(--stage-signal) 40%, transparent);
+}
+.free-allowance-body { flex: 1 1 16rem; min-width: 0; }
+.free-allowance-title {
+  font-family: var(--font-display); font-weight: 800; letter-spacing: -0.02em;
+  font-size: clamp(1.25rem, 2.6vw, 1.9rem); margin: 0 0 0.25rem; color: var(--stage-text);
+}
+.free-allowance-sub { margin: 0; color: var(--stage-dim); font-size: 0.95rem; line-height: 1.5; }
+.free-allowance .btn { flex: none; }
+
 /* ── Footer ──────────────────────────────────────────────────────────── */
 
 .landing-foot {

@@ -159,6 +159,39 @@ async function loadMeta() {
   if (!state.meta) state.meta = { baseUrl: `${location.origin}/v1` };
   updateAsideCode();
   applyBrand();
+  renderFreeAllowance();
+}
+
+/**
+ * Advertise the operator's free-model token allowance on the landing page.
+ *
+ * The budget comes from the admin setting via /meta. When it is off (unlimited
+ * is "0", so no budget), the section stays hidden rather than promising a free
+ * tier that does not exist. A number is formatted compactly ("500k", "1M") so
+ * the headline reads at a glance.
+ */
+function renderFreeAllowance() {
+  const section = document.getElementById("freeAllowance");
+  if (!section) return;
+  const ft = state.meta?.freeTokens;
+  if (!ft || !(ft.limit > 0)) {
+    section.hidden = true;
+    return;
+  }
+  const per = ft.period === "daily" ? "a day" : ft.period === "monthly" ? "a month" : "for life";
+  document.getElementById("freeAllowanceTitle").textContent =
+    `${compactTokens(ft.limit)} free tokens ${per}`;
+  document.getElementById("freeAllowanceSub").textContent =
+    "Use any free model on the gateway, on the house. No card, no subscription — mint a key and start in a minute.";
+  section.hidden = false;
+}
+
+/** 500000 → "500k", 1500000 → "1.5M", 250 → "250". */
+function compactTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(v % 1_000_000 ? 1 : 0)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(v % 1_000 ? 1 : 0)}k`;
+  return String(v);
 }
 
 /**

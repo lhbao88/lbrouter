@@ -826,6 +826,10 @@ check("key detail never leaks the key hash", JSON.stringify(detail).includes("ke
   const dayBody = await (await portalReq("/me", {}, userToken)).json();
   check("/me uses the daily window for 'used'", dayBody.freeTokens?.used === freeUsed && dayBody.freeTokens?.period === "daily");
 
+  // The public /meta advertises the allowance for the landing page.
+  const metaFree = await (await portalReq("/meta")).json();
+  check("/meta advertises the free allowance", metaFree.freeTokens?.limit === freeUsed + 1000 && metaFree.freeTokens?.period === "daily", JSON.stringify(metaFree.freeTokens));
+
   // A brand-new user has spent nothing, so the cap does not bite for them.
   const fresh = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: "freetok@example.com", password: "hunter2hunter2" }) })).json();
   const freshMe = await (await portalReq("/me", {}, fresh.token)).json();
@@ -834,6 +838,7 @@ check("key detail never leaks the key hash", JSON.stringify(detail).includes("ke
   // Restore the default so the rest of the suite runs unlimited.
   await adminReq("/settings", { method: "PATCH", body: JSON.stringify({ freeTokenLimit: 0, freeTokenPeriod: "lifetime" }) });
   check("0 restores unlimited", settings.freeTokenBudget() === null);
+  check("meta hides the allowance when unlimited", (await (await portalReq("/meta")).json()).freeTokens === null);
 }
 
 // Another user must not be able to read this key's detail.
