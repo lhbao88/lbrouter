@@ -114,8 +114,10 @@ A client's `model` field is one of:
 - `alias/model-id` — a specific provider model, e.g. `oai/gpt-4o-mini`,
   `groq/llama-3.3-70b-versatile`. Self-hosted endpoints use the prefix assigned
   to the connection instead of the registry alias.
-- `@combo-name` — a combo, routed by its strategy across every healthy account of
-  the models it bundles.
+- `combo-name` — a combo, routed by its strategy across every healthy account of
+  the models it bundles. `GET /v1/models` lists it in this bare form; the `@`
+  prefix is optional and only ever an alternative address. A combo name wins
+  over a provider model of the same id because it was created here on purpose.
 
 ## Anthropic-compatible clients
 

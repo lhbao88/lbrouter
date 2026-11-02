@@ -126,7 +126,7 @@ function scopeViolation(
 
   if (resolved.type === "combo") {
     if (apiKey.allowedCombos.includes(resolved.comboName ?? "")) return null;
-    return `This API key is not allowed to use combo '@${resolved.comboName}'.`;
+    return `This API key is not allowed to use combo '${resolved.comboName}'.`;
   }
 
   /**
@@ -261,7 +261,7 @@ export async function routeRequest(
         return jsonError(
           {
             error: {
-              message: "This key can only call shared models, addressed as @name.",
+              message: "This key can only call shared models. Use the model name from GET /v1/models.",
               type: "permission_error",
             },
           },
@@ -273,7 +273,7 @@ export async function routeRequest(
         return jsonError(
           {
             error: {
-              message: `The model '@${resolved.comboName}' is not available.`,
+              message: `The model '${resolved.comboName}' is not available.`,
               type: "permission_error",
             },
           },
@@ -821,7 +821,15 @@ function listModels(apiKey?: ApiKey): ModelEntry[] {
   for (const combo of visibleCombos) {
     const name = typeof combo === "string" ? combo : (combo as { name: string }).name;
     if (!portal && scoped && !allowedCombos.has(name)) continue;
-    add(`@${name}`, portal ? "brouter" : `brouter:${(combo as { strategy?: string }).strategy}`);
+    /**
+     * Listed in the bare spelling, because that is the form the resolver accepts
+     * and the form a client sends back: `resolveBare` looks the name up as a
+     * combo before treating it as a bare model id, so listing `@name` would
+     * advertise an id no client needed to send. The `@name` spelling still
+     * routes (older configs, and the dashboard's copy-id button, send it), it is
+     * just no longer what the catalogue advertises.
+     */
+    add(name, portal ? "brouter" : `brouter:${(combo as { strategy?: string }).strategy}`);
   }
 
   /**

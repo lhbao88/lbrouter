@@ -310,7 +310,12 @@ const listRes = await app.request("/v1/models", {
 });
 const listBody: any = await listRes.json();
 check("the model list includes a qualified connection model", listBody.data.some((m: any) => m.id === "custom/gw-chat"));
-check("the model list includes combos", listBody.data.some((m: any) => m.id === "@gw-bare-combo"));
+check("the model list includes combos", listBody.data.some((m: any) => m.id === "gw-bare-combo"));
+check(
+  "combos are listed without the @ sigil",
+  !listBody.data.some((m: any) => m.id.startsWith("@")),
+  JSON.stringify(listBody.data.map((m: any) => m.id))
+);
 
 // Model ids contain slashes; a plain :id param truncates at the first one.
 const retrieve = await app.request("/v1/models/custom/gw-chat", {
@@ -354,7 +359,7 @@ const listFor = async (key: string): Promise<string[]> => {
     allowedCombos: ["gw-bare-combo"],
   });
   const ids = await listFor(comboOnly);
-  check("a combo-scoped key lists only its combo", ids.length === 1 && ids[0] === "@gw-bare-combo", JSON.stringify(ids));
+  check("a combo-scoped key lists only its combo", ids.length === 1 && ids[0] === "gw-bare-combo", JSON.stringify(ids));
 
   // A model is not merely hidden from the listing — asking for it by id is a
   // 404, the same answer a nonexistent model gets, so the listing and the
@@ -364,10 +369,16 @@ const listFor = async (key: string): Promise<string[]> => {
   });
   check("a model outside the scope is a 404 retrieve", unlisted.status === 404, `status ${unlisted.status}`);
   // ...while the granted combo resolves, so the 404 above is scope and not a typo.
+  // Asked by the bare id the listing advertises, which must retrieve.
+  const ownBare = await app.request("/v1/models/gw-bare-combo", {
+    headers: { authorization: `Bearer ${comboOnly}` },
+  });
+  check("the granted combo retrieves by its bare id", ownBare.status === 200, `status ${ownBare.status}`);
+  // The legacy `@` spelling still resolves too, so older configs keep working.
   const ownCombo = await app.request("/v1/models/@gw-bare-combo", {
     headers: { authorization: `Bearer ${comboOnly}` },
   });
-  check("the granted combo still retrieves", ownCombo.status === 200, `status ${ownCombo.status}`);
+  check("the granted combo still retrieves by @ form", ownCombo.status === 200, `status ${ownCombo.status}`);
   repos.deleteApiKey(comboOnlyRow.id);
 }
 
@@ -377,8 +388,13 @@ const listFor = async (key: string): Promise<string[]> => {
   });
   const ids = await listFor(modelOnly);
   check("a model-scoped key lists only that model", ids.length === 1 && ids[0] === "custom/gw-chat", JSON.stringify(ids));
-  // Scope on models alone forbids combos outright, so none are advertised.
-  check("...and no combos at all", !ids.some((id) => id.startsWith("@")), JSON.stringify(ids));
+  // Scope on models alone forbids combos outright, so none are advertised —
+  // neither the combo name nor its `@` form may appear.
+  check(
+    "...and no combos at all",
+    !ids.some((id) => id === "gw-bare-combo" || id.startsWith("@")),
+    JSON.stringify(ids)
+  );
 
   const bare = await app.request("/v1/models/gw-chat", {
     headers: { authorization: `Bearer ${modelOnly}` },

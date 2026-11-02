@@ -862,7 +862,7 @@ portal.post("/playground", async (c) => {
 
   // Only published models are reachable, matching what /v1 allows for a user key.
   if (!getPublishedCatalog().some((e) => e.comboName === comboName)) {
-    return c.json({ error: `The model '@${comboName}' is not available.` }, 403);
+    return c.json({ error: `The model '${comboName}' is not available.` }, 403);
   }
 
   const resolved = keyId ? playgroundKeyById(user.id, keyId) : playgroundKeyFor(user.id, comboName);
@@ -870,7 +870,10 @@ portal.post("/playground", async (c) => {
   const key = resolved.key;
 
   const response = await routeRequest(
-    { model: `@${comboName}`, messages: [{ role: "user", content: prompt }], stream: false },
+    // Sent bare, matching the id /v1/models lists and what a client's model
+    // field carries: the resolver looks the name up as a combo before falling
+    // back to a bare model id, so the `@` sigil is unnecessary here.
+    { model: comboName, messages: [{ role: "user", content: prompt }], stream: false },
     key,
     "openai"
   );
