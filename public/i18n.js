@@ -1018,6 +1018,13 @@
     "Max redemptions": "最大兑换次数",
     "Expires on (optional)": "到期日（可选）",
     "Note (optional)": "备注（可选）",
+    "Add note": "添加备注",
+    "Edit note": "编辑备注",
+    "Note": "备注",
+    "Save note": "保存备注",
+    "Note saved.": "备注已保存。",
+    "Note cleared.": "备注已清除。",
+    "Private to you: shown on this provider's card, never sent to users or clients.": "仅你自己可见：显示在该供应商卡片上，不会发送给用户或客户端。",
     "0 = unlimited": "0 = 不限",
     "Redemptions": "兑换记录",
     "Reveal": "显示",
@@ -1036,6 +1043,9 @@
   // Interpolated strings: the fixed words translate, the data rides through.
   // Each entry is [RegExpString, replacement]; the regex is built once below.
   var PATTERNS_ZH = [
+    // Provider note dialogs, titled with the provider name
+    ["^Add note — (.+)$", "添加备注 — $1"],
+    ["^Edit note — (.+)$", "编辑备注 — $1"],
     // Portal metrics and tables
     ["^(\\S+) failed$", "$1 次失败"],
     ["^(\\S+) all-time · (\\S+) requests$", "历史累计 $1 · $2 次请求"],
@@ -1140,6 +1150,8 @@
   // ── Vietnamese dictionary (built up in Object.assign blocks below) ───────
   var STRINGS_VI = {};
   var PATTERNS_VI = [
+    ["^Add note — (.+)$", "Thêm ghi chú — $1"],
+    ["^Edit note — (.+)$", "Sửa ghi chú — $1"],
     ["^(\\S+) failed$", "$1 lỗi"],
     ["^(\\S+) all-time · (\\S+) requests$", "tổng cộng $1 · $2 yêu cầu"],
     ["^~?(\\d+) days$", "~$1 ngày"],
@@ -2177,6 +2189,13 @@
     "Max redemptions": "Số lần đổi tối đa",
     "Expires on (optional)": "Hết hạn vào (tùy chọn)",
     "Note (optional)": "Ghi chú (tùy chọn)",
+    "Add note": "Thêm ghi chú",
+    "Edit note": "Sửa ghi chú",
+    "Note": "Ghi chú",
+    "Save note": "Lưu ghi chú",
+    "Note saved.": "Đã lưu ghi chú.",
+    "Note cleared.": "Đã xóa ghi chú.",
+    "Private to you: shown on this provider's card, never sent to users or clients.": "Chỉ mình bạn thấy: hiện trên thẻ nhà cung cấp này, không gửi cho người dùng hay client.",
     "0 = unlimited": "0 = không giới hạn",
     "Redemptions": "Lịch sử đổi",
     "Enable": "Bật",

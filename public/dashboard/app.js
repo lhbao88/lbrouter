@@ -501,6 +501,7 @@ function providerTile(group) {
       ${isCompatibleProvider(head.provider) && head.baseUrl
         ? `<span class="provider-tile-endpoint mono">${Modal.escape(head.baseUrl)}</span>`
         : `<span class="provider-tile-sub">${Modal.escape(authSummary(group.conns))}</span>`}
+      ${head.note ? `<span class="provider-tile-note">${Modal.escape(head.note)}</span>` : ""}
       <span class="provider-tile-meta">
         <span><b>${group.conns.length}</b> connection${group.conns.length === 1 ? "" : "s"}</span>
         <span><b>${models}</b> model${models === 1 ? "" : "s"}</span>
@@ -523,11 +524,13 @@ function providerDetail(group) {
       ${isCompatibleProvider(head.provider) && head.baseUrl ? `<span class="conn-group-endpoint mono">${Modal.escape(head.baseUrl)}</span>` : ""}
       <span class="conn-group-count">${group.conns.length} connection${group.conns.length === 1 ? "" : "s"} &middot; ${Modal.escape(authSummary(group.conns))}</span>
       <span class="provider-detail-actions">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="editProviderNote(${index})">${head.note ? "Edit note" : "Add note"}</button>
         ${isCompatibleProvider(head.provider) ? `<button type="button" class="btn btn-ghost btn-sm" onclick="editEndpointForGroup(${index})">Edit endpoint</button>` : ""}
         ${provider?.authTypes?.includes("apikey") ? `<button type="button" class="btn btn-secondary btn-sm" onclick="addKeyForGroup(${index})">Add API key</button>` : ""}
         ${provider?.oauth ? `<button type="button" class="btn btn-ghost btn-sm" onclick="addAccountForGroup(${index})">Add account</button>` : ""}
       </span>
     </div>
+    ${head.note ? `<div class="conn-group-note">${Modal.escape(head.note)}</div>` : ""}
     ${providerNotices(provider)}
     <div class="cards">${group.conns.map(connectionCard).join("")}</div>`;
 }
@@ -600,6 +603,45 @@ function addKeyForGroup(index) {
  *
  * Opened from the group header rather than a card because the card is a key.
  */
+/**
+ * Edit the operator's free-text note on a provider.
+ *
+ * The note describes the whole provider (or endpoint), so it is written through
+ * one connection — the group's head — and the server copies it to every sibling
+ * in the group. Sending it to the head rather than each key keeps one request,
+ * and matches how a rename or a re-point already works.
+ */
+async function editProviderNote(index) {
+  const group = renderedGroups[index];
+  if (!group) return;
+  const head = group.head;
+
+  const values = await Modal.form(
+    head.note ? `Edit note — ${groupTitle(head)}` : `Add note — ${groupTitle(head)}`,
+    [
+      {
+        name: "note",
+        label: "Note",
+        type: "textarea",
+        rows: 3,
+        value: head.note || "",
+        placeholder: "e.g. Paid plan, primary — free tier resets monthly",
+        hint: "Private to you: shown on this provider's card, never sent to users or clients.",
+      },
+    ],
+    { submitLabel: "Save note" }
+  );
+  if (!values) return;
+
+  try {
+    await apiPatch(`/connections/${head.id}`, { note: values.note || "" });
+    Toast.ok(values.note ? "Note saved." : "Note cleared.");
+    await refreshAll();
+  } catch (error) {
+    Modal.alert("Could not save the note", error.message);
+  }
+}
+
 async function editEndpointForGroup(index) {
   const group = renderedGroups[index];
   if (!group) return;

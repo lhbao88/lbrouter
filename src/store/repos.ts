@@ -271,6 +271,7 @@ function rowToConnection(row: any): Connection {
     baseUrl: row.baseUrl ?? "",
     endpointName: row.endpointName ?? "",
     modelPrefix: row.modelPrefix ?? "",
+    note: row.note ?? "",
     proxyIds: safeParseJson<string[]>(row.proxyIds, []),
     proxyStrategy: row.proxyStrategy,
     // Rows written before migration022 have no column until it runs; default to
@@ -357,6 +358,7 @@ export type NewConnection = Omit<
   | "baseUrl"
   | "endpointName"
   | "modelPrefix"
+  | "note"
   | "pacing"
 > &
   Partial<
@@ -375,6 +377,7 @@ export type NewConnection = Omit<
       | "baseUrl"
       | "endpointName"
       | "modelPrefix"
+      | "note"
       | "pacing"
     >
   >;
@@ -393,6 +396,7 @@ export function createConnection(data: NewConnection): Connection {
     baseUrl: data.baseUrl ?? "",
     endpointName: data.endpointName ?? "",
     modelPrefix: data.modelPrefix ?? "",
+    note: data.note ?? "",
     proxyIds: data.proxyIds ?? [],
     proxyStrategy: data.proxyStrategy ?? "none",
     // Account-login connections are pinned by default: a proxy assigned to one
@@ -412,9 +416,9 @@ export function createConnection(data: NewConnection): Connection {
 
   db.prepare(`
     INSERT INTO connections (
-      id, provider, label, authType, credentials, baseUrl, endpointName, modelPrefix, proxyIds, proxyStrategy,
+      id, provider, label, authType, credentials, baseUrl, endpointName, modelPrefix, note, proxyIds, proxyStrategy,
       proxyPinned, enabled, cooldownUntil, lastError, weight, priority, models, stats, pacing, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     conn.provider,
@@ -424,6 +428,7 @@ export function createConnection(data: NewConnection): Connection {
     conn.baseUrl,
     conn.endpointName ?? "",
     conn.modelPrefix ?? "",
+    conn.note ?? "",
     JSON.stringify(conn.proxyIds || []),
     conn.proxyStrategy || "none",
     conn.proxyPinned ? 1 : 0,
@@ -478,7 +483,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
 
   db.prepare(`
     UPDATE connections SET
-      provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, modelPrefix = ?, proxyIds = ?, proxyStrategy = ?,
+      provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, modelPrefix = ?, note = ?, proxyIds = ?, proxyStrategy = ?,
       proxyPinned = ?, enabled = ?, cooldownUntil = ?, lastError = ?, weight = ?, priority = ?, models = ?,
       stats = ?, pacing = ?, updatedAt = ?
     WHERE id = ?
@@ -490,6 +495,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     updated.baseUrl ?? "",
     updated.endpointName ?? "",
     updated.modelPrefix ?? "",
+    updated.note ?? "",
     JSON.stringify(updated.proxyIds || []),
     updated.proxyStrategy,
     updated.proxyPinned ? 1 : 0,

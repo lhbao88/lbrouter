@@ -188,6 +188,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 27");
   }
 
+  if (version < 28) {
+    console.log("Running migration 028...");
+    migration028(db);
+    db.pragma("user_version = 28");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -639,6 +645,24 @@ function migration025(db: Database.Database) {
  */
 function migration026(db: Database.Database) {
   realignUsageCostFromLedger(db);
+}
+
+/**
+ * A free-text operator note on a connection's provider.
+ *
+ * The Connections tab groups keys by provider (a registry id, or an endpoint URL
+ * for a compatible gateway). An operator wants to record something about that
+ * provider — whose key it is, what plan it is on, a "this one is the paid
+ * fallback" reminder, a warning that its free tier resets monthly. There was
+ * nowhere to put it, so it lived in the operator's head or a sticky note.
+ *
+ * The note is at the provider level but stored per connection, copied to every
+ * connection in the group (the same way `endpointName` is), so a group with
+ * several keys reads one note rather than a blank on all but the first. Empty
+ * for every existing row, so nothing changes until an operator writes one.
+ */
+function migration028(db: Database.Database) {
+  addColumn(db, "connections", "note", "TEXT NOT NULL DEFAULT ''");
 }
 
 /**

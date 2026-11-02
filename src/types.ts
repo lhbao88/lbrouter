@@ -465,6 +465,15 @@ export interface Connection {
    * `proxyIds` is non-empty; a direct connection has nothing to be strict about.
    */
   proxyPinned: boolean;
+  /**
+   * A free-text note the operator attaches to this account's provider — who the
+   * key is for, what plan it is on, a warning about its limit. Describes the
+   * provider group the connection belongs to (its URL for a compatible endpoint,
+   * its registry id otherwise), and is copied to every connection in that group
+   * so the whole provider shows one note. Empty for a connection the operator has
+   * not annotated.
+   */
+  note: string;
   enabled: boolean;
   cooldownUntil: string | null;
   lastError: string | null;

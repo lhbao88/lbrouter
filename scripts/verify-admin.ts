@@ -591,6 +591,34 @@ check(
   ).json();
   check("pacing:null clears the override back to the default", reset.pacing === null && reset.pacingEffective?.maxConcurrent === 0, JSON.stringify(reset.pacing));
 
+  // A provider note is written through one key and copied to every sibling on
+  // the same endpoint, because the dashboard shows one note per provider.
+  const noted = await (
+    await req(`/api/connections/${created.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ note: "Paid plan — primary, resets monthly" }),
+    })
+  ).json();
+  check("a provider note is stored", noted.note === "Paid plan — primary, resets monthly", String(noted.note));
+  check(
+    "and copied to the other keys on the same endpoint",
+    repos.getConnectionById(secondKey.id)?.note === "Paid plan — primary, resets monthly",
+    String(repos.getConnectionById(secondKey.id)?.note)
+  );
+  // Clearing it clears every key on the endpoint too.
+  const noteCleared = await (
+    await req(`/api/connections/${secondKey.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ note: "" }),
+    })
+  ).json();
+  check("a note can be cleared", noteCleared.note === "", String(noteCleared.note));
+  check(
+    "and clearing reaches the siblings",
+    repos.getConnectionById(created.id)?.note === "",
+    String(repos.getConnectionById(created.id)?.note)
+  );
+
   // A fixed-endpoint provider has no such field, and saying so beats silently
   // storing a name nothing will ever read.
   const fixed = repos.createConnection({
@@ -603,7 +631,26 @@ check(
   });
   check("a fixed-endpoint provider refuses an endpoint name", refused.status === 400, `got ${refused.status}`);
 
-  for (const id of [created.id, secondKey.id, fixed.id]) repos.deleteConnection(id);
+  // A fixed-endpoint provider still takes a note, and it spans every key of that
+  // provider (grouped by registry id, since there is no URL to group by).
+  const fixedSecond = repos.createConnection({
+    provider: "groq", label: "second-groq", authType: "apikey",
+    credentials: { apiKey: "k2" }, models: [{ id: "y", name: "Y" }],
+  });
+  const fixedNoted = await (
+    await req(`/api/connections/${fixed.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ note: "Shared Groq account" }),
+    })
+  ).json();
+  check("a fixed-endpoint provider stores a note", fixedNoted.note === "Shared Groq account", String(fixedNoted.note));
+  check(
+    "the note spans every key of that provider",
+    repos.getConnectionById(fixedSecond.id)?.note === "Shared Groq account",
+    String(repos.getConnectionById(fixedSecond.id)?.note)
+  );
+
+  for (const id of [created.id, secondKey.id, fixed.id, fixedSecond.id]) repos.deleteConnection(id);
 }
 
 // ── A compatible endpoint can be scanned ─────────────────────────────────

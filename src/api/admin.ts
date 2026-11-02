@@ -184,6 +184,8 @@ function publicConnection(conn: Connection) {
     modelPrefix: conn.modelPrefix || null,
     /** What a model id from this connection actually looks like. */
     modelPrefixInUse: prefixFor(conn),
+    /** The operator's free-text note on this account's provider. */
+    note: conn.note ?? "",
     hasCredentials: secret.length > 0,
     credentialPreview: secret ? `…${secret.slice(-4)}` : null,
     tokenExpiresAt: conn.credentials?.expiresAt ?? null,
@@ -495,6 +497,7 @@ admin.post("/connections", async (c) => {
       label: data.label?.trim() || `${entry.display.name} key`,
       endpointName,
       modelPrefix,
+      note: typeof data.note === "string" ? data.note.slice(0, 2000) : "",
       authType,
       credentials: { apiKey: apiKey || "no-auth" },
       baseUrl,
@@ -600,6 +603,26 @@ admin.patch("/connections/:id", async (c) => {
           if (sibling.id !== id && sibling.baseUrl === existing.baseUrl) {
             updateConnection(sibling.id, { baseUrl: normalised });
           }
+        }
+      }
+    }
+    if (typeof data.note === "string") {
+      /**
+       * The note describes the provider, and the dashboard shows one per group,
+       * so it is copied to every connection in that group: the same URL for a
+       * compatible endpoint, the same registry id otherwise. Writing it to the
+       * one key a card happened to be headed by would leave the note stranded on
+       * a sibling the operator never opened.
+       */
+      const note = data.note.slice(0, 2000);
+      patch.note = note;
+      const sameGroup = (c: Connection) =>
+        needsOwnPrefix(existing.provider)
+          ? c.baseUrl === existing.baseUrl
+          : c.provider === existing.provider;
+      for (const sibling of getAllConnections()) {
+        if (sibling.id !== id && sameGroup(sibling)) {
+          updateConnection(sibling.id, { note });
         }
       }
     }
@@ -714,6 +737,7 @@ admin.get("/endpoints", (c) => {
     modelPrefix: conns[0].modelPrefix || null,
     /** What models are actually addressed by, prefix or fallback alias. */
     modelPrefixInUse: prefixFor(conns[0]),
+    note: conns[0].note || "",
     keys: conns.length,
   });
 });
@@ -759,6 +783,10 @@ admin.patch("/endpoints", async (c) => {
 
   if (typeof data.endpointName === "string") {
     patch.endpointName = data.endpointName.trim();
+  }
+
+  if (typeof data.note === "string") {
+    patch.note = data.note.slice(0, 2000);
   }
 
   if (data.modelPrefix !== undefined) {
