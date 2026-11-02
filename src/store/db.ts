@@ -182,6 +182,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 26");
   }
 
+  if (version < 27) {
+    console.log("Running migration 027...");
+    migration027(db);
+    db.pragma("user_version = 27");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -633,6 +639,71 @@ function migration025(db: Database.Database) {
  */
 function migration026(db: Database.Database) {
   realignUsageCostFromLedger(db);
+}
+
+/**
+ * Gift codes: a redeemable secret that grants either wallet credit or a block of
+ * extra free-model tokens when a user redeems it.
+ *
+ * A gift code is minted by the operator and handed out (a promo, a support
+ * apology, a launch giveaway). Two reward kinds, because the two things a user
+ * can be given are not the same currency:
+ *
+ *  - `credit` grants wallet balance, through the ordinary ledger (`adjustWallet`,
+ *    type `topup`), so it spends exactly like a top-up on any paid model.
+ *  - `tokens` grants free-model tokens. These are *not* wallet money — they
+ *    extend the account's free-model allowance — so they are tracked on the code
+ *    row and summed per user, and the gateway adds that sum to the operator's
+ *    own free-token limit when it checks the budget. No ledger row: they are not
+ *    dollars, and mixing them into `credit_transactions` would corrupt spend.
+ *
+ * `maxRedemptions` caps how many accounts may redeem one code (a batch giveaway);
+ * 0 means unlimited. `redeemedCount` tracks it. `expiresAt` (ISO) ends the code
+ * on a date; null means no expiry, distinct from an empty string. `enabled`
+ * lets the operator switch a code off without deleting its redemption history.
+ * `gift_redemptions` is the per-user ledger: (codeId, userId) is unique, so a
+ * single account can never redeem the same code twice, and it records what was
+ * granted at the moment of redemption — a code later edited does not rewrite
+ * history.
+ *
+ * `users.giftTokensGranted` (a denormalised running total) lets the budget check
+ * read an account's gift tokens with no join; the redemptions table stays the
+ * audit source and a redeemer may be re-summed from it if they ever disagree.
+ */
+function migration027(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gift_codes (
+      code TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('credit','tokens')),
+      creditMicros INTEGER NOT NULL DEFAULT 0,
+      tokens INTEGER NOT NULL DEFAULT 0,
+      note TEXT NOT NULL DEFAULT '',
+      maxRedemptions INTEGER NOT NULL DEFAULT 0,
+      redeemedCount INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      expiresAt TEXT,
+      createdAt TEXT NOT NULL,
+      createdBy TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_gift_codes_created ON gift_codes(createdAt);
+
+    CREATE TABLE IF NOT EXISTS gift_redemptions (
+      id TEXT PRIMARY KEY,
+      code TEXT NOT NULL,
+      userId TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      creditMicros INTEGER NOT NULL DEFAULT 0,
+      tokens INTEGER NOT NULL DEFAULT 0,
+      redeemedAt TEXT NOT NULL,
+      UNIQUE(code, userId)
+    );
+    CREATE INDEX IF NOT EXISTS idx_gift_redemptions_code ON gift_redemptions(code);
+    CREATE INDEX IF NOT EXISTS idx_gift_redemptions_user ON gift_redemptions(userId, redeemedAt);
+  `);
+  // A running total of gift tokens per account, read by the free-model budget
+  // check without a join. 0 for every existing account, so nothing changes until
+  // a code is redeemed.
+  addColumn(db, "users", "giftTokensGranted", "INTEGER NOT NULL DEFAULT 0");
 }
 
 /**

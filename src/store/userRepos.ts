@@ -50,6 +50,7 @@ function rowToUser(row: any): User {
     lowBalanceThresholdMicros: row.lowBalanceThresholdMicros ?? null,
     lowBalanceNotifiedAt: row.lowBalanceNotifiedAt ?? null,
     locale: row.locale ?? null,
+    giftTokensGranted: row.giftTokensGranted ?? 0,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -979,6 +980,21 @@ export function getUserFreeTokensUsed(userId: string, since: string | null = nul
   return Number(row?.tokens ?? 0);
 }
 
+/**
+ * Free-model tokens an account has been granted through gift codes.
+ *
+ * Added to the operator's free-token allowance when the gateway checks the
+ * budget, so a gift code extends how much free traffic one account may make.
+ * Read straight off `users.giftTokensGranted` (kept in step by
+ * {@link redeemGiftCode}); 0 for an account that has redeemed none.
+ */
+export function getUserGiftTokens(userId: string): number {
+  const row = getDb()
+    .prepare("SELECT giftTokensGranted FROM users WHERE id = ?")
+    .get(userId) as any;
+  return Number(row?.giftTokensGranted ?? 0);
+}
+
 /** A user's recent usage rows, for the portal Usage tab. */
 export function getUserUsageLogs(userId: string, limit = 100): any[] {
   const db = getDb();
@@ -1901,3 +1917,285 @@ export function refundPaymentOrder(orderId: string, targetRefundedMicros: number
     return delta;
   })();
 }
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Gift codes (redeemable credit or free-model tokens)
+// ────────────────────────────────────────────────────────────────────────────────
+
+export type GiftKind = "credit" | "tokens";
+
+export interface GiftCode {
+  code: string;
+  kind: GiftKind;
+  /** Wallet credit the code grants (micro-USD). 0 for a `tokens` code. */
+  creditMicros: number;
+  /** Free-model tokens the code grants. 0 for a `credit` code. */
+  tokens: number;
+  /** Operator note: who this code is for, why it exists. */
+  note: string;
+  /** How many accounts may redeem it; 0 = unlimited. */
+  maxRedemptions: number;
+  redeemedCount: number;
+  enabled: boolean;
+  /** ISO instant after which the code stops redeeming; null = never expires. */
+  expiresAt: string | null;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+export interface GiftRedemption {
+  id: string;
+  code: string;
+  userId: string;
+  userEmail: string | null;
+  kind: GiftKind;
+  creditMicros: number;
+  tokens: number;
+  redeemedAt: string;
+}
+
+/** Unambiguous alphabet — no 0/O/1/I — matching the referral codes. */
+const GIFT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/**
+ * A readable, unguessable code, grouped `XXXX-XXXX-XXXX` so it survives being
+ * read aloud or typed off a screen. 12 chars from a 32-symbol alphabet is ~60
+ * bits, far past brute force for a limited-quantity giveaway.
+ */
+function generateGiftCode(): string {
+  const bytes = randomBytes(12);
+  let out = "";
+  for (let i = 0; i < 12; i++) out += GIFT_ALPHABET[bytes[i] % GIFT_ALPHABET.length];
+  return `${out.slice(0, 4)}-${out.slice(4, 8)}-${out.slice(8, 12)}`;
+}
+
+/** Upper-case and re-insert the dashes, so a code typed without them still works. */
+export function normaliseGiftCode(raw: string): string {
+  const bare = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (bare.length !== 12) return bare; // leave a malformed entry as-is; lookup will miss
+  return `${bare.slice(0, 4)}-${bare.slice(4, 8)}-${bare.slice(8, 12)}`;
+}
+
+function rowToGiftCode(row: any): GiftCode {
+  return {
+    code: row.code,
+    kind: row.kind === "tokens" ? "tokens" : "credit",
+    creditMicros: row.creditMicros ?? 0,
+    tokens: row.tokens ?? 0,
+    note: row.note ?? "",
+    maxRedemptions: row.maxRedemptions ?? 0,
+    redeemedCount: row.redeemedCount ?? 0,
+    enabled: row.enabled === 1,
+    expiresAt: row.expiresAt ?? null,
+    createdAt: row.createdAt,
+    createdBy: row.createdBy ?? null,
+  };
+}
+
+export interface GiftCodeInput {
+  kind: GiftKind;
+  /** USD for a `credit` code (converted to micros); ignored for `tokens`. */
+  creditUsd?: number;
+  /** Token count for a `tokens` code; ignored for `credit`. */
+  tokens?: number;
+  note?: string;
+  maxRedemptions?: number;
+  expiresAt?: string | null;
+}
+
+/**
+ * Mint a gift code. `kind` decides which value is used: a `credit` code takes
+ * `creditUsd` (converted to micros) and ignores `tokens`; a `tokens` code takes
+ * `tokens` and ignores `creditUsd`. The other value is stored as 0 so the row
+ * says plainly what it is worth.
+ */
+export function createGiftCode(input: GiftCodeInput, createdBy: string | null): GiftCode {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const kind: GiftKind = input.kind === "tokens" ? "tokens" : "credit";
+  const creditMicros = kind === "credit" ? Math.max(0, Math.round(usdToMicros(Number(input.creditUsd) || 0))) : 0;
+  const tokens = kind === "tokens" ? Math.max(0, Math.floor(Number(input.tokens) || 0)) : 0;
+  const maxRedemptions = Math.max(0, Math.floor(Number(input.maxRedemptions) || 0));
+  const expiresAt = input.expiresAt ? String(input.expiresAt) : null;
+
+  // Retry on the (astronomically unlikely) code collision rather than trusting
+  // the first draw; a duplicate primary key would make the insert throw.
+  let code = generateGiftCode();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const exists = db.prepare("SELECT 1 FROM gift_codes WHERE code = ?").get(code);
+    if (!exists) break;
+    code = generateGiftCode();
+  }
+
+  db.prepare(`
+    INSERT INTO gift_codes
+      (code, kind, creditMicros, tokens, note, maxRedemptions, redeemedCount, enabled, expiresAt, createdAt, createdBy)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?)
+  `).run(
+    code,
+    kind,
+    creditMicros,
+    tokens,
+    String(input.note ?? "").slice(0, 500),
+    maxRedemptions,
+    expiresAt,
+    now,
+    createdBy
+  );
+
+  return getGiftCode(code)!;
+}
+
+export function getGiftCode(code: string): GiftCode | null {
+  const row = getDb()
+    .prepare("SELECT * FROM gift_codes WHERE code = ?")
+    .get(normaliseGiftCode(code)) as any;
+  return row ? rowToGiftCode(row) : null;
+}
+
+/** Every code the operator has minted, newest first, for the dashboard list. */
+export function getAllGiftCodes(limit = 200): GiftCode[] {
+  const safe = Number.isFinite(limit) && limit > 0 ? Math.min(1000, Math.floor(limit)) : 200;
+  return (getDb()
+    .prepare("SELECT * FROM gift_codes ORDER BY createdAt DESC LIMIT ?")
+    .all(safe) as any[]).map(rowToGiftCode);
+}
+
+/** Switch a code on or off without touching its redemption history. */
+export function setGiftCodeEnabled(code: string, enabled: boolean): GiftCode | null {
+  getDb()
+    .prepare("UPDATE gift_codes SET enabled = ? WHERE code = ?")
+    .run(enabled ? 1 : 0, normaliseGiftCode(code));
+  return getGiftCode(code);
+}
+
+/**
+ * The redemptions of one code, with the redeemer's email, for the dashboard's
+ * per-code detail. Newest first.
+ */
+export function getGiftRedemptions(code: string, limit = 200): GiftRedemption[] {
+  const safe = Number.isFinite(limit) && limit > 0 ? Math.min(1000, Math.floor(limit)) : 200;
+  const rows = getDb()
+    .prepare(`
+      SELECT r.*, u.email AS userEmail
+      FROM gift_redemptions r LEFT JOIN users u ON u.id = r.userId
+      WHERE r.code = ? ORDER BY r.redeemedAt DESC LIMIT ?
+    `)
+    .all(normaliseGiftCode(code), safe) as any[];
+  return rows.map((r) => ({
+    id: r.id,
+    code: r.code,
+    userId: r.userId,
+    userEmail: r.userEmail ?? null,
+    kind: r.kind === "tokens" ? "tokens" : "credit",
+    creditMicros: r.creditMicros ?? 0,
+    tokens: r.tokens ?? 0,
+    redeemedAt: r.redeemedAt,
+  }));
+}
+
+/** A user's own redemptions, newest first, for the portal. */
+export function getUserGiftRedemptions(userId: string, limit = 50): GiftRedemption[] {
+  const safe = Number.isFinite(limit) && limit > 0 ? Math.min(200, Math.floor(limit)) : 50;
+  const rows = getDb()
+    .prepare("SELECT * FROM gift_redemptions WHERE userId = ? ORDER BY redeemedAt DESC LIMIT ?")
+    .all(userId, safe) as any[];
+  return rows.map((r) => ({
+    id: r.id,
+    code: r.code,
+    userId: r.userId,
+    userEmail: null,
+    kind: r.kind === "tokens" ? "tokens" : "credit",
+    creditMicros: r.creditMicros ?? 0,
+    tokens: r.tokens ?? 0,
+    redeemedAt: r.redeemedAt,
+  }));
+}
+
+/** Why a redemption was refused, or null when it may proceed. */
+export type GiftRedeemError =
+  | "not_found"
+  | "disabled"
+  | "expired"
+  | "exhausted"
+  | "already_redeemed";
+
+export type GiftRedeemResult =
+  | { ok: true; kind: GiftKind; creditMicros: number; tokens: number; code: GiftCode }
+  | { ok: false; error: GiftRedeemError };
+
+/**
+ * Redeem a code for a user, atomically.
+ *
+ * Everything that can refuse happens inside one transaction so two concurrent
+ * redemptions cannot both claim the last slot of a `maxRedemptions` code, and a
+ * `(code, userId)` pair can only ever land once. On success the reward is
+ * delivered: a `credit` code credits the wallet through the ordinary ledger
+ * (type `topup`, ref naming the code, so it reads as real, spendable money); a
+ * `tokens` code bumps the account's running `giftTokensGranted` and writes no
+ * ledger row — these are free-model tokens, not dollars.
+ *
+ * Returns the reason a refusal happened, so the portal can say `not_found` vs
+ * `already_redeemed` vs `exhausted` rather than one vague failure.
+ */
+export function redeemGiftCode(rawCode: string, userId: string): GiftRedeemResult {
+  const db = getDb();
+  const code = normaliseGiftCode(rawCode);
+
+  const run = db.transaction((): GiftRedeemResult => {
+    const row = db.prepare("SELECT * FROM gift_codes WHERE code = ?").get(code) as any;
+    if (!row) return { ok: false, error: "not_found" };
+    const gift = rowToGiftCode(row);
+
+    if (!gift.enabled) return { ok: false, error: "disabled" };
+    if (gift.expiresAt && Date.parse(gift.expiresAt) <= Date.now()) {
+      return { ok: false, error: "expired" };
+    }
+    /**
+     * Checked before the redemption cap: a user who already claimed this code
+     * should be told exactly that, not "fully redeemed" — the latter reads as
+     * though someone *else* took the last slot, which for a one-per-account code
+     * is the same person and a misleading message.
+     */
+    const already = db
+      .prepare("SELECT 1 FROM gift_redemptions WHERE code = ? AND userId = ?")
+      .get(code, userId);
+    if (already) return { ok: false, error: "already_redeemed" };
+    if (gift.maxRedemptions > 0 && gift.redeemedCount >= gift.maxRedemptions) {
+      return { ok: false, error: "exhausted" };
+    }
+
+    if (!getUserById(userId)) return { ok: false, error: "not_found" };
+
+    const now = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO gift_redemptions (id, code, userId, kind, creditMicros, tokens, redeemedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(randomBytes(8).toString("hex"), code, userId, gift.kind, gift.creditMicros, gift.tokens, now);
+    db.prepare("UPDATE gift_codes SET redeemedCount = redeemedCount + 1 WHERE code = ?").run(code);
+
+    if (gift.kind === "credit" && gift.creditMicros > 0) {
+      // Spendable wallet credit: the same ledger a top-up writes, ref naming the
+      // gift code so the trail shows where it came from.
+      adjustWallet(userId, gift.creditMicros, "topup", `giftcode:${code}`);
+    } else if (gift.kind === "tokens" && gift.tokens > 0) {
+      // Free-model tokens: extend the account's allowance, not the wallet.
+      db.prepare("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
+        .run(gift.tokens, now, userId);
+    }
+
+    return {
+      ok: true,
+      kind: gift.kind,
+      creditMicros: gift.creditMicros,
+      tokens: gift.tokens,
+      code: getGiftCode(code)!,
+    };
+  });
+
+  return run();
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// End gift codes
+// ────────────────────────────────────────────────────────────────────────────────

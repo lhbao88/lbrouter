@@ -714,6 +714,13 @@ export interface User {
    * whatever the browser last used, and email falls back to English.
    */
   locale: string | null;
+  /**
+   * Extra free-model tokens this account has been granted by redeeming gift
+   * codes. Added to the operator's own free-token allowance when the gateway
+   * checks the budget; separate from wallet credit, which gift codes can also
+   * grant. 0 for every account that has redeemed none.
+   */
+  giftTokensGranted: number;
   createdAt: string;
   updatedAt: string;
 }

@@ -194,6 +194,7 @@ function activateTab(name) {
   if (name === "catalog") loadCatalog();
   if (name === "users") loadUsers();
   if (name === "requests") loadTopupRequests();
+  if (name === "giftcodes") loadGiftCodes();
   if (name === "payments") loadPayments();
 
   // The usage poll runs only while its tab is on screen, so every tab change
@@ -4199,6 +4200,147 @@ async function resolveTopup(id, approve) {
     await loadTopupRequests();
   } catch (error) {
     Modal.alert("Could not resolve", error.message);
+  }
+}
+
+// ── Gift codes (credit or free-model tokens) ─────────────────────────────────
+
+let giftCodesState = [];
+
+async function loadGiftCodes() {
+  const host = document.getElementById("giftCodesList");
+  try {
+    giftCodesState = await apiGet("/gift-codes");
+  } catch (error) {
+    host.innerHTML = `<div class="empty-state">Could not load gift codes: ${Modal.escape(error.message)}</div>`;
+    return;
+  }
+  renderGiftCodes();
+}
+
+/** The value line for a code, in its own units. */
+function giftValueLabel(g) {
+  return g.kind === "credit" ? `$${Number(g.creditUsd).toFixed(2)} credit` : `${Number(g.tokens).toLocaleString()} free tokens`;
+}
+
+function giftStatusBadge(g) {
+  if (!g.enabled) return '<span class="badge">Off</span>';
+  if (g.expired) return '<span class="badge badge-err">Expired</span>';
+  if (g.exhausted) return '<span class="badge">Fully redeemed</span>';
+  return '<span class="badge badge-ok">Active</span>';
+}
+
+function renderGiftCodes() {
+  const host = document.getElementById("giftCodesList");
+  if (!giftCodesState.length) {
+    host.innerHTML = `<div class="empty-state"><h3>No gift codes yet</h3><p>Create a code to gift credit or free tokens to your users.</p></div>`;
+    return;
+  }
+  host.innerHTML = giftCodesState.map((g) => {
+    const uses = g.maxRedemptions > 0 ? `${g.redeemedCount} / ${g.maxRedemptions}` : `${g.redeemedCount} / unlimited`;
+    const expiry = g.expiresAt ? ` · expires ${new Date(g.expiresAt).toLocaleDateString()}` : "";
+    return `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="mono">${Modal.escape(g.code)} ${giftStatusBadge(g)}</h3>
+            <div class="muted">${Modal.escape(giftValueLabel(g))} · redeemed ${uses}${expiry}</div>
+            ${g.note ? `<div class="muted" style="font-size:12.5px">${Modal.escape(g.note)}</div>` : ""}
+          </div>
+          <div class="card-actions">
+            <button class="btn btn-secondary btn-sm" onclick="copyText('${Modal.escape(g.code)}', 'Code copied.')">Copy</button>
+            <button class="btn btn-ghost btn-sm" onclick="showGiftRedemptions('${Modal.escape(g.code)}')">Redemptions</button>
+            <button class="btn btn-sm ${g.enabled ? "btn-ghost" : "btn-primary"}" onclick="toggleGiftCode('${Modal.escape(g.code)}', ${g.enabled ? "false" : "true"})">${g.enabled ? "Disable" : "Enable"}</button>
+          </div>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+/** Open the create form. `kind` toggles which value field is shown. */
+async function showCreateGiftCode() {
+  const values = await Modal.form(
+    "New gift code",
+    [
+      {
+        name: "kind",
+        label: "Type",
+        type: "select",
+        value: "credit",
+        options: [
+          { value: "credit", label: "Wallet credit — spendable on paid models" },
+          { value: "tokens", label: "Free-model tokens — extends the free allowance" },
+        ],
+        hint: "Credit adds to the wallet like a top-up. Free tokens raise this account's free-model budget.",
+      },
+      { name: "creditUsd", label: "Credit amount (USD)", type: "number", min: 0.01, step: 0.01, placeholder: "e.g. 5" },
+      { name: "tokens", label: "Free tokens", type: "number", min: 1, step: 1, placeholder: "e.g. 500000" },
+      { name: "maxRedemptions", label: "Max redemptions", type: "number", min: 0, step: 1, placeholder: "0 = unlimited" },
+      { name: "expiresAt", label: "Expires on (optional)", type: "date", hint: "Leave blank for no expiry." },
+      { name: "note", label: "Note (optional)", placeholder: "e.g. launch giveaway, support goodwill" },
+    ],
+    {
+      submitLabel: "Create code",
+      validate: (v) => {
+        if (v.kind === "credit") {
+          if (!(Number(v.creditUsd) > 0)) return "Enter a credit amount greater than zero.";
+        } else if (!(Number(v.tokens) > 0) || !Number.isInteger(Number(v.tokens))) {
+          return "Enter a whole number of tokens greater than zero.";
+        }
+        return null;
+      },
+    }
+  );
+  if (!values) return;
+
+  const payload = {
+    kind: values.kind,
+    maxRedemptions: values.maxRedemptions ? Number(values.maxRedemptions) : 0,
+    note: values.note || "",
+  };
+  if (values.kind === "credit") payload.creditUsd = Number(values.creditUsd);
+  else payload.tokens = Number(values.tokens);
+  const exp = typeof values.expiresAt === "string" ? values.expiresAt.trim() : "";
+  if (exp) payload.expiresAt = new Date(`${exp}T23:59:59`).toISOString();
+
+  try {
+    const created = await apiPost("/gift-codes", payload);
+    Toast.ok(`Created ${created.code}.`);
+    await loadGiftCodes();
+  } catch (error) {
+    Modal.alert("Could not create gift code", error.message);
+  }
+}
+
+async function showGiftRedemptions(code) {
+  let detail;
+  try {
+    detail = await apiGet(`/gift-codes/${encodeURIComponent(code)}`);
+  } catch (error) {
+    return Modal.alert("Could not load redemptions", error.message);
+  }
+  const rows = (detail.redemptions || []).length
+    ? detail.redemptions.map((r) => `<tr>
+        <td>${new Date(r.redeemedAt).toLocaleString()}</td>
+        <td>${Modal.escape(r.userEmail || r.userId)}</td>
+        <td>${r.kind === "credit" ? `$${Number(r.creditUsd).toFixed(2)} credit` : `${Number(r.tokens).toLocaleString()} tokens`}</td>
+      </tr>`).join("")
+    : `<tr><td colspan="3" class="muted" style="text-align:center;padding:1.5rem">No one has redeemed this code yet.</td></tr>`;
+  await Modal.info(
+    `Redemptions · ${code}`,
+    `<p class="muted">${Modal.escape(giftValueLabel(detail))} · ${detail.redeemedCount} redeemed${detail.maxRedemptions > 0 ? ` of ${detail.maxRedemptions}` : ""}</p>
+     <div class="table-wrap"><table class="log"><thead><tr><th>When</th><th>User</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+    { wide: true }
+  );
+}
+
+async function toggleGiftCode(code, enabled) {
+  try {
+    await apiPatch(`/gift-codes/${encodeURIComponent(code)}`, { enabled });
+    Toast.ok(enabled ? "Gift code enabled." : "Gift code disabled.");
+    await loadGiftCodes();
+  } catch (error) {
+    Modal.alert("Could not update gift code", error.message);
   }
 }
 

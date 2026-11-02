@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
-import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed } from "../store/userRepos.js";
+import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed, getUserGiftTokens } from "../store/userRepos.js";
 import { resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart } from "../settings.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
@@ -316,21 +316,29 @@ export async function routeRequest(
        * credit gate above, not this budget.
        */
       const budget = catalog?.access === "free" ? freeTokenBudget() : null;
-      if (
-        budget &&
-        getUserFreeTokensUsed(apiKey.userId, freeTokenWindowStart(budget.period)) >= budget.limit
-      ) {
-        return jsonError(
-          {
-            error: {
-              message:
-                "You have used your free-model token budget. Paid models are still available if you have credit: " +
-                `${resolvedPublicUrl()}/app#catalog`,
-              type: "free_token_limit",
+      if (budget) {
+        /**
+         * A gift-code grant extends the operator's allowance for this account:
+         * the effective ceiling is `limit + giftTokens`, so redeeming a "free
+         * tokens" code lets a user do that much more free traffic before the
+         * gate bites. Nothing about the budget's shape changes — it is still
+         * one number per window — the grant simply raises it for this user.
+         */
+        const grant = getUserGiftTokens(apiKey.userId);
+        const ceiling = budget.limit + grant;
+        if (getUserFreeTokensUsed(apiKey.userId, freeTokenWindowStart(budget.period)) >= ceiling) {
+          return jsonError(
+            {
+              error: {
+                message:
+                  "You have used your free-model token budget. Paid models are still available if you have credit: " +
+                  `${resolvedPublicUrl()}/app#catalog`,
+                type: "free_token_limit",
+              },
             },
-          },
-          402
-        );
+            402
+          );
+        }
       }
     }
 

@@ -1125,7 +1125,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 let currentView = "overview";
 
 /** Every view the rail offers, so a stale or hand-typed hash cannot reach one. */
-const VIEWS = ["overview", "keys", "catalog", "playground", "usage", "wallet", "referral", "settings"];
+const VIEWS = ["overview", "keys", "catalog", "playground", "usage", "wallet", "gift", "referral", "settings"];
 
 /** The view a hash names, or "overview" when it names nothing usable. */
 function viewFromHash() {
@@ -1223,6 +1223,7 @@ async function renderView(view) {
     else if (view === "playground") await renderPlayground(target);
     else if (view === "usage") await renderUsage(target);
     else if (view === "wallet") await renderWallet(target);
+    else if (view === "gift") await renderGift(target);
     else if (view === "referral") await renderReferral(target);
     else if (view === "settings") await renderSettings(target);
   } catch (err) {
@@ -1891,7 +1892,7 @@ function freeBudgetBanner(ft, me) {
         spent
           ? "You have used your free-token budget. Paid models still work if you have credit, or wait for it to reset."
           : "All free models draw from this same allowance. Paid models are billed to your credit instead."
-      }</p>
+      }${ft.giftTokens > 0 ? ` This includes ${compactTokens(ft.giftTokens)} tokens from gift codes.` : ""}</p>
     </div>`;
 }
 
@@ -2791,6 +2792,73 @@ async function renderSettings(target) {
 function txLabel(type) {
   return { topup: "Top-up", debit: "Usage", adjustment: "Adjustment", signup_grant: "Welcome credit" }[type] || type;
 }
+
+// ── Gift codes ──────────────────────────────────────────────────────────────
+
+/**
+ * The gift-code tab: a box to redeem a code, and the history of what this
+ * account has redeemed. A gift code grants either wallet credit or extra
+ * free-model tokens; the copy stays neutral about which until one is entered.
+ */
+async function renderGift(target) {
+  let history = [];
+  try {
+    history = await api("GET", "/gift-codes");
+  } catch { /* leave empty; the redeem box still works */ }
+
+  const rows = history.length
+    ? history.map((r) => `
+        <tr>
+          <td>${relTime(r.redeemedAt)}</td>
+          <td class="mono">${esc(r.code)}</td>
+          <td>${r.kind === "credit"
+            ? `<span class="pill paid">Credit</span>`
+            : `<span class="pill free">Free tokens</span>`}</td>
+          <td class="num">${r.kind === "credit" ? "+" + usd(r.creditUsd) : `${num(r.tokens)} tokens`}</td>
+        </tr>`).join("")
+    : `<tr><td colspan="4" class="muted" style="text-align:center;padding:2rem">Nothing redeemed yet. Enter a code above to claim it.</td></tr>`;
+
+  target.innerHTML = `
+    <div class="view-head"><h2>Gift codes</h2><p>Redeem a code to add credit or free-model tokens to this account.</p></div>
+
+    <div class="panel">
+      <div class="panel-title">Redeem a code</div>
+      <div class="ref-share">
+        <input type="text" id="giftCode" placeholder="XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false"
+               style="text-transform:uppercase;letter-spacing:.06em">
+        <button class="btn btn-primary" onclick="redeemGift()">Redeem</button>
+      </div>
+      <p class="muted" style="margin:.7rem 0 0;font-size:12px">Each code can be redeemed once per account. A code may grant wallet credit, extra free-model tokens, or both.</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Redeemed</div>
+      <table class="tbl"><thead><tr><th>When</th><th>Code</th><th>Type</th><th class="num">Value</th></tr></thead><tbody>${rows}</tbody></table>
+    </div>
+  `;
+  const input = $("#giftCode");
+  if (input) input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); redeemGift(); }
+  });
+}
+
+window.redeemGift = async function () {
+  const input = $("#giftCode");
+  const code = (input?.value || "").trim();
+  if (!code) { toast("Enter a gift code.", true); return; }
+  try {
+    const res = await api("POST", "/gift-codes/redeem", { code });
+    const msg = res.kind === "credit"
+      ? `Added ${usd(res.creditUsd)} credit to your wallet.`
+      : `Added ${num(res.tokens)} free-model tokens to your allowance.`;
+    toast(msg);
+    renderView("gift");
+    // The rail balance and the free-token banner both change — refresh chrome.
+    refreshRailSummary();
+  } catch (err) {
+    toast(err.message, true);
+  }
+};
 
 // ── Referral ───────────────────────────────────────────────────────────────
 

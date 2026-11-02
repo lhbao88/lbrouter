@@ -52,6 +52,9 @@ import {
   getUserSpendSeries,
   getUserWalletSummary,
   getUserFreeTokensUsed,
+  getUserGiftTokens,
+  getUserGiftRedemptions,
+  redeemGiftCode,
   usageWindow,
   issueEmailToken,
   consumeEmailToken,
@@ -231,9 +234,14 @@ function meView(user: User) {
     freeTokens: (() => {
       const budget = freeTokenBudget();
       const period = budget?.period ?? "lifetime";
+      const grant = getUserGiftTokens(user.id);
       return {
         used: getUserFreeTokensUsed(user.id, freeTokenWindowStart(period)),
-        limit: budget?.limit ?? null,
+        // The operator's own cap plus any gift-code grant, which is what the
+        // gateway actually enforces. `giftTokens` is broken out so the UI can
+        // show "N of that came from gift codes".
+        limit: budget ? budget.limit + grant : null,
+        giftTokens: grant,
         period,
       };
     })(),
@@ -1377,6 +1385,72 @@ portal.get("/topup-requests", (c) => {
       adminNote: r.adminNote,
       createdAt: r.createdAt,
       resolvedAt: r.resolvedAt,
+    }))
+  );
+});
+
+// ── Gift codes ────────────────────────────────────────────────────────────────
+
+/** Plain-language reasons a code will not redeem, so the portal can say why. */
+const GIFT_REDEEM_MESSAGES: Record<string, string> = {
+  not_found: "That gift code is not valid. Check it and try again.",
+  disabled: "That gift code has been switched off.",
+  expired: "That gift code has expired.",
+  exhausted: "That gift code has already been fully redeemed.",
+  already_redeemed: "You have already redeemed this gift code.",
+};
+
+/**
+ * Redeem a gift code for the signed-in user.
+ *
+ * A short, deliberate rate limit: an unauthenticated attacker is stopped by the
+ * session requirement, but an authenticated one could otherwise walk the code
+ * space. Ten attempts a minute is plenty for a real user who mistypes, and far
+ * too few to guess a 60-bit code.
+ */
+const giftRedeemLimiter = new RateLimiter({ max: 10, windowMs: 60 * 1000, enabled: rateLimitEnabled() });
+
+portal.post("/gift-codes/redeem", async (c) => {
+  const user = c.get("user");
+  const limited = rateLimit(c, giftRedeemLimiter);
+  if (limited) return limited;
+
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const code = String(data.code ?? "").trim();
+  if (!code) return c.json({ error: "Enter a gift code." }, 400);
+
+  const result = redeemGiftCode(code, user.id);
+  if (!result.ok) {
+    // 404 for a code that does not exist (nothing to confirm), 409 for one that
+    // exists but cannot be taken right now — a distinction the portal turns into
+    // different copy.
+    return c.json(
+      { error: GIFT_REDEEM_MESSAGES[result.error] ?? "That gift code could not be redeemed.", code: result.error },
+      result.error === "not_found" ? 404 : 409
+    );
+  }
+
+  return c.json({
+    ok: true,
+    kind: result.kind,
+    creditUsd: microsToUsd(result.creditMicros),
+    tokens: result.tokens,
+    balanceUsd: microsToUsd(getWallet(user.id).balanceMicros),
+  });
+});
+
+/** The signed-in user's gift-code redemption history, for the Wallet/Overview. */
+portal.get("/gift-codes", (c) => {
+  const user = c.get("user");
+  return c.json(
+    getUserGiftRedemptions(user.id).map((r) => ({
+      id: r.id,
+      code: r.code,
+      kind: r.kind,
+      creditUsd: microsToUsd(r.creditMicros),
+      tokens: r.tokens,
+      redeemedAt: r.redeemedAt,
     }))
   );
 });

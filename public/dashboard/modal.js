@@ -356,7 +356,11 @@ const Modal = (() => {
       read = () => area.value.trim();
     } else {
       const input = document.createElement("input");
-      input.type = field.type === "password" ? "password" : field.type === "number" ? "number" : "text";
+      input.type =
+        field.type === "password" ? "password"
+        : field.type === "number" ? "number"
+        : field.type === "date" ? "date"
+        : "text";
       input.placeholder = field.placeholder || "";
       if (field.value !== undefined && field.value !== null) input.value = field.value;
       if (field.min !== undefined) input.min = field.min;

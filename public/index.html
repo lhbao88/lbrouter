@@ -64,6 +64,7 @@
     <button class="tab" data-tab="catalog">Catalog</button>
     <button class="tab" data-tab="users">Users</button>
     <button class="tab" data-tab="requests">Requests</button>
+    <button class="tab" data-tab="giftcodes">Gift codes</button>
     <button class="tab" data-tab="payments">Payments</button>
     <button class="tab" data-tab="proxies">Proxies</button>
     <button class="tab" data-tab="usage">Usage</button>
@@ -160,6 +161,19 @@
         </div>
       </div>
       <div id="requestsList" class="cards"></div>
+    </section>
+
+    <section id="tab-giftcodes" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Gift codes</h2>
+          <p class="panel-sub">Mint codes that gift wallet credit or extra free-model tokens. Hand them out yourself — each code is redeemed once per account.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-primary" onclick="showCreateGiftCode()">New gift code</button>
+        </div>
+      </div>
+      <div id="giftCodesList" class="cards"></div>
     </section>
 
     <section id="tab-payments" class="panel">

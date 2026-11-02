@@ -65,6 +65,12 @@ additive — leave it unconfigured and brouter runs exactly as before, admin-onl
 - **Top-up requests** — Users request credit from the Wallet tab; the operator
   approves or rejects from a **Requests** queue on the dashboard, which credits the
   wallet through the same ledger and emails the user the outcome.
+- **Gift codes** — The operator mints a code from the **Gift codes** tab that
+  grants either wallet credit (spendable on any paid model, through the ordinary
+  ledger) or a block of extra free-model tokens (which raises that account's free
+  allowance). Users redeem it from the **Gift codes** tab in the portal; a code can
+  be capped to N redemptions, given an expiry, and switched off without losing its
+  redemption history. Each account redeems a given code at most once.
 - **Config** — See `.env.example`: `SIGNUP_GRANT_USD`, optional
   `PORTAL_JWT_SECRET`, and `GOOGLE_/GITHUB_CLIENT_ID/SECRET`. Social buttons hide
   automatically when a provider is not configured. Redirect URIs are

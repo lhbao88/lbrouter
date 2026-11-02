@@ -38,6 +38,7 @@ const SCRIPTS = [
   "verify-server",
   "verify-admin",
   "verify-portal",
+  "verify-giftcodes",
   "verify-smtp",
   "verify-payments",
   "verify-ratelimit",

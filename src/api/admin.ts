@@ -74,6 +74,11 @@ import {
   getReferralStats,
   usdToMicros,
   microsToUsd,
+  createGiftCode,
+  getAllGiftCodes,
+  getGiftCode,
+  setGiftCodeEnabled,
+  getGiftRedemptions,
 } from "../store/userRepos.js";
 import { sendTest, sendTopupResolved, sendBroadcast } from "../services/mailer.js";
 import { allPaymentProviders } from "../payments/index.js";
@@ -2034,6 +2039,121 @@ admin.post("/topup-requests/:id/resolve", async (c) => {
   }
 
   return c.json(topupView(resolved));
+});
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Gift codes (redeemable credit or free-model tokens)
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** The shape the dashboard renders for one code, plus its redemptions on detail. */
+function giftCodeView(g: ReturnType<typeof getAllGiftCodes>[number], withRedemptions = false) {
+  return {
+    code: g.code,
+    kind: g.kind,
+    creditUsd: microsToUsd(g.creditMicros),
+    tokens: g.tokens,
+    note: g.note,
+    maxRedemptions: g.maxRedemptions,
+    redeemedCount: g.redeemedCount,
+    // Convenience flags the dashboard badges on, so the client does not have to
+    // re-derive "is this still live" from four fields.
+    enabled: g.enabled,
+    expired: g.expiresAt ? Date.parse(g.expiresAt) <= Date.now() : false,
+    exhausted: g.maxRedemptions > 0 && g.redeemedCount >= g.maxRedemptions,
+    expiresAt: g.expiresAt,
+    createdAt: g.createdAt,
+    ...(withRedemptions
+      ? {
+          redemptions: getGiftRedemptions(g.code).map((r) => ({
+            id: r.id,
+            userEmail: r.userEmail,
+            userId: r.userId,
+            kind: r.kind,
+            creditUsd: microsToUsd(r.creditMicros),
+            tokens: r.tokens,
+            redeemedAt: r.redeemedAt,
+          })),
+        }
+      : {}),
+  };
+}
+
+admin.get("/gift-codes", (c) => c.json(getAllGiftCodes(200).map((g) => giftCodeView(g))));
+
+admin.get("/gift-codes/:code", (c) => {
+  const code = c.req.param("code");
+  const gift = getGiftCode(code);
+  if (!gift) return c.json({ error: "Gift code not found" }, 404);
+  return c.json(giftCodeView(gift, true));
+});
+
+/**
+ * Mint a gift code. `kind` picks what it is worth: `credit` reads `creditUsd`,
+ * `tokens` reads `tokens`. The other value is zero, so the row says plainly
+ * what the code grants. `maxRedemptions` 0 = unlimited; `expiresAt` optional.
+ */
+admin.post("/gift-codes", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  const kind = data.kind === "tokens" ? "tokens" : data.kind === "credit" ? "credit" : null;
+  if (!kind) return c.json({ error: "Choose a gift-code type: 'credit' or 'tokens'." }, 400);
+
+  let creditUsd: number | undefined;
+  let tokens: number | undefined;
+  if (kind === "credit") {
+    creditUsd = Number(data.creditUsd);
+    if (!Number.isFinite(creditUsd) || creditUsd <= 0) {
+      return c.json({ error: "Enter a credit amount greater than zero (USD)." }, 400);
+    }
+    if (creditUsd > 100000) return c.json({ error: "That credit amount is too large." }, 400);
+  } else {
+    tokens = Number(data.tokens);
+    if (!Number.isFinite(tokens) || !Number.isInteger(tokens) || tokens <= 0) {
+      return c.json({ error: "Enter a whole number of tokens greater than zero." }, 400);
+    }
+    if (tokens > 1_000_000_000) return c.json({ error: "That token amount is too large." }, 400);
+  }
+
+  const maxRedemptions = Number(data.maxRedemptions);
+  if (data.maxRedemptions !== undefined && data.maxRedemptions !== null && data.maxRedemptions !== "") {
+    if (!Number.isInteger(maxRedemptions) || maxRedemptions < 0) {
+      return c.json({ error: "'maxRedemptions' must be a whole number (0 = unlimited)." }, 400);
+    }
+  }
+
+  let expiresAt: string | null = null;
+  if (typeof data.expiresAt === "string" && data.expiresAt.trim()) {
+    const when = new Date(data.expiresAt);
+    if (Number.isNaN(when.getTime())) return c.json({ error: "That expiry date is not valid." }, 400);
+    expiresAt = when.toISOString();
+  }
+
+  const gift = createGiftCode(
+    {
+      kind,
+      creditUsd,
+      tokens,
+      note: typeof data.note === "string" ? data.note.trim() : "",
+      maxRedemptions: Number.isInteger(maxRedemptions) ? maxRedemptions : 0,
+      expiresAt,
+    },
+    "admin"
+  );
+  return c.json(giftCodeView(gift), 201);
+});
+
+/** Turn a code on or off. Off stops new redemptions; history is untouched. */
+admin.patch("/gift-codes/:code", async (c) => {
+  const code = c.req.param("code");
+  const existing = getGiftCode(code);
+  if (!existing) return c.json({ error: "Gift code not found" }, 404);
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  if (typeof data.enabled !== "boolean") {
+    return c.json({ error: "'enabled' must be true or false." }, 400);
+  }
+  return c.json(giftCodeView(setGiftCodeEnabled(code, data.enabled)!));
 });
 
 // ────────────────────────────────────────────────────────────────────────────────
