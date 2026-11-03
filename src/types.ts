@@ -345,6 +345,8 @@ export interface ProviderOAuthConfig {
 }
 
 export interface RegistryEntry {
+  /** Email/password sign-in that stores a session token, without OAuth refresh. */
+  accountLogin?: boolean;
   id: string;
   alias: string;
   category: ProviderCategory;

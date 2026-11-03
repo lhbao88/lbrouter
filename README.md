@@ -76,6 +76,28 @@ additive — leave it unconfigured and brouter runs exactly as before, admin-onl
   automatically when a provider is not configured. Redirect URIs are
   `<PUBLIC_URL>/api/portal/oauth/{google,github}/callback`.
 
+## Activepieces Cloud
+
+In the dashboard, choose **Sign in with an account → Activepieces**, then enter
+your Activepieces email and password. brouter stores the session token encrypted;
+it does not save your password. Use **Re-sign in** when the session expires
+(this login has no automatic refresh grant).
+
+Use `activepieces/fast`, `activepieces/smart`, or `activepieces/premium` as the
+model, or add these choices to a combo. **Scan models** reads the account's
+current credit tiers. The underlying models are selected by Activepieces and
+can change. Both ordinary and streaming clients are supported; SSE output is
+buffered until the upstream chat finishes.
+
+This is Activepieces agent chat, charged against its chat credits. Every request
+creates a conversation in your Activepieces account and sends the text history
+as a transcript. Caller tools, images/files and structured-output requests are
+rejected. Generation settings such as `max_tokens` and `temperature` are not
+forwarded; token usage is omitted because this chat API does not report it.
+Activepieces retains its own agent instructions and tools, so this surface has
+different behavior from a direct model API. Failed or timed-out work is cancelled
+on a best-effort basis and may already have consumed credits.
+
 ## Quick Start
 
 ```bash

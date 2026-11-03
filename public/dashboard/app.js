@@ -527,7 +527,7 @@ function providerDetail(group) {
         <button type="button" class="btn btn-ghost btn-sm" onclick="editProviderNote(${index})">${head.note ? "Edit note" : "Add note"}</button>
         ${isCompatibleProvider(head.provider) ? `<button type="button" class="btn btn-ghost btn-sm" onclick="editEndpointForGroup(${index})">Edit endpoint</button>` : ""}
         ${provider?.authTypes?.includes("apikey") ? `<button type="button" class="btn btn-secondary btn-sm" onclick="addKeyForGroup(${index})">Add API key</button>` : ""}
-        ${provider?.oauth ? `<button type="button" class="btn btn-ghost btn-sm" onclick="addAccountForGroup(${index})">Add account</button>` : ""}
+        ${provider?.oauth || provider?.accountLogin ? `<button type="button" class="btn btn-ghost btn-sm" onclick="addAccountForGroup(${index})">Add account</button>` : ""}
       </span>
     </div>
     ${head.note ? `<div class="conn-group-note">${Modal.escape(head.note)}</div>` : ""}
@@ -1824,7 +1824,8 @@ async function removeConnection(id) {
 // ── OAuth login ────────────────────────────────────────────────────────────
 
 async function showOAuthLogin(presetProvider) {
-  const oauthProviders = state.registry.filter((p) => p.oauth);
+  if (presetProvider === "activepieces") return showActivepiecesLogin();
+  const oauthProviders = state.registry.filter((p) => p.oauth || p.accountLogin);
 
   if (oauthProviders.length === 0) {
     return Modal.alert("No account logins available", "None of the configured providers support OAuth sign-in.");
@@ -1837,7 +1838,7 @@ async function showOAuthLogin(presetProvider) {
     [
       {
         type: "info",
-        html: "<p>Instead of an API key, sign in to an account you already pay for. lbrouter stores the tokens and refreshes them automatically.</p>",
+        html: "<p>Sign in to an existing account. brouter stores encrypted tokens. Providers without token refresh require you to sign in again when the session expires.</p>",
       },
       {
         name: "provider",
@@ -1848,7 +1849,7 @@ async function showOAuthLogin(presetProvider) {
           value: p.id,
           // A provider that signs in as another application is marked here, so
           // the choice is informed before it is made rather than after.
-          label: `${p.name} (${p.oauth.flow === "device" ? "device code" : "browser"})${p.tosWarning ? " — impersonates its client" : ""}`,
+          label: `${p.name} (${p.accountLogin ? "email/password" : p.oauth.flow === "device" ? "device code" : "browser"})${p.tosWarning ? " — impersonates its client" : ""}`,
         })),
         // A provider whose tokens will not actually serve traffic has to say so
         // here, not after the user has signed in and hit a 401.
@@ -1902,6 +1903,8 @@ async function showOAuthLogin(presetProvider) {
 
   if (!values) return;
 
+  if (values.provider === "activepieces") return showActivepiecesLogin(undefined, values);
+
   try {
     const session = await apiPost("/oauth/start", {
       provider: values.provider,
@@ -1915,12 +1918,30 @@ async function showOAuthLogin(presetProvider) {
 }
 
 async function reauthConnection(id) {
+  if (state.connections.find(c => c.id === id)?.provider === "activepieces") return showActivepiecesLogin(id);
   try {
     const session = await apiPost("/oauth/start", { connectionId: id });
     await runOAuthSession(session);
   } catch (error) {
     Modal.alert("Could not start sign-in", error.message);
   }
+}
+
+async function showActivepiecesLogin(connectionId, preset = {}) {
+  const conn = state.connections.find(c => c.id === connectionId);
+  const values = await Modal.form("Sign in to Activepieces", [
+    { type: "info", html: "<p>Uses your Activepieces chat credits. Only the session token is stored, encrypted; your password is not saved. Re-sign in when the session expires. Chat requests leave conversations in your Activepieces account.</p>" },
+    { name: "email", label: "Email", type: "email", value: conn?.account || "", required: true },
+    { name: "password", label: "Password", type: "password", required: true },
+    { name: "label", label: "Label (optional)", value: conn?.label || preset.label || "" },
+    ...(!connectionId && state.proxies.length ? [{ name: "proxyIds", label: "Sign in through proxies (optional)", type: "checklist", value: preset.proxyIds || [], options: state.proxies.map(p => ({ value: p.id, label: p.name })) }] : []),
+  ], { submitLabel: "Sign in", validate: v => !v.email || !v.password ? "Enter your email and password." : null });
+  if (!values) return;
+  try {
+    await apiPost("/activepieces/login", { ...values, ...(connectionId ? { connectionId } : {}) });
+    Toast.ok("Activepieces connected.");
+    await refreshAll();
+  } catch (error) { Modal.alert("Could not sign in", error.message); }
 }
 
 /**
