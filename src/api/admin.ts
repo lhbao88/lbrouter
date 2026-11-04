@@ -62,6 +62,7 @@ import {
   getWallet,
   getCreditBreakdown,
   adjustWallet,
+  creditTopupWithBonus,
   getTransactions,
   getAllCatalog,
   getCatalogEntry,
@@ -2035,9 +2036,13 @@ admin.post("/users/:id/credit", async (c) => {
   if (!Number.isFinite(amountUsd) || amountUsd === 0) {
     return c.json({ error: "'amountUsd' must be a non-zero number" }, 400);
   }
-  const type = amountUsd >= 0 ? "topup" : "adjustment";
   const ref = typeof data.note === "string" && data.note.trim() ? data.note.trim() : "admin";
-  const balance = adjustWallet(id, usdToMicros(amountUsd), type, ref);
+  // A positive grant is a top-up and earns the deposit bonus; a claw-back is an
+  // adjustment and never does. Bonuses skip when the request opts out.
+  const balance =
+    amountUsd >= 0 && data.noBonus !== true
+      ? creditTopupWithBonus(id, usdToMicros(amountUsd), ref)
+      : adjustWallet(id, usdToMicros(amountUsd), amountUsd >= 0 ? "topup" : "adjustment", ref);
   return c.json({ balanceMicros: balance, balanceUsd: microsToUsd(balance) });
 });
 

@@ -4159,12 +4159,20 @@ async function topUpUser(userId) {
       { type: "info", html: `<p class="muted">Current balance: <b>$${(user?.balanceUsd || 0).toFixed(2)}</b>. Enter a positive amount to top up, or a negative amount to deduct.</p>` },
       { type: "number", name: "amountUsd", label: "Amount (USD)", value: 10, step: "0.01" },
       { name: "note", label: "Note (optional)", placeholder: "e.g. monthly grant" },
+      { type: "select", name: "bonusMode", label: "Deposit bonus", value: "yes", options: [
+        { value: "yes", label: "Apply the configured bonus (top-ups only)" },
+        { value: "no", label: "Skip the bonus — plain credit" },
+      ], hint: "A positive top-up earns the deposit bonus set in Settings → Payments. Negative amounts are deductions and never bonus." },
     ],
     { submitLabel: "Apply", validate: (v) => (Number(v.amountUsd) ? null : "Enter a non-zero amount.") }
   );
   if (!values) return;
   try {
-    const res = await apiPost(`/users/${userId}/credit`, { amountUsd: Number(values.amountUsd), note: values.note });
+    const res = await apiPost(`/users/${userId}/credit`, {
+      amountUsd: Number(values.amountUsd),
+      note: values.note,
+      noBonus: values.bonusMode === "no",
+    });
     Toast.ok(`New balance: $${res.balanceUsd.toFixed(2)}`);
     await loadUsers();
   } catch (error) {

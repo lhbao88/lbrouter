@@ -1264,15 +1264,42 @@ async function refreshRailSummary() {
 
 // ── Overview ─────────────────────────────────────────────────────────────
 
+/**
+ * The deposit-bonus promo strip shown where a user decides about money.
+ *
+ * When the operator runs a bonus (a rate that actually adds credit), it belongs
+ * in front of the user on the two pages they fund from — the overview and the
+ * wallet — so a top-up is prompted by the offer rather than discovered inside a
+ * dialog. Returns "" when no bonus is configured, so those pages stay byte-for-
+ * byte as they were on an install that runs no promo.
+ */
+function bonusBanner() {
+  const b = state.payments?.depositBonus;
+  if (!b || !(b.bonusUsd > 0) || !(b.payUsd > 0)) return "";
+  const total = b.payUsd + b.bonusUsd;
+  const pct = Math.round((b.bonusUsd / b.payUsd) * 100);
+  return `
+    <div class="promo-banner" role="note">
+      <div class="promo-badge">+${pct}%</div>
+      <div class="promo-body">
+        <div class="promo-title">Deposit bonus</div>
+        <div class="promo-text">Top up ${usd(b.payUsd)} → get ${usd(total)} in credit</div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="openTopupRequest()">Add funds</button>
+    </div>`;
+}
+
 async function renderOverview(target) {
   // One round trip for the figures the rail and this page share; /me supplies
-  // the account and its labelled lifetime totals.
+  // the account and its labelled lifetime totals. Payment options are re-read
+  // here so a promo the operator just switched on shows without a reload.
   const [m, summary, keys, catalog, logs] = await Promise.all([
     api("GET", "/me"),
     api("GET", "/summary?days=14"),
     api("GET", "/keys"),
     api("GET", "/catalog"),
     api("GET", "/usage?hours=24&limit=5"),
+    loadPaymentOptions(),
   ]);
   state.me = m;
   state.summary = summary;
@@ -1336,6 +1363,8 @@ async function renderOverview(target) {
       <h2>Account overview</h2>
       <p>Balance, usage over the last 24 hours, and where to go next.</p>
     </div>
+
+    ${bonusBanner()}
 
     <div class="hero">
       <p class="hero-label">Credit balance</p>
@@ -2318,7 +2347,7 @@ async function renderUsage(target) {
 // ── Wallet ───────────────────────────────────────────────────────────────
 
 async function renderWallet(target) {
-  const w = await api("GET", "/wallet");
+  const [w] = await Promise.all([api("GET", "/wallet"), loadPaymentOptions()]);
   state.wallet = w;
 
   const rows = w.transactions.length
@@ -2345,6 +2374,8 @@ async function renderWallet(target) {
 
   target.innerHTML = `
     <div class="view-head"><h2>Wallet</h2><p>Balance, burn rate, and every credit movement.</p></div>
+
+    ${bonusBanner()}
 
     <div class="hero">
       <p class="hero-label">Credit balance</p>
@@ -2454,6 +2485,10 @@ window.openTopupRequest = function () {
 
 /** Ask the operator for credit: a request they approve or decline by hand. */
 function openOperatorRequest() {
+  const bonus = state.payments?.depositBonus;
+  const bonusLine = bonus
+    ? `<div class="field-note" style="color:var(--ok,#0a0)">Deposit bonus: pay ${usd(bonus.payUsd)}, get +${usd(bonus.bonusUsd)} free credit.</div>`
+    : "";
   // Amounts offered relative to what this account actually spends, so the
   // default is a sensible number of days rather than a round figure that may be
   // a week or a year of usage.
@@ -2472,6 +2507,7 @@ function openOperatorRequest() {
           ${presets.map((p) => `<button type="button" class="btn btn-sm" onclick="document.getElementById('mAmount').value=${p}">$${p}</button>`).join("")}
         </div>
         ${burn > 0 ? `<div class="field-note muted">Your recent burn is about ${usd(burn)}/day.</div>` : ""}
+        ${bonusLine}
       </div>
       <label class="field"><span>Amount (USD)</span><input type="number" id="mAmount" min="1" step="1" value="${presets[0]}" autofocus></label>
       <label class="field"><span>Message (optional)</span><textarea id="mMsg" rows="3" placeholder="Anything the operator should know"></textarea></label>`,
@@ -2549,6 +2585,11 @@ function openCheckoutDialog() {
       </label>`).join("");
   };
 
+  const bonus = state.payments?.depositBonus;
+  const bonusNote = (p) => (bonus && p?.bonusUsd > 0
+    ? `<div class="field-note" style="color:var(--ok,#0a0)">Bonus: +${usd(p.bonusUsd)} free credit on top — you receive ${usd(p.creditUsd + p.bonusUsd)}.</div>`
+    : "");
+
   modal({
     title: "Add funds",
     sub: "Pay online and the credit lands on your wallet as soon as the payment provider confirms it — usually within seconds.",
@@ -2558,7 +2599,8 @@ function openCheckoutDialog() {
         <div class="topup-presets" id="mPacks">
           ${packs.map((p) => `<button type="button" class="btn btn-sm pack-btn${p === chosen ? " active" : ""}" data-pack="${esc(p.id)}">${esc(p.label)}</button>`).join("")}
         </div>
-        <div class="field-note muted">Any tax the provider adds is shown on its page; your wallet receives the full amount chosen.</div>
+        <div id="mBonus">${bonusNote(chosen)}</div>
+        <div class="field-note muted">Any tax the provider adds is shown on its page; your wallet receives the full amount chosen${bonus ? ", plus the bonus" : ""}.</div>
       </div>
       <div class="field"><span>Pay with</span><div id="mMethods">${methodsFor(chosen.id)}</div></div>
       ${state.meta?.topupRequestsEnabled !== false ? `<p class="pay-alt">Can't pay online? <button type="button" class="pay-alt-link" id="mAskOperator">Ask the operator for credit</button></p>` : ""}`,
@@ -2579,6 +2621,8 @@ function openCheckoutDialog() {
       document.querySelectorAll("#mPacks .pack-btn").forEach((b) => b.classList.remove("active"));
       button.classList.add("active");
       $("#mMethods").innerHTML = methodsFor(button.dataset.pack);
+      const b = $("#mBonus");
+      if (b) b.innerHTML = bonusNote(packs.find((p) => p.id === button.dataset.pack));
     });
   }
 
@@ -2790,7 +2834,7 @@ async function renderSettings(target) {
 }
 
 function txLabel(type) {
-  return { topup: "Top-up", debit: "Usage", adjustment: "Adjustment", signup_grant: "Welcome credit" }[type] || type;
+  return { topup: "Top-up", bonus: "Deposit bonus", debit: "Usage", adjustment: "Adjustment", signup_grant: "Welcome credit" }[type] || type;
 }
 
 // ── Gift codes ──────────────────────────────────────────────────────────────

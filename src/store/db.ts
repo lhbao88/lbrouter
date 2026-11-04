@@ -194,6 +194,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 28");
   }
 
+  if (version < 29) {
+    console.log("Running migration 029...");
+    migration029(db);
+    db.pragma("user_version = 29");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -451,7 +457,7 @@ function migration012(db: Database.Database) {
       id TEXT PRIMARY KEY,
       userId TEXT NOT NULL,
       amountMicros INTEGER NOT NULL,
-      type TEXT NOT NULL CHECK(type IN ('topup','debit','adjustment','signup_grant')),
+      type TEXT NOT NULL CHECK(type IN ('topup','bonus','debit','adjustment','signup_grant')),
       ref TEXT,
       balanceAfterMicros INTEGER NOT NULL,
       createdAt TEXT NOT NULL
@@ -663,6 +669,35 @@ function migration026(db: Database.Database) {
  */
 function migration028(db: Database.Database) {
   addColumn(db, "connections", "note", "TEXT NOT NULL DEFAULT ''");
+}
+
+/**
+ * Deposit bonuses: a new `bonus` type in the credit ledger.
+ *
+ * A deposit bonus is free credit added on top of a top-up (e.g. "pay $1, get
+ * $4"). It is written as its own ledger row so the books keep promotional
+ * credit apart from money actually paid — the spend breakdown and the admin
+ * view can then tell "granted" from "bought". The CHECK constraint on
+ * `credit_transactions.type` has to admit the new value, and SQLite cannot
+ * alter a CHECK in place, so the table is rebuilt around the same data.
+ */
+function migration029(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE credit_transactions_new (
+      id TEXT PRIMARY KEY,
+      userId TEXT NOT NULL,
+      amountMicros INTEGER NOT NULL,
+      type TEXT NOT NULL CHECK(type IN ('topup','bonus','debit','adjustment','signup_grant')),
+      ref TEXT,
+      balanceAfterMicros INTEGER NOT NULL,
+      createdAt TEXT NOT NULL
+    );
+    INSERT INTO credit_transactions_new (id, userId, amountMicros, type, ref, balanceAfterMicros, createdAt)
+      SELECT id, userId, amountMicros, type, ref, balanceAfterMicros, createdAt FROM credit_transactions;
+    DROP TABLE credit_transactions;
+    ALTER TABLE credit_transactions_new RENAME TO credit_transactions;
+    CREATE INDEX IF NOT EXISTS idx_credit_tx_user ON credit_transactions(userId, createdAt);
+  `);
 }
 
 /**

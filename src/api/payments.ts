@@ -18,6 +18,8 @@ import { bodyLimit } from "hono/body-limit";
 import { verifyToken } from "../auth/session.js";
 import {
   countPaymentOrdersSince,
+  depositBonusFor,
+  depositBonusRule,
   createPaymentOrder,
   getPaymentOrder,
   getPaymentOrdersByUser,
@@ -66,12 +68,17 @@ payments.get("/providers", (c) => {
     id: pack.id,
     label: pack.label,
     creditUsd: microsToUsd(pack.creditMicros),
+    bonusUsd: microsToUsd(depositBonusFor(pack.creditMicros)),
     recommended: pack.recommended,
     providers: providersForPack(pack),
   }));
+  const bonus = depositBonusRule();
   return c.json({
     enabled: packs.some((p) => p.providers.some((x) => !x.unavailableReason)),
     providers: livePaymentProviders().map((p) => ({ id: p.info.id, label: p.info.label })),
+    depositBonus: bonus
+      ? { payUsd: microsToUsd(bonus.payMicros), bonusUsd: microsToUsd(bonus.bonusMicros) }
+      : null,
     packs,
   });
 });

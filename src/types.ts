@@ -758,7 +758,7 @@ export interface Wallet {
   updatedAt: string;
 }
 
-export type CreditTxType = "topup" | "debit" | "adjustment" | "signup_grant";
+export type CreditTxType = "topup" | "bonus" | "debit" | "adjustment" | "signup_grant";
 
 /**
  * One immutable entry in the credit ledger — the audit trail every balance change

@@ -338,6 +338,15 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "Payments",
   },
   {
+    key: "paymentDepositBonus",
+    label: "Deposit bonus",
+    help: "Credit added free on top of every top-up, as \"pay:bonus\" (e.g. \"1:4\" gives $1 for every $1 paid). A paid checkout, an approved top-up request and an admin credit grant all qualify. Empty turns bonuses off.",
+    type: "string",
+    default: "",
+    placeholder: "1:4",
+    group: "Payments",
+  },
+  {
     key: "waffoMerchantId",
     label: "Waffo merchant ID",
     help: "From pancake.waffo.ai. With the private key and product ID below, this turns on Waffo checkout (cards, Apple Pay, Google Pay), with Waffo as merchant of record.",
@@ -571,6 +580,7 @@ export interface Settings {
   stripeSecretKey: string;
   stripeWebhookSecret: string;
   paymentCreditPacks: string;
+  paymentDepositBonus: string;
 }
 
 /**
@@ -715,6 +725,7 @@ export function getSettings(): Settings {
     stripeSecretKey: readString("stripeSecretKey", process.env.STRIPE_SECRET_KEY),
     stripeWebhookSecret: readString("stripeWebhookSecret", process.env.STRIPE_WEBHOOK_SECRET),
     paymentCreditPacks: readString("paymentCreditPacks", process.env.PAYMENT_CREDIT_PACKS),
+    paymentDepositBonus: readString("paymentDepositBonus", process.env.PAYMENT_DEPOSIT_BONUS),
   };
 
   cache = { value, at: Date.now() };

@@ -426,6 +426,7 @@
     "No transactions yet. Credit added to your account will appear here.":
       "暂无交易。充入你账户的额度会出现在这里。",
     "Top-up": "充值",
+    "Deposit bonus": "充值赠送",
     "Adjustment": "调整",
     "Welcome credit": "欢迎额度",
     "Date": "日期",
@@ -1047,6 +1048,7 @@
     ["^Add note — (.+)$", "添加备注 — $1"],
     ["^Edit note — (.+)$", "编辑备注 — $1"],
     // Portal metrics and tables
+    ["^Top up (\\S+) → get (\\S+) in credit$", "充值 $1 → 获得 $2 额度"],
     ["^(\\S+) failed$", "$1 次失败"],
     ["^(\\S+) all-time · (\\S+) requests$", "历史累计 $1 · $2 次请求"],
     ["^~?(\\d+) days$", "约 $1 天"],
@@ -1152,6 +1154,7 @@
   var PATTERNS_VI = [
     ["^Add note — (.+)$", "Thêm ghi chú — $1"],
     ["^Edit note — (.+)$", "Sửa ghi chú — $1"],
+    ["^Top up (\\S+) → get (\\S+) in credit$", "Nạp $1 → nhận $2 tín dụng"],
     ["^(\\S+) failed$", "$1 lỗi"],
     ["^(\\S+) all-time · (\\S+) requests$", "tổng cộng $1 · $2 yêu cầu"],
     ["^~?(\\d+) days$", "~$1 ngày"],
@@ -1626,6 +1629,7 @@
     "No transactions yet. Credit added to your account will appear here.":
       "Chưa có giao dịch. Tín dụng nạp vào tài khoản sẽ xuất hiện ở đây.",
     "Top-up": "Nạp tiền",
+    "Deposit bonus": "Thưởng nạp tiền",
     "Adjustment": "Điều chỉnh",
     "Welcome credit": "Tín dụng chào mừng",
     "Date": "Ngày",

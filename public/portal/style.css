@@ -1215,6 +1215,47 @@ a, .linklike {
 .dot.low { background: var(--amber); box-shadow: 0 0 0 3px rgba(245,181,68,0.18); }
 .dot.empty { background: var(--rose); box-shadow: 0 0 0 3px rgba(255,107,129,0.18); }
 
+/*
+ * Deposit-bonus promo strip: the one place a running promotion is advertised on
+ * the pages a user funds from. Tinted with the signal colour rather than a new
+ * palette so it reads as "this gateway's offer", and laid out as a single row
+ * that collapses on narrow screens.
+ */
+.promo-banner {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.85rem 1.1rem;
+  margin-bottom: 1.4rem;
+  border: 1px solid color-mix(in srgb, var(--signal) 45%, var(--line));
+  border-radius: var(--radius);
+  background:
+    radial-gradient(120% 180% at 0% 0%, var(--signal-glow), transparent 60%),
+    linear-gradient(100deg, color-mix(in srgb, var(--signal) 10%, var(--ink-850)), var(--ink-850));
+}
+.promo-badge {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 3.1rem;
+  padding: 0.35rem 0.55rem;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: 1.15rem;
+  letter-spacing: -0.02em;
+  color: var(--on-signal);
+  background: var(--signal-fill);
+  border-radius: var(--radius-sm);
+}
+.promo-body { flex: 1 1 auto; min-width: 0; }
+.promo-title { font-weight: 700; color: var(--text); font-size: 14.5px; }
+.promo-text { color: var(--text-dim); font-size: 13.5px; margin-top: 0.15rem; }
+.promo-banner .btn { flex: none; }
+@media (max-width: 560px) {
+  .promo-banner { flex-wrap: wrap; }
+  .promo-banner .btn { width: 100%; }
+}
+
 .grid { display: grid; gap: 1rem; }
 .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -16,7 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { getDb } from "./db.js";
 import { getApiKeyById, setChargeUsageHook, addApiKeySpend } from "./repos.js";
-import { resolvedReferral } from "../settings.js";
+import { resolvedReferral, getSettings } from "../settings.js";
 import type {
   User,
   UserRole,
@@ -566,6 +566,44 @@ export function adjustWallet(
   // it back above. Outside the transaction and best-effort — an email must never
   // roll back a wallet write.
   maybeLowBalanceAlert(userId, balance);
+  return balance;
+}
+
+// ── Deposit bonus ───────────────────────────────────────────────────────────
+
+/**
+ * The operator's deposit-bonus rule, parsed from `paymentDepositBonus`
+ * ("pay:bonus"); null when unset or malformed, so a typo simply switches
+ * bonuses off rather than crediting a guess.
+ */
+export function depositBonusRule(): { payMicros: number; bonusMicros: number } | null {
+  const m = /^\s*([\d.]+)\s*:\s*([\d.]+)\s*$/.exec(String(getSettings().paymentDepositBonus || ""));
+  if (!m) return null;
+  const pay = Number(m[1]);
+  const bonus = Number(m[2]);
+  if (!(pay > 0) || !(bonus > 0)) return null;
+  return { payMicros: usdToMicros(pay), bonusMicros: usdToMicros(bonus) };
+}
+
+/** The bonus earned by a top-up of `amountMicros` under the rule, or 0 when none is configured. */
+export function depositBonusFor(amountMicros: number): number {
+  const rule = depositBonusRule();
+  if (!rule || amountMicros <= 0) return 0;
+  return Math.round((amountMicros * rule.bonusMicros) / rule.payMicros);
+}
+
+/**
+ * Credit a top-up and any deposit bonus together.
+ *
+ * The bonus is a separate `bonus` ledger row so the books keep it distinct from
+ * money actually paid, but it is offered only against real top-ups — the one
+ * entry point every top-up path (paid checkout, approved request, admin credit
+ * grant) calls — never against adjustments, refunds or sign-up credit.
+ */
+export function creditTopupWithBonus(userId: string, amountMicros: number, ref: string): number {
+  let balance = adjustWallet(userId, amountMicros, "topup", ref);
+  const bonus = depositBonusFor(amountMicros);
+  if (bonus > 0) balance = adjustWallet(userId, bonus, "bonus", `bonus:${ref}`);
   return balance;
 }
 
@@ -1604,7 +1642,7 @@ export function resolveTopupRequest(
       id
     );
     if (approve) {
-      adjustWallet(existing.userId, existing.amountMicros, "topup", `request:${id}`);
+      creditTopupWithBonus(existing.userId, existing.amountMicros, `request:${id}`);
     }
   });
   run();
@@ -1869,7 +1907,7 @@ export function creditPaymentOrder(
         orderId
       ).changes;
     if (changed !== 1) return false;
-    adjustWallet(order.userId, Math.round(payment.creditMicros), "topup", `payment:${order.provider}:${order.id}`);
+    creditTopupWithBonus(order.userId, Math.round(payment.creditMicros), `payment:${order.provider}:${order.id}`);
     return true;
   })();
 }

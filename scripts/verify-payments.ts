@@ -485,6 +485,48 @@ check("admin sees all three providers live", res.status === 200 && body.provider
 check("admin sees orders with charged and refunded amounts", body.orders.some((o: any) => o.id === waffoOrder && o.charged?.amount === 27.5 && o.refundedUsd === 12.5));
 check("admin sees what each webhook delivery did", body.events.some((e: any) => e.eventId === "evt_orphan" && /no order matched/.test(e.outcome)));
 
+// ── Deposit bonus ("pay $1, get $4") ────────────────────────────────────────
+
+// A fresh buyer so this section's balances start at zero.
+const bonusBuyer = await register(`bonus-${Date.now()}@example.com`);
+const bonusBal = () => userRepos.getWallet(bonusBuyer.id).balanceMicros;
+
+updateSetting("paymentDepositBonus", "");
+res = await call("/api/payments/providers");
+body = await res.json();
+check("no bonus configured → providers report null", body.depositBonus === null, JSON.stringify(body.depositBonus));
+
+updateSetting("paymentDepositBonus", "1:4");
+res = await call("/api/payments/providers");
+body = await res.json();
+check("bonus rule exposed to the portal", body.depositBonus?.payUsd === 1 && body.depositBonus?.bonusUsd === 4, JSON.stringify(body.depositBonus));
+check("a $25 pack advertises a $100 bonus", body.packs.some((p: any) => p.creditUsd === 25 && p.bonusUsd === 100), JSON.stringify(body.packs.map((p: any) => [p.creditUsd, p.bonusUsd])));
+
+// A paid checkout credits the pack and the bonus together.
+res = await checkout(bonusBuyer.token, { provider: "stripe", packId: "10" });
+body = await res.json();
+const bonusStripeOrder = body.orderId as string;
+const bonusPaid = stripeEvent("evt_bonus_paid", "payment_intent.succeeded", {
+  id: "pi_bonus", amount_received: 1000, currency: "usd", metadata: { brouter_order_id: bonusStripeOrder },
+});
+res = await stripePost(bonusPaid);
+check("a paid $10 pack credits $10 + $40 bonus", res.status === 200 && bonusBal() === 50_000_000, `balance ${bonusBal()}`);
+check("the order records the money paid, not the bonus", order(bonusStripeOrder).creditedMicros === 10_000_000 && order(bonusStripeOrder).amountMicros === 10_000_000);
+const bonusTx = userRepos.getTransactions(bonusBuyer.id, 10);
+check("the bonus is a separate ledger row", bonusTx.some((t) => t.type === "bonus" && t.amountMicros === 40_000_000), bonusTx.map((t) => `${t.type}:${t.amountMicros}`).join(","));
+check("…named for the payment it rewards", bonusTx.find((t) => t.type === "bonus")!.ref === `bonus:payment:stripe:${bonusStripeOrder}`);
+
+// Refunding the payment takes back only what was paid — the bonus is not clawed back.
+res = await stripePost(stripeEvent("evt_bonus_refund", "charge.refunded", {
+  id: "ch_bonus", payment_intent: "pi_bonus", amount_refunded: 1000, currency: "usd",
+}));
+check("a full refund takes back the $10 paid, leaving the $40 bonus", bonusBal() === 40_000_000, `balance ${bonusBal()}`);
+
+// A malformed rule switches the bonus off rather than guessing.
+updateSetting("paymentDepositBonus", "free money");
+check("a malformed rule earns no bonus", userRepos.depositBonusFor(10_000_000) === 0);
+updateSetting("paymentDepositBonus", "");
+
 // ── Done ────────────────────────────────────────────────────────────────────
 
 globalThis.fetch = realFetch;
