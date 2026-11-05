@@ -58,7 +58,7 @@
     <h1>Privacy Policy</h1>
 
     <ul class="doc-meta">
-      <li><b>Last updated:</b> 29 October 2026</li>
+      <li><b>Last updated:</b> 6 November 2026</li>
       <li><b>Operated by:</b> an individual, not a company</li>
       <li><b>Contact:</b> <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a></li>
     </ul>
@@ -67,7 +67,7 @@
       <span class="doc-banner-icon" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5 3.5 5.3v4.9c0 3.9 2.9 6.3 6.5 7.3 3.6-1 6.5-3.4 6.5-7.3V5.3z"/><path d="M7.6 10l1.7 1.7 3.3-3.5"/></svg>
       </span>
-      <p><strong>Your prompts are not stored.</strong> The gateway records request metadata (model, token counts, status, latency, cost) for billing and for you to see your own usage — not the text of what you send or what a model returns. This policy explains exactly what is kept, why, and how to have it removed.</p>
+      <p><strong>Your prompt text is not stored.</strong> The gateway records request metadata (model, token counts, status, latency, cost) for billing and for you to see your own usage — not the text of what you send or what a model returns, with one limited exception described in §3: for some providers the model's own reasoning tokens are briefly cached (up to one hour) so multi-step tool calls keep working, then expire automatically. This policy explains exactly what is kept, why, and how to have it removed. It applies to visitors worldwide, including users in the European Economic Area (GDPR) and California (CCPA/CPRA).</p>
     </div>
 
     <div class="doc-toc">
@@ -77,10 +77,13 @@
         <li><a href="#what">What is collected</a></li>
         <li><a href="#content">Prompts and outputs</a></li>
         <li><a href="#why">Why it is collected</a></li>
+        <li><a href="#legal-basis">Lawful basis (GDPR)</a></li>
         <li><a href="#cookies">Cookies and local storage</a></li>
         <li><a href="#sharing">Who it is shared with</a></li>
+        <li><a href="#transfers">International transfers</a></li>
         <li><a href="#retention">How long it is kept</a></li>
         <li><a href="#rights">Your rights and deletion</a></li>
+        <li><a href="#ccpa">California privacy rights (CCPA/CPRA)</a></li>
         <li><a href="#security">Security</a></li>
         <li><a href="#children">Children</a></li>
         <li><a href="#changes">Changes</a></li>
@@ -93,18 +96,20 @@
     <h2 id="what">2. What is collected</h2>
     <p>Only what running the service requires:</p>
     <ul>
-      <li><strong>Account details:</strong> your email address, an optional display name, and a salted hash of your password. The password itself is never stored or logged.</li>
+      <li><strong>Account details:</strong> your email address, an optional display name, and a salted hash of your password. The password itself is never stored in plain form.</li>
       <li><strong>Sign-in identity:</strong> if you sign in with Google or GitHub, the provider's user id and the email it reports, so the account can be linked.</li>
       <li><strong>API keys:</strong> stored hashed, with a short preview (last few characters) so you can tell them apart. The full key is shown to you once, at creation.</li>
       <li><strong>Usage records:</strong> per request — timestamp, model, provider, token counts, cache tokens, HTTP status, latency, cost, and the key that made the request. This is what powers billing and the Usage and Wallet views.</li>
       <li><strong>Wallet ledger:</strong> top-ups, spends and adjustments, with the payment processor's transaction reference.</li>
       <li><strong>Referral anti-abuse data:</strong> if you join through a referral, the sign-up IP address, recorded solely to stop the same person farming reward credit through duplicate signups.</li>
       <li><strong>Operational logs:</strong> error and request metadata (paths, status codes, timing) kept for a short period to diagnose faults. Prompt text is not part of these logs.</li>
+      <li><strong>Reasoning-replay cache:</strong> for some providers (xAI, Gemini), the model's own reasoning tokens from the last turn, kept up to one hour so multi-step tool calls continue correctly, then deleted automatically (see §3). This is model output, not your prompt.</li>
     </ul>
     <p>This project does <strong>not</strong> collect analytics profiles, run advertising trackers, use third-party session-replay tools, fingerprint your device, or build a marketing profile of you.</p>
 
     <h2 id="content">3. Prompts and outputs</h2>
     <p>The message content you send is forwarded to the upstream model provider to fulfil your request. It passes through the gateway in memory and is <strong>not written to the database</strong> or to any log by this project. The gateway keeps only the metadata listed above. Note that the <em>upstream provider</em> you call has its own retention and training policies, which are outside this project's control — check theirs if the content is sensitive.</p>
+    <p><strong>One limited exception — reasoning replay.</strong> Some providers (notably xAI and Gemini) require that, when a tool call is continued in a later request, the model's own reasoning from the previous turn be sent back with it. To support this, the gateway briefly caches those reasoning items — the model's output, not your prompt — for up to <strong>one hour</strong>, then deletes them automatically. This data is opaque technical content the upstream produces; it is never shown elsewhere, sold, or used for any other purpose, and it expires on its own whether or not you keep using the account.</p>
 
     <h2 id="why">4. Why it is collected</h2>
     <ul>
@@ -116,32 +121,57 @@
     </ul>
     <p>That is the whole list. Nothing is used for advertising, profiling, or sale.</p>
 
-    <h2 id="cookies">5. Cookies and local storage</h2>
-    <p>The portal keeps a session token so you stay signed in, and stores a couple of preferences (colour theme, interface language) in your browser's local storage. These are required for the site to work as expected and are not shared with anyone. There are no advertising or cross-site tracking cookies.</p>
+    <h2 id="legal-basis">5. Lawful basis (GDPR)</h2>
+    <p>Where the EU/UK General Data Protection Regulation applies, the gateway relies on the following lawful bases:</p>
+    <ul>
+      <li><strong>Performance of a contract</strong> (Art. 6(1)(b)) — creating and operating your account, authenticating you, metering usage, keeping the wallet accurate, and sharing your prompt with the upstream provider you chose, because none of that can happen without processing this data.</li>
+      <li><strong>Legitimate interests</strong> (Art. 6(1)(f)) — preventing fraud and referral abuse, keeping operational logs, and securing the service, balanced against your rights.</li>
+      <li><strong>Consent</strong> (Art. 6(1)(a)) — where you tick the consent box at sign-up, agreeing to this policy and the Terms. You may withdraw consent at any time by closing your account.</li>
+      <li><strong>Legal obligation</strong> (Art. 6(1)(c)) — retaining records when a valid legal order requires it.</li>
+    </ul>
+    <p>The gateway does <strong>not</strong> carry out automated decision-making or profiling that produces legal or similarly significant effects, and does not process special-category data (Art. 9) by design.</p>
 
-    <h2 id="sharing">6. Who it is shared with</h2>
-    <p>Never sold. Shared only where the service cannot function otherwise:</p>
+    <h2 id="cookies">6. Cookies and local storage</h2>
+    <p>The portal keeps its sign-in session token in your browser's <strong>local or session storage</strong> — not in a cookie — so you stay signed in, and stores a couple of preferences (colour theme, interface language) the same way. These are required for the site to work as expected and are not shared with anyone. There are no advertising cookies and no cross-site tracking cookies or pixels.</p>
+
+    <h2 id="sharing">7. Who it is shared with</h2>
+    <p>Never sold, rented, or traded. Shared only where the service cannot function otherwise, and only as a <em>processor</em> acting on this project's instructions:</p>
     <ul>
       <li><strong>Upstream model providers</strong> — your prompt and parameters, to serve the request you made;</li>
       <li><strong>Payment processors</strong> — the details needed to take a top-up payment (they handle your card; this project never sees it);</li>
       <li><strong>An email provider</strong> — to send account, reset and low-balance emails;</li>
+      <li><strong>Reward/survey network</strong> — if you choose to complete a survey to earn tokens, an identifier for your account is shared with that network so the reward can be credited;</li>
       <li><strong>Authorities</strong> — if compelled by a valid legal order, limited to what is actually requested.</li>
     </ul>
 
-    <h2 id="retention">7. How long it is kept</h2>
-    <p>Account and wallet records are kept while the account exists. Usage records are kept for as long as needed for billing history and your own usage views; you may ask to have older ones deleted. Short-lived operational logs are rotated and discarded automatically. When an account is deleted, the account, keys and wallet are removed; anonymised or aggregate spend figures may be retained where they no longer identify you.</p>
+    <h2 id="transfers">8. International transfers</h2>
+    <p>The service and its processors (model providers, payment and email processors, hosting) may be located outside your country, including in the United States. Where personal data protected by GDPR is transferred outside the EEA/UK, the transfer relies on appropriate safeguards — an adequacy decision, or Standard Contractual Clauses with the processor. Because prompt text is not stored and only metadata (plus the short-lived reasoning cache described in §3) is retained, the categories transferred are limited to what the sections above describe.</p>
 
-    <h2 id="rights">8. Your rights and deletion</h2>
-    <p>You can view and update your profile and delete your API keys from the portal at any time. To export or permanently delete your account and its data, email <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a> from the address on the account. Requests are handled on a best-effort basis — this is a hobby project, not a compliance department — but they will be honoured. Where the law gives you further rights (access, correction, objection, portability), they apply and can be exercised through the same address.</p>
+    <h2 id="retention">9. How long it is kept</h2>
+    <p>Account and wallet records are kept while the account exists. Usage records are kept for as long as needed for billing history and your own usage views; you may ask to have older ones deleted. Short-lived operational logs and the reasoning-replay cache (see §3) are rotated and discarded automatically — the replay cache expires within one hour. When an account is deleted, the account, keys and wallet are removed; anonymised or aggregate spend figures may be retained where they no longer identify you.</p>
+
+    <h2 id="rights">10. Your rights and deletion</h2>
+    <p>You can view and update your profile and delete your API keys from the portal at any time. To export or permanently delete your account and its data, email <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a> from the address on the account. Where the law gives you rights — <strong>access</strong>, <strong>rectification</strong>, <strong>erasure</strong>, <strong>restriction</strong>, <strong>objection</strong>, and <strong>data portability</strong> under the GDPR, or the California rights below — they apply, and you can exercise them through the same address. Requests are handled on a best-effort basis and normally within 30 days; if you are in the EU/UK and are unsatisfied, you may also complain to your local data protection authority.</p>
     <p>Note that deleting your account does not refund credit; see the <a href="/terms#refunds">Terms</a>.</p>
 
-    <h2 id="security">9. Security</h2>
+    <h2 id="ccpa">11. California privacy rights (CCPA/CPRA)</h2>
+    <p>If you are a California resident, you have the following rights:</p>
+    <ul>
+      <li><strong>Right to know</strong> — the categories and specific pieces of personal information collected, the sources, the purposes, and the categories of third parties it is shared with (all described in the sections above).</li>
+      <li><strong>Right to delete</strong> — request deletion of the personal information collected from you, subject to legal exceptions.</li>
+      <li><strong>Right to correct</strong> — request correction of inaccurate personal information.</li>
+      <li><strong>Right to opt out of "sale" or "sharing"</strong> — <strong>this project does not sell or share personal information</strong> for cross-context behavioural advertising, so there is nothing to opt out of.</li>
+      <li><strong>Right to non-discrimination</strong> — exercising these rights will not cause you to be denied service or charged a different price.</li>
+    </ul>
+    <p>The categories collected are identifiers (email, account id), commercial information (wallet ledger, spend), internet/usage activity (request metadata), and — only for referral anti-abuse — approximate location derived from IP. None are "sensitive personal information" as defined by the CPRA. To exercise a right, email <a href="mailto:admin@lbrouter.com">admin@lbrouter.com</a> from the account address; the project may verify your identity via that address before acting.</p>
+
+    <h2 id="security">12. Security</h2>
     <p>Passwords and API keys are stored hashed, traffic is served over HTTPS, and the database is not exposed publicly. That said, this is a one-person project running on modest infrastructure — it is maintained carefully but without the guarantees of a funded security team. Use a unique password, and do not send secrets you could not afford to lose.</p>
 
-    <h2 id="children">10. Children</h2>
-    <p>The service is not intended for anyone under the age required to consent to online services in their jurisdiction. Do not create an account if you are below that age.</p>
+    <h2 id="children">13. Children</h2>
+    <p>The service is not intended for anyone under 16, or under the age required to consent to online services in their jurisdiction, whichever is higher. Do not create an account if you are below that age. If the project learns it has collected data from a child below that age, it will delete it.</p>
 
-    <h2 id="changes">11. Changes</h2>
+    <h2 id="changes">14. Changes</h2>
     <p>This policy may be updated as the service changes; the "last updated" date above reflects the current version. Significant changes will, where practical, be announced by email to registered users.</p>
 
     <hr>
