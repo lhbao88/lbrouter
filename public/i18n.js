@@ -278,6 +278,9 @@
     "Create your account": "创建你的账户",
     "Start routing to every model with one key.": "用一个密钥路由到所有模型。",
     "Create account": "创建账户",
+    "I agree to the Terms of Service and Privacy Policy.": "我同意服务条款和隐私政策。",
+    "Please agree to the Terms of Service and Privacy Policy to create an account.":
+      "请先同意服务条款和隐私政策才能创建账户。",
     "One endpoint, every model": "一个端点，所有模型",
     "Point your OpenAI or Anthropic client at lbrouter, pick a model combo, and pay only for what you route.":
       "将你的 OpenAI 或 Anthropic 客户端指向 lbrouter，选择一个模型组合，只为所路由的用量付费。",
@@ -1501,6 +1504,9 @@
     "Create your account": "Tạo tài khoản của bạn",
     "Start routing to every model with one key.": "Bắt đầu định tuyến tới mọi mô hình chỉ với một khóa.",
     "Create account": "Tạo tài khoản",
+    "I agree to the Terms of Service and Privacy Policy.": "Tôi đồng ý với Điều khoản dịch vụ và Chính sách bảo mật.",
+    "Please agree to the Terms of Service and Privacy Policy to create an account.":
+      "Vui lòng đồng ý với Điều khoản dịch vụ và Chính sách bảo mật để tạo tài khoản.",
     "One endpoint, every model": "Một điểm cuối, mọi mô hình",
     "Point your OpenAI or Anthropic client at lbrouter, pick a model combo, and pay only for what you route.":
       "Trỏ ứng dụng OpenAI hoặc Anthropic của bạn vào lbrouter, chọn một tổ hợp mô hình, và chỉ trả cho những gì bạn định tuyến.",

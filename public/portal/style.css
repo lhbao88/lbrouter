@@ -926,6 +926,15 @@ a, .linklike {
   color: var(--text-dim); cursor: pointer; user-select: none;
 }
 .remember input { width: auto; accent-color: var(--signal); cursor: pointer; }
+/* Consent to Terms + Privacy on sign-up; matches the remember row, but the
+   label wraps and the links carry the accent. */
+.auth-consent {
+  display: flex; align-items: flex-start; gap: 0.5rem;
+  color: var(--text-dim); font-size: 13px; line-height: 1.5;
+  cursor: pointer; user-select: none;
+}
+.auth-consent input { width: auto; margin-top: 0.15rem; accent-color: var(--signal); cursor: pointer; flex: none; }
+.auth-consent a { color: var(--signal); text-decoration: underline; }
 .auth-forgot { font-size: 13px; }
 .auth-referral {
   font-size: 13px; color: var(--signal);

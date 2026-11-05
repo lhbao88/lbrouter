@@ -959,6 +959,10 @@ function setAuthMode(mode) {
     : "Sign in to manage your keys and credit.";
   $("#authSubmit").textContent = register ? "Create account" : "Sign in";
   $("#nameField").hidden = !register;
+  // Consent to Terms + Privacy is a sign-up requirement (a payment/survey
+  // network reviewing the site expects it); shown only when creating an account.
+  const consentField = document.getElementById("consentField");
+  if (consentField) consentField.hidden = !register;
   $("#switchPrompt").textContent = register ? "Already have an account?" : "New here?";
   $("#authToggle").textContent = register ? "Sign in" : "Create an account";
   // When sign-ups are closed there is no account to create, so drop the toggle
@@ -996,6 +1000,11 @@ $("#authForm").addEventListener("submit", async (e) => {
   // remembered, which is the friendlier expectation right after signing up.
   const remember = state.authMode === "register" ? true : ($("#authRemember")?.checked ?? true);
   try {
+    // Signing up requires agreeing to the Terms and Privacy Policy.
+    if (state.authMode === "register" && !$("#authConsent")?.checked) {
+      $("#authError").textContent = "Please agree to the Terms of Service and Privacy Policy to create an account.";
+      return;
+    }
     const path = state.authMode === "register" ? "/register" : "/login";
     const body = state.authMode === "register"
       ? { email, password, displayName, referralCode: state.pendingReferral || undefined, locale: window.I18N ? I18N.lang() : undefined }

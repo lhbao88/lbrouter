@@ -1176,6 +1176,20 @@ function callbackRedirect(location: string): string {
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// Terms / Privacy are served publicly, and the sign-up form carries the consent
+// checkbox a payment/survey network requires before it will review the site.
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  const terms = await app.request("/terms");
+  check("the Terms of Service page is served", terms.status === 200);
+  const privacy = await app.request("/privacy");
+  check("the Privacy Policy page is served", privacy.status === 200);
+  const indexHtml = await (await app.request("/app")).text();
+  check("the sign-up form has a consent checkbox", /id="authConsent"/.test(indexHtml));
+  check("…linking the Terms", /href="\/terms"/.test(indexHtml));
+  check("…and the Privacy Policy", /href="\/privacy"/.test(indexHtml));
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 // Close the DB handle before removing the dir, or Windows refuses to delete the
