@@ -26,7 +26,7 @@ import {
   demoteExhausted,
   rememberExhausted,
   forgetExhausted,
-  isPassExhausted,
+  isMemberSaturated,
 } from "./comboMemory.js";
 
 export interface FallbackResult {
@@ -318,13 +318,16 @@ export async function executeFallback(
         // definitive verdict acts (see `isModelRetired`); a bare 404 does not.
         retireReportedModel(connection.id, target.model, response.status, errorText);
 
-        // An exhausted pass is not a dead model — the account is merely out of
-        // room this period — so it is not retired. It is remembered instead, and
-        // the whole member is put behind the other combo members on the next
-        // request until the pass window expires. Without this the member came
-        // back to the head of the combo the moment its cooldown lapsed, paid a
-        // wasted round trip, and was pushed out by fallback again — every cycle.
-        if (response.status === 402 && isPassExhausted(errorText)) {
+        // A member that is out of allowance — an exhausted pass (402) or a
+        // quota-shaped 429 ("insufficient balance") — is not a dead model: it
+        // comes back when the period rolls over. It is not retired; it is
+        // remembered, and the whole member is put behind the other combo
+        // members on the next request until the window expires. Without this
+        // the member was back at the head of the combo the moment its short
+        // cooldown lapsed, paid a wasted round trip, and was pushed out again —
+        // every cycle. A plain rate-limit 429 (which clears in seconds) is not
+        // remembered: `isMemberSaturated` excludes it.
+        if (isMemberSaturated(response.status, errorText)) {
           rememberExhausted(combo, target);
         }
 

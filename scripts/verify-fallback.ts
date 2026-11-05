@@ -41,6 +41,18 @@ const server = createServer((req, res) => {
       res.writeHead(402, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "Your Pass allowance for this period is used up" } }));
     }
+    // A 429 that is really an empty wallet, not a rate limit — modeled on
+    // ModelScope answering "insufficient balance".
+    if (payload.model === "model-quota-429") {
+      res.writeHead(429, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "insufficient balance" } }));
+    }
+    // A 400 from the request asking for more output tokens than THIS model
+    // allows — a property of the model, not the request.
+    if (payload.model === "model-token-cap") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "payload validation: max_completion_tokens is limited to 32768 for this model" } }));
+    }
 
     // Rate-limit only the first attempt so the second key can answer.
     if (mode === "429-then-ok" && attempt === 1) {
@@ -581,6 +593,100 @@ try {
     check("the exhausted member is demoted on the next request", askedModels[0] === "model-b", askedModels.join(","));
 
     resetExhausted();
+  }
+
+  /**
+   * ── A quota-shaped 429 is remembered like an exhausted pass ────────────────
+   *
+   * The reported bug: ModelScope answered 429 "insufficient balance" and the
+   * combo stayed on river, retrying ModelScope first on *every* request. A plain
+   * rate-limit 429 still should not be remembered — it clears in seconds.
+   */
+  {
+    resetExhausted();
+    const qA = createConnection({
+      provider: "groq", label: "quota-a", authType: "apikey", credentials: { apiKey: "quota-a" },
+      priority: 0, models: [{ id: "model-quota-429", name: "Q" }],
+    });
+    const qB = createConnection({
+      provider: "groq", label: "quota-b", authType: "apikey", credentials: { apiKey: "quota-b" },
+      priority: 1, models: [{ id: "model-b", name: "B" }],
+    });
+    made.push(qA.id, qB.id);
+    mode = "ok";
+    const qTargets = [
+      { provider: "groq", model: "model-quota-429", connection: qA, proxy: null },
+      { provider: "groq", model: "model-b", connection: qB, proxy: null },
+    ];
+    const qBody = { model: "model-quota-429", messages: [{ role: "user", content: "hi" }] };
+    const qOpts = { combo: "quotacombo", scope: "distinct-models" as const };
+
+    askedModels.length = 0;
+    let r = await executeFallback(qTargets, qBody, "openai", qOpts);
+    check("a quota 429 still falls through", r.response.status === 200, `status=${r.response.status}`);
+    check("both members tried first", askedModels.join(",") === "model-quota-429,model-b", askedModels.join(","));
+
+    askedModels.length = 0;
+    r = await executeFallback(qTargets, qBody, "openai", qOpts);
+    check("the quota-429 member is demoted next request", askedModels[0] === "model-b", askedModels.join(","));
+
+    // A plain rate-limit 429 in a combo must NOT be remembered: the member is
+    // still tried first next time (it has only cooldown to protect it).
+    resetExhausted();
+    const rA = createConnection({
+      provider: "groq", label: "rate-a", authType: "apikey", credentials: { apiKey: "rate-a" },
+      priority: 0, models: [{ id: "model-a", name: "A" }],
+    });
+    made.push(rA.id);
+    const rateTargets = [
+      { provider: "groq", model: "model-a", connection: rA, proxy: null },
+      { provider: "groq", model: "model-b", connection: qB, proxy: null },
+    ];
+    // The fake answers 429 "Rate limit reached" for anything in mode "429".
+    mode = "429";
+    askedModels.length = 0;
+    reset(rA.id, { cooldownUntil: null, lastError: null });
+    await executeFallback(rateTargets, { model: "model-a", messages: [{ role: "user", content: "hi" }] }, "openai", { combo: "ratecombo", scope: "distinct-models" });
+    askedModels.length = 0;
+    reset(rA.id, { cooldownUntil: null, lastError: null });
+    mode = "ok";
+    await executeFallback(rateTargets, { model: "model-a", messages: [{ role: "user", content: "hi" }] }, "openai", { combo: "ratecombo", scope: "distinct-models" });
+    check("a plain rate-limit 429 is not remembered across requests", askedModels[0] === "model-a", askedModels.join(","));
+
+    resetExhausted();
+  }
+
+  /**
+   * ── A 400 about the model's own output cap falls through a combo ──────────
+   *
+   * "max_completion_tokens is limited to 32768 for <model>" is a property of
+   * that model. The next member may allow more, so the chain must advance
+   * instead of dying on the first member — the reported bug (the combo stopped
+   * at scaleaway with a 400).
+   */
+  {
+    const capA = createConnection({
+      provider: "groq", label: "cap-a", authType: "apikey", credentials: { apiKey: "cap-a" },
+      priority: 0, models: [{ id: "model-token-cap", name: "C" }],
+    });
+    const capB = createConnection({
+      provider: "groq", label: "cap-b", authType: "apikey", credentials: { apiKey: "cap-b" },
+      priority: 1, models: [{ id: "model-b", name: "B" }],
+    });
+    made.push(capA.id, capB.id);
+    askedModels.length = 0;
+    mode = "ok";
+    const result = await executeFallback(
+      [
+        { provider: "groq", model: "model-token-cap", connection: capA, proxy: null },
+        { provider: "groq", model: "model-b", connection: capB, proxy: null },
+      ],
+      { model: "model-token-cap", messages: [{ role: "user", content: "hi" }] },
+      "openai",
+      { combo: "capcombo", scope: "distinct-models" }
+    );
+    check("a per-model token-cap 400 falls through to the next member", askedModels.join(",") === "model-token-cap,model-b", askedModels.join(","));
+    check("and the next member answers", result.response.status === 200, `status=${result.response.status}`);
   }
 
   /**

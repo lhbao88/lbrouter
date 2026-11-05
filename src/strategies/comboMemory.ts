@@ -73,7 +73,23 @@ export function isPassExhausted(message: string): boolean {
 }
 
 /**
- * Remember that `target` — one member of `combo` — is out of pass.
+ * Whether an upstream answer means "this member will keep failing for a while".
+ *
+ * Two statuses earn it: a `402` whose body says the pass is used up, and a `429`
+ * whose wording says it is the *quota* (insufficient balance, exhausted plan,
+ * billing) rather than a momentary rate limit. A plain "rate limit reached" is
+ * deliberately excluded: those clear in seconds and a cooldown already covers
+ * them. `isPassExhausted` carries the phrasings; a quota-style 429 reuses it.
+ */
+export function isMemberSaturated(status: number, message: string): boolean {
+  if (status === 402) return isPassExhausted(message);
+  if (status === 429) return isPassExhausted(message);
+  return false;
+}
+
+/**
+ * Remember that `target` — one member of `combo` — cannot serve until its
+ * allowance refills (an exhausted pass, or a quota-shaped 429).
  *
  * `combo` is the combo's name; a direct (non-combo) request passes `null` and is
  * never remembered, because a direct request has no ladder to demote within.

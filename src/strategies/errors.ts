@@ -47,11 +47,20 @@ export function classifyError(
     }
   }
 
-  // Rate limit errors → long cooldown
+  /**
+   * Rate limit.
+   *
+   * Most 429s are a momentary throttle that clears within a minute, so they get
+   * a 1-minute cooldown. But some providers answer 429 for an exhausted
+   * allowance — "insufficient balance", an out-of-quota plan — which will not
+   * clear in a minute. Those get an hour, matching the `402` path, so a combo
+   * does not put the member first again the moment the minute lapses.
+   */
   if (status === 429) {
+    const quota = isPassExhausted(errorText(responseBody));
     return {
       shouldFallback: true,
-      cooldownMs: retryAfter ? 0 : 60_000, // 1 min default
+      cooldownMs: retryAfter ? 0 : quota ? 3_600_000 : 60_000,
       retryAfter,
     };
   }
@@ -248,6 +257,20 @@ function looksLikeMissingModel(responseBody?: any, headers?: Headers): boolean {
 function looksLikeContextLimit(responseBody?: any, headers?: Headers): boolean {
   const text = errorText(responseBody);
   if (!text) return false;
+  /**
+   * A per-model output cap is the other face of "this window is too small".
+   *
+   * Some upstreams reject a large `max_completion_tokens`/`max_tokens` with a
+   * 400 that names the model — "max_completion_tokens is limited to 32768 for
+   * deepseek-v4.1-flash-1017". The caller did nothing wrong and the request is
+   * valid; only *this* model's ceiling is too low, and a combo member with a
+   * larger one can serve the same request. Treated like a context limit so the
+   * chain advances instead of dying on the first member (before this, a 400
+   * with no "model not found" wording stopped the whole combo).
+   */
+  if (/(max(imum)?[_ ]?(completion[_ ]?)?tokens?)[^.]{0,60}(limit|exceed|max|at most|<=|≤)|\b(limit|maximum)\b[^.]{0,40}max(imum)?[_ ]?(completion[_ ]?)?tokens?/i.test(text)) {
+    return true;
+  }
   return (
     /context[_ ]length[_ ]exceeded|maximum context length|max(imum)?[_ ]?tokens/i.test(text) ||
     /(prompt|input|messages?|request)[^.]{0,40}(too (long|large|big)|exceed(s|ed)?)/i.test(text) ||
