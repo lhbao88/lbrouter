@@ -42,6 +42,7 @@ const SCRIPTS = [
   "verify-giftcodes",
   "verify-smtp",
   "verify-payments",
+  "verify-rewards",
   "verify-ratelimit",
   "verify-redact",
 ];

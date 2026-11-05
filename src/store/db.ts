@@ -200,6 +200,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 29");
   }
 
+  if (version < 30) {
+    console.log("Running migration 030...");
+    migration030(db);
+    db.pragma("user_version = 30");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -697,6 +703,42 @@ function migration029(db: Database.Database) {
     DROP TABLE credit_transactions;
     ALTER TABLE credit_transactions_new RENAME TO credit_transactions;
     CREATE INDEX IF NOT EXISTS idx_credit_tx_user ON credit_transactions(userId, createdAt);
+  `);
+}
+
+/**
+ * Earn-free-tokens rewards: one row per task a user was handed and the outcome
+ * of the network's callback.
+ *
+ * A row is written when the portal issues an entry link, so the session exists
+ * before any reward can arrive (the callback names it by `transaction_id`). The
+ * network then calls back with reward, and the row records what was actually
+ * granted — `rewardedUnits`, in tokens or micro-USD per the operator's setting.
+ * `txId` is the network's own transaction id and is UNIQUE per provider, which
+ * is what makes a retried or duplicated callback credit exactly once.
+ *
+ * `debug` callbacks are never written here (they test the endpoint only), and a
+ * reversal flips `status` to `reversed` and zeroes the credited amount, so the
+ * daily cap and history reflect what really stands.
+ */
+function migration030(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS reward_events (
+      id TEXT PRIMARY KEY,
+      userId TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      sessionId TEXT,
+      txId TEXT,
+      rewardUnits INTEGER NOT NULL DEFAULT 0,
+      currencyUsd REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      detail TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL,
+      rewardedAt TEXT,
+      UNIQUE(provider, txId)
+    );
+    CREATE INDEX IF NOT EXISTS idx_reward_events_user ON reward_events(userId, createdAt);
+    CREATE INDEX IF NOT EXISTS idx_reward_events_session ON reward_events(provider, sessionId);
   `);
 }
 

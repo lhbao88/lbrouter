@@ -11,6 +11,7 @@ import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
 import portal from "./api/portal.js";
 import payments from "./api/payments.js";
+import rewards from "./api/rewards.js";
 import { pruneReplayState } from "./store/replayStore.js";
 import { installBilling } from "./store/userRepos.js";
 import { pruneEmailTokens, setLowBalanceMailHook } from "./store/userRepos.js";
@@ -55,6 +56,14 @@ app.route("/v1", v1);
  * portal session. The admin's own view of payments is /api/payment-orders.
  */
 app.route("/api/payments", payments);
+
+/**
+ * Earn-free-tokens rewards, also mounted before the admin router: the portal
+ * routes use a session, and the survey network's callback is public and
+ * authenticated by its own signed hash — neither may fall through to the admin
+ * bearer check.
+ */
+app.route("/api/rewards", rewards);
 
 app.route("/api", admin);
 

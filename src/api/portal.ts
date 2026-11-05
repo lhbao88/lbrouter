@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, topupRequestsEnabled } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, topupRequestsEnabled, rewardConfig } from "../settings.js";
 import { trustProxy } from "../config.js";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -286,6 +286,9 @@ portal.get("/meta", (c) => {
       return budget ? { limit: budget.limit, period: budget.period } : null;
     })(),
     social: availableProviders(),
+    // Whether "earn free tokens by completing tasks" is on, so the landing can
+    // advertise it and the portal knows if the tab exists at all.
+    rewardsEnabled: !!rewardConfig(),
   });
 });
 

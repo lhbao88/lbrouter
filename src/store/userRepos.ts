@@ -2237,3 +2237,207 @@ export function redeemGiftCode(rawCode: string, userId: string): GiftRedeemResul
 // ────────────────────────────────────────────────────────────────────────────────
 // End gift codes
 // ────────────────────────────────────────────────────────────────────────────────
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Earn-free-tokens rewards (survey/offer network callbacks)
+// ────────────────────────────────────────────────────────────────────────────────
+
+export interface RewardEvent {
+  id: string;
+  userId: string;
+  provider: string;
+  sessionId: string | null;
+  txId: string | null;
+  /** Units granted: tokens, or micro-USD when the operator rewards credit. */
+  rewardUnits: number;
+  currencyUsd: number;
+  status: "pending" | "credited" | "reversed" | "screened";
+  detail: string;
+  createdAt: string;
+  rewardedAt: string | null;
+}
+
+function rowToRewardEvent(row: any): RewardEvent {
+  return {
+    id: row.id,
+    userId: row.userId,
+    provider: row.provider,
+    sessionId: row.sessionId ?? null,
+    txId: row.txId ?? null,
+    rewardUnits: row.rewardUnits ?? 0,
+    currencyUsd: row.currencyUsd ?? 0,
+    status: row.status,
+    detail: row.detail ?? "",
+    createdAt: row.createdAt,
+    rewardedAt: row.rewardedAt ?? null,
+  };
+}
+
+/**
+ * Open a reward session and hand back its id, before the survey wall is shown.
+ *
+ * The id is what the network echoes as `transaction_id`, and the callback finds
+ * the session by it. Writing it first means a reward that races the browser
+ * redirect still has a row to land on, and the portal can show "you have a task
+ * open" without waiting.
+ */
+export function createRewardSession(provider: string, userId: string): { id: string; sessionId: string } {
+  const id = randomBytes(8).toString("hex");
+  const sessionId = randomBytes(12).toString("hex");
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(`
+      INSERT INTO reward_events (id, userId, provider, sessionId, status, createdAt)
+      VALUES (?, ?, ?, ?, 'pending', ?)
+    `)
+    .run(id, userId, provider, sessionId, now);
+  return { id, sessionId };
+}
+
+/** The user a reward session belongs to, by the `transaction_id` the network echoes back. */
+export function getRewardSessionUserId(provider: string, sessionId: string): string | null {
+  const row = getDb()
+    .prepare("SELECT userId FROM reward_events WHERE provider = ? AND sessionId = ? LIMIT 1")
+    .get(provider, sessionId) as any;
+  return row?.userId ?? null;
+}
+
+/** Units already granted to a user from tasks since a moment — backs the daily cap. */
+export function getRewardEarnedSince(userId: string, sinceIso: string): number {
+  const row = getDb()
+    .prepare(`
+      SELECT COALESCE(SUM(rewardUnits), 0) AS units
+        FROM reward_events
+       WHERE userId = ? AND status = 'credited' AND rewardedAt >= ?
+    `)
+    .get(userId, sinceIso) as any;
+  return Number(row?.units ?? 0);
+}
+
+export interface RewardCreditInput {
+  provider: string;
+  /** The `transaction_id` the callback carried; finds the session. */
+  sessionId: string | null;
+  /** The network's own transaction id — the dedup key. */
+  txId: string;
+  /** Units to grant (tokens, or micro-USD for credit) after the operator's rate. */
+  rewardUnits: number;
+  currencyUsd: number;
+  kind: "tokens" | "credit";
+  /** A partial reward (screened out of a survey) is recorded but flagged. */
+  screened?: boolean;
+  detail?: string;
+}
+
+/** Grant a completed task's reward exactly once, or reverse one already granted. */
+export type RewardOutcome =
+  | { ok: true; credited: boolean; duplicate: boolean; userId: string; rewardUnits: number }
+  | { ok: false; error: "no_session" | "reversal_no_credit" };
+
+/**
+ * Credit a task reward once, keyed by the network's `txId`.
+ *
+ * One `reward_events` row per task, created when the session opened (`pending`,
+ * `txId` NULL). This fills that row in place: the UNIQUE(provider, txId) index
+ * makes a retried callback a no-op rather than a second grant, and a callback
+ * that names no open session is refused. A reversal flips the credited row and
+ * takes its units back; reversing something never credited is a harmless no-op.
+ */
+export function creditReward(input: RewardCreditInput): RewardOutcome {
+  const db = getDb();
+  return db.transaction(() => {
+    const userId = input.sessionId ? getRewardSessionUserId(input.provider, input.sessionId) : null;
+    if (!userId) return { ok: false as const, error: "no_session" as const };
+
+    // Already handled this exact transaction? (Another callback, or a retry.)
+    const dup = db
+      .prepare("SELECT * FROM reward_events WHERE provider = ? AND txId = ? LIMIT 1")
+      .get(input.provider, input.txId) as any;
+    if (dup) {
+      const ev = rowToRewardEvent(dup);
+      return { ok: true as const, credited: false, duplicate: true, userId: ev.userId, rewardUnits: ev.rewardUnits };
+    }
+
+    const now = new Date().toISOString();
+    const units = Math.max(0, Math.round(input.rewardUnits));
+    const status = input.screened ? "screened" : "credited";
+    const detail = (input.detail ?? "").slice(0, 300);
+
+    // The open session row for this provider+session, not yet rewarded.
+    const sessionRow = db
+      .prepare("SELECT id FROM reward_events WHERE provider = ? AND sessionId = ? AND txId IS NULL LIMIT 1")
+      .get(input.provider, input.sessionId) as any;
+
+    if (sessionRow) {
+      db.prepare(`
+        UPDATE reward_events SET txId = ?, rewardUnits = ?, currencyUsd = ?, status = ?, detail = ?, rewardedAt = ?
+         WHERE id = ?
+      `).run(input.txId, units, input.currencyUsd, status, detail, now, sessionRow.id);
+    } else {
+      // No open session (e.g. a reward the user earned before we tracked the
+      // session); record it against the user so the books and cap still see it.
+      db.prepare(`
+        INSERT INTO reward_events (id, userId, provider, sessionId, txId, rewardUnits, currencyUsd, status, detail, createdAt, rewardedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(randomBytes(8).toString("hex"), userId, input.provider, input.sessionId, input.txId, units, input.currencyUsd, status, detail, now, now);
+    }
+
+    if (units > 0 && !input.screened) {
+      if (input.kind === "credit") {
+        adjustWallet(userId, units, "topup", `reward:${input.provider}:${input.txId}`);
+      } else {
+        db.prepare("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
+          .run(units, now, userId);
+      }
+    }
+    return { ok: true as const, credited: units > 0 && !input.screened, duplicate: false, userId, rewardUnits: units };
+  })();
+}
+
+/** Take back a task reward the network reversed. Returns the units debited (0 if none stood). */
+export function reverseReward(provider: string, txId: string, reason: string): { ok: boolean; userId: string | null; debited: number } {
+  const db = getDb();
+  return db.transaction(() => {
+    const row = db
+      .prepare("SELECT * FROM reward_events WHERE provider = ? AND txId = ? LIMIT 1")
+      .get(provider, txId) as any;
+    if (!row) return { ok: false, userId: null, debited: 0 };
+    const ev = rowToRewardEvent(row);
+    if (ev.status !== "credited") return { ok: true, userId: ev.userId, debited: 0 };
+
+    const now = new Date().toISOString();
+    db.prepare("UPDATE reward_events SET status = 'reversed', detail = ? WHERE id = ?")
+      .run(reason.slice(0, 300), ev.id);
+    const units = ev.rewardUnits;
+    if (units > 0) {
+      // Tokens live as a running total; a credit reward was a wallet top-up. Take
+      // back what stands, clamped at zero, the same discipline every debit uses.
+      const user = getUserById(ev.userId);
+      if (user) {
+        const granted = Math.max(0, user.giftTokensGranted - units);
+        db.prepare("UPDATE users SET giftTokensGranted = ?, updatedAt = ? WHERE id = ?").run(granted, now, ev.userId);
+      }
+      adjustWallet(ev.userId, -units, "adjustment", `reward-reversal:${provider}:${txId}`);
+    }
+    return { ok: true, userId: ev.userId, debited: units };
+  })();
+}
+
+/** A user's own task history, newest first, for the portal. */
+export function getRewardEvents(userId: string, limit = 30): RewardEvent[] {
+  const safe = Number.isFinite(limit) && limit > 0 ? Math.min(200, Math.floor(limit)) : 30;
+  return (
+    getDb()
+      .prepare("SELECT * FROM reward_events WHERE userId = ? ORDER BY createdAt DESC, rowid DESC LIMIT ?")
+      .all(userId, safe) as any[]
+  ).map(rowToRewardEvent);
+}
+
+/** Every task outcome across the install, newest first, for the admin view. */
+export function getAllRewardEvents(limit = 200): RewardEvent[] {
+  return (
+    getDb()
+      .prepare("SELECT * FROM reward_events ORDER BY createdAt DESC, rowid DESC LIMIT ?")
+      .all(limit) as any[]
+  ).map(rowToRewardEvent);
+}

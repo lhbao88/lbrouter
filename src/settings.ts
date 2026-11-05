@@ -445,6 +445,91 @@ export const SETTING_DEFS: SettingDef[] = [
     secret: true,
     group: "Payments",
   },
+  // ── Rewards (earn free tokens by completing surveys) ────────────────────────
+  // A survey/offer network (TheoremReach) hosts the tasks; it calls back to this
+  // server, signed, when a user completes one, and this server credits the user.
+  // Everything is off until `rewardProvider` is set and the keys are filled in,
+  // so an install that never configures it behaves exactly as before.
+  {
+    key: "rewardProvider",
+    label: "Reward network",
+    help: "Turn on 'earn free tokens' by completing surveys. TheoremReach is the only network wired up. Off means the portal shows no rewards tab.",
+    type: "select",
+    default: "off",
+    options: [
+      { value: "off", label: "Off" },
+      { value: "theoremreach", label: "TheoremReach" },
+    ],
+    group: "Rewards",
+  },
+  {
+    key: "rewardKind",
+    label: "Reward type",
+    help: "What a completed task grants. Tokens extend the free-model allowance (like a gift code); credit adds wallet balance spendable on any paid model.",
+    type: "select",
+    default: "tokens",
+    options: [
+      { value: "tokens", label: "Free-model tokens" },
+      { value: "credit", label: "Wallet credit" },
+    ],
+    group: "Rewards",
+  },
+  {
+    key: "rewardExchangeRate",
+    label: "Exchange rate (units per $1)",
+    help: "How many of your units one US dollar earned from a task turns into. The survey network sends US dollars; this server multiplies by this rate. TheoremReach requires at least 10.",
+    type: "number",
+    default: 1000000,
+    min: 10,
+    max: 1000000000,
+    group: "Rewards",
+  },
+  {
+    key: "rewardCurrencyName",
+    label: "Currency name (singular)",
+    help: "The unit shown to the user in the survey wall, e.g. 'token'. Must match the singular/plural set on your network app.",
+    type: "string",
+    default: "token",
+    placeholder: "token",
+    group: "Rewards",
+  },
+  {
+    key: "rewardDailyTokenCap",
+    label: "Daily reward cap",
+    help: "Most units (tokens, or USD-cents when the type is credit) one account may earn from tasks in a day. 0 means no cap. A cap keeps the free-token cost of a task from outrunning what the task pays back.",
+    type: "number",
+    default: 0,
+    min: 0,
+    max: 1000000000,
+    group: "Rewards",
+  },
+  {
+    key: "theoremReachApiKey",
+    label: "TheoremReach API key",
+    help: "From theoremreach.com/developer/apps. Goes in the offerwall entry link so TheoremReach knows the app.",
+    type: "string",
+    default: "",
+    secret: true,
+    group: "Rewards",
+  },
+  {
+    key: "theoremReachSecret",
+    label: "TheoremReach secret key",
+    help: "The app's secret, shown in the TheoremReach dashboard. Signs the entry link and verifies every reward callback — without it a callback cannot be trusted and no credit is given.",
+    type: "string",
+    default: "",
+    secret: true,
+    group: "Rewards",
+  },
+  {
+    key: "theoremReachPartnerId",
+    label: "TheoremReach partner ID",
+    help: "Your publisher/partner ID from the TheoremReach dashboard. Required on the entry link.",
+    type: "string",
+    default: "",
+    group: "Rewards",
+  },
+
   // ── Email (SMTP) ────────────────────────────────────────────────────────────
   {
     key: "smtpHost",
@@ -581,6 +666,14 @@ export interface Settings {
   stripeWebhookSecret: string;
   paymentCreditPacks: string;
   paymentDepositBonus: string;
+  rewardProvider: string;
+  rewardKind: string;
+  rewardExchangeRate: number;
+  rewardCurrencyName: string;
+  rewardDailyTokenCap: number;
+  theoremReachApiKey: string;
+  theoremReachSecret: string;
+  theoremReachPartnerId: string;
 }
 
 /**
@@ -726,6 +819,14 @@ export function getSettings(): Settings {
     stripeWebhookSecret: readString("stripeWebhookSecret", process.env.STRIPE_WEBHOOK_SECRET),
     paymentCreditPacks: readString("paymentCreditPacks", process.env.PAYMENT_CREDIT_PACKS),
     paymentDepositBonus: readString("paymentDepositBonus", process.env.PAYMENT_DEPOSIT_BONUS),
+    rewardProvider: readSelect("rewardProvider", process.env.REWARD_PROVIDER === "theoremreach" ? "theoremreach" : ""),
+    rewardKind: readSelect("rewardKind", process.env.REWARD_KIND === "credit" ? "credit" : ""),
+    rewardExchangeRate: readNumber("rewardExchangeRate"),
+    rewardCurrencyName: readString("rewardCurrencyName", process.env.REWARD_CURRENCY_NAME),
+    rewardDailyTokenCap: readNumber("rewardDailyTokenCap"),
+    theoremReachApiKey: readString("theoremReachApiKey", process.env.THEOREMREACH_API_KEY),
+    theoremReachSecret: readString("theoremReachSecret", process.env.THEOREMREACH_SECRET),
+    theoremReachPartnerId: readString("theoremReachPartnerId", process.env.THEOREMREACH_PARTNER_ID),
   };
 
   cache = { value, at: Date.now() };
@@ -869,6 +970,39 @@ export function freeTokenBudget(): { limit: number; period: FreeTokenPeriod } | 
     ? s.freeTokenPeriod
     : "lifetime";
   return { limit: s.freeTokenLimit, period };
+}
+
+/**
+ * The earn-free-tokens configuration, or null when rewards are off.
+ *
+ * Off unless a provider is chosen AND its API key and secret are both set — an
+ * install that turned the tab on but has not pasted credentials must not offer a
+ * wall that would never credit. The exchange rate and currency name are only
+ * meaningful alongside a provider.
+ */
+export function rewardConfig(): {
+  provider: "theoremreach";
+  kind: "tokens" | "credit";
+  exchangeRate: number;
+  currencyName: string;
+  dailyCap: number;
+  apiKey: string;
+  secret: string;
+  partnerId: string;
+} | null {
+  const s = getSettings();
+  if (s.rewardProvider !== "theoremreach") return null;
+  if (!s.theoremReachApiKey || !s.theoremReachSecret) return null;
+  return {
+    provider: "theoremreach",
+    kind: s.rewardKind === "credit" ? "credit" : "tokens",
+    exchangeRate: s.rewardExchangeRate > 0 ? s.rewardExchangeRate : 1_000_000,
+    currencyName: (s.rewardCurrencyName || "token").trim() || "token",
+    dailyCap: Math.max(0, Math.round(s.rewardDailyTokenCap || 0)),
+    apiKey: s.theoremReachApiKey,
+    secret: s.theoremReachSecret,
+    partnerId: s.theoremReachPartnerId || "",
+  };
 }
 
 /**

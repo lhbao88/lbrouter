@@ -1125,7 +1125,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
 let currentView = "overview";
 
 /** Every view the rail offers, so a stale or hand-typed hash cannot reach one. */
-const VIEWS = ["overview", "keys", "catalog", "playground", "usage", "wallet", "gift", "referral", "settings"];
+const VIEWS = ["overview", "keys", "catalog", "playground", "usage", "wallet", "gift", "referral", "rewards", "settings"];
 
 /** The view a hash names, or "overview" when it names nothing usable. */
 function viewFromHash() {
@@ -1189,6 +1189,8 @@ async function bootApp() {
   renderRailUser();
   // Show the Referral tab only when the program is on for this user.
   await refreshReferralNav();
+  // Same for the "Earn tokens" tab: only when the operator has rewards on.
+  await refreshRewardsNav();
   // The rail's balance strip; not awaited, so the tab paints without waiting on
   // chrome that can arrive a moment later.
   refreshRailSummary();
@@ -1208,6 +1210,18 @@ async function refreshReferralNav() {
   nav.hidden = !state.referral?.enabled;
 }
 
+/** Reveal the "Earn tokens" nav item only when the operator has rewards configured. */
+async function refreshRewardsNav() {
+  const nav = document.getElementById("navRewards");
+  if (!nav) return;
+  try {
+    state.rewards = await rewardsApi("GET", "/config");
+  } catch {
+    state.rewards = { enabled: false };
+  }
+  nav.hidden = !state.rewards?.enabled;
+}
+
 function renderRailUser() {
   $("#railUser").textContent = state.me?.email || state.me?.displayName || "Signed in";
 }
@@ -1225,6 +1239,7 @@ async function renderView(view) {
     else if (view === "wallet") await renderWallet(target);
     else if (view === "gift") await renderGift(target);
     else if (view === "referral") await renderReferral(target);
+    else if (view === "rewards") await renderRewards(target);
     else if (view === "settings") await renderSettings(target);
   } catch (err) {
     target.innerHTML = errorState(err, view);
@@ -2542,6 +2557,26 @@ async function paymentApi(method, path, body) {
 }
 
 /**
+ * A call to the rewards routes (`/api/rewards`, beside `/api/portal`). Same
+ * shape as the portal `api()` — resolves to the parsed body or throws — but
+ * against the rewards prefix, so the render code reads the same either way.
+ */
+async function rewardsApi(method, path, body) {
+  const headers = {};
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch(`/api/rewards${path}`, {
+    method,
+    headers,
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status}).`);
+  return data;
+}
+
+/**
  * What this install can take money with, loaded at boot. An install with no
  * provider configured answers `{ enabled: false }`, and the portal behaves
  * exactly as it did before online payments existed.
@@ -2961,6 +2996,97 @@ async function renderReferral(target) {
     </div>
   `;
 }
+
+// ── Earn free tokens (survey / offer wall) ─────────────────────────────────
+
+/**
+ * The "Earn tokens" tab: a button that opens the survey wall, and the history
+ * of tasks and what each paid. The wall lives on the network's site; this page
+ * only opens a signed session and reports the outcome the callback recorded.
+ *
+ * Nothing here credits anyone — the reward arrives by the network's
+ * server-to-server callback, which is why the history can lag a moment behind
+ * "task complete" in the wall.
+ */
+async function renderRewards(target) {
+  const [cfg, history] = await Promise.all([
+    rewardsApi("GET", "/config").catch(() => ({ enabled: false })),
+    rewardsApi("GET", "/history").catch(() => ({ events: [], kind: "tokens" })),
+  ]);
+  if (!cfg?.enabled) {
+    target.innerHTML = `<div class="view-head"><h2>Earn free tokens</h2></div>
+      <div class="empty-state"><h3>Not available</h3><p>Earning tokens by completing tasks is not enabled on this gateway.</p></div>`;
+    return;
+  }
+
+  const unit = cfg.currencyName || "token";
+  const isCredit = cfg.kind === "credit";
+  const fmt = (units) => isCredit ? usd(units / 1e6) : `${num(units)} ${unit}${units === 1 ? "" : "s"}`;
+
+  const statusLabel = {
+    pending: '<span class="pill muted">In progress</span>',
+    credited: '<span class="pill paid">Paid</span>',
+    screened: '<span class="pill free">Screened</span>',
+    reversed: '<span class="pill muted">Reversed</span>',
+  };
+  const events = (history.events || []).filter((e) => e.status !== "pending" || true);
+  const rows = events.length
+    ? events.map((e) => `
+        <tr>
+          <td>${relTime(e.rewardedAt || e.createdAt)}</td>
+          <td>${statusLabel[e.status] || esc(e.status)}</td>
+          <td class="num">${e.status === "credited" || e.status === "reversed" ? (e.status === "reversed" ? "−" : "+") + fmt(e.rewardUnits) : "—"}</td>
+          <td class="muted">${esc(e.detail || "")}</td>
+        </tr>`).join("")
+    : `<tr><td colspan="4" class="muted" style="text-align:center;padding:2rem">No tasks yet. Open the wall to start earning.</td></tr>`;
+
+  const capLine = cfg.dailyCap > 0
+    ? `<span>Daily limit · ${fmt(cfg.dailyCap)}</span>`
+    : "";
+
+  target.innerHTML = `
+    <div class="view-head"><h2>Earn free tokens</h2><p>Complete surveys and offers to earn ${isCredit ? "wallet credit" : `free-model ${unit}s`} — no payment needed.</p></div>
+
+    <div class="hero">
+      <p class="hero-label">Complete tasks, earn ${unit}s</p>
+      <div class="hero-meta" style="margin-top:.4rem">
+        <span>Each completed survey or offer pays into your ${isCredit ? "wallet" : "free-model allowance"}.</span>
+        ${capLine}
+        <span class="hero-actions"><button class="btn btn-primary btn-sm" onclick="openRewardWall()">Open tasks</button></span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">Your task history</div>
+      <table class="tbl"><thead><tr><th>When</th><th>Status</th><th class="num">Earned</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table>
+    </div>
+  `;
+}
+
+/**
+ * Open a wall session and send the user to the network's survey wall.
+ *
+ * The tab is opened synchronously (inside the click) so a popup blocker lets it
+ * through, then pointed at the signed link once the session comes back. If the
+ * tab was blocked, the same tab navigates instead.
+ */
+window.openRewardWall = async function () {
+  const tab = window.open("", "_blank");
+  try {
+    const res = await rewardsApi("POST", "/start", {});
+    if (!res?.url) throw new Error("Could not open the tasks page.");
+    if (tab) {
+      try { tab.opener = null; } catch { /* some browsers refuse; harmless */ }
+      tab.location.href = res.url;
+      toast("Tasks opened in a new tab. Rewards arrive automatically when you finish one.");
+    } else {
+      location.href = res.url;
+    }
+  } catch (err) {
+    if (tab) tab.close();
+    toast(err.message, true);
+  }
+};
 
 window.copyReferral = async function () {
   const link = document.getElementById("refLink")?.value;

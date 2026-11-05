@@ -82,10 +82,12 @@ import {
   getGiftCode,
   setGiftCodeEnabled,
   getGiftRedemptions,
+  getAllRewardEvents,
 } from "../store/userRepos.js";
 import { sendTest, sendTopupResolved, sendBroadcast } from "../services/mailer.js";
 import { allPaymentProviders } from "../payments/index.js";
 import { webhookUrl } from "../payments/http.js";
+import { rewardConfig } from "../settings.js";
 
 const admin = new Hono();
 
@@ -2260,6 +2262,41 @@ admin.get("/payment-orders", (c) => {
       };
     }),
     events: getRecentPaymentEvents(50),
+  });
+});
+
+/**
+ * Earn-free-tokens status and history: whether rewards are configured, the
+ * callback URL to register at the network, and every task outcome across the
+ * install. Read-only — the reward flow writes its own rows when the network
+ * calls back.
+ */
+admin.get("/reward-events", (c) => {
+  const cfg = rewardConfig();
+  const base = (c.req.header("x-forwarded-host") ? `${c.req.header("x-forwarded-proto") || "https"}://${c.req.header("x-forwarded-host")}` : new URL(c.req.url).origin);
+  return c.json({
+    enabled: !!cfg,
+    provider: cfg?.provider ?? null,
+    kind: cfg?.kind ?? null,
+    exchangeRate: cfg?.exchangeRate ?? null,
+    currencyName: cfg?.currencyName ?? null,
+    dailyCap: cfg?.dailyCap ?? 0,
+    callbackUrl: cfg ? `${base}/api/rewards/callback/theoremreach` : null,
+    events: getAllRewardEvents(200).map((e) => {
+      const user = getUserById(e.userId);
+      return {
+        id: e.id,
+        userEmail: user?.email ?? null,
+        userName: user?.displayName ?? null,
+        status: e.status,
+        rewardUnits: e.rewardUnits,
+        currencyUsd: e.currencyUsd,
+        txId: e.txId,
+        detail: e.detail,
+        createdAt: e.createdAt,
+        rewardedAt: e.rewardedAt,
+      };
+    }),
   });
 });
 
