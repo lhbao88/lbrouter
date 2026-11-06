@@ -82,6 +82,10 @@
     "Not available": "不可用",
     "Earning tokens by completing tasks is not enabled on this gateway.":
       "此网关未开启通过完成任务赚取令牌。",
+    "Complete short surveys and offers — no payment needed.": "完成简短的问卷和任务 —— 无需付费。",
+    "Complete short surveys and offers to top up your free-model allowance — no card, no payment.":
+      "完成简短的问卷和任务，即可增加你的免费模型额度 —— 无需银行卡，无需付费。",
+    "Start earning": "开始赚取",
     "Account": "账户",
     "Settings": "设置",
     "Credit": "余额",
@@ -1309,6 +1313,10 @@
     "Not available": "Không khả dụng",
     "Earning tokens by completing tasks is not enabled on this gateway.":
       "Cổng này chưa bật tính năng kiếm token bằng nhiệm vụ.",
+    "Complete short surveys and offers — no payment needed.": "Hoàn thành khảo sát và nhiệm vụ ngắn — không cần nạp tiền.",
+    "Complete short surveys and offers to top up your free-model allowance — no card, no payment.":
+      "Hoàn thành khảo sát và nhiệm vụ ngắn để tăng hạn mức token miễn phí — không cần thẻ, không cần nạp tiền.",
+    "Start earning": "Bắt đầu kiếm",
     "Account": "Tài khoản",
     "Settings": "Cài đặt",
     "Credit": "Số dư",

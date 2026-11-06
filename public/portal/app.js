@@ -160,6 +160,18 @@ async function loadMeta() {
   updateAsideCode();
   applyBrand();
   renderFreeAllowance();
+  renderEarnTokens();
+}
+
+/**
+ * Advertise the rewarded-task ("earn free tokens") feature on the landing,
+ * but only when the operator has turned it on — otherwise the section stays
+ * hidden rather than dangling a dead promise. The flag comes from /meta.
+ */
+function renderEarnTokens() {
+  const section = document.getElementById("earnTokens");
+  if (!section) return;
+  section.hidden = !state.meta?.rewardsEnabled;
 }
 
 /**
@@ -1385,6 +1397,31 @@ function bonusBanner() {
     </div>`;
 }
 
+/**
+ * The "earn free tokens" promo strip, shown on the Overview when the operator
+ * has rewards enabled. Distinct from the bonus strip: this is about earning
+ * tokens by completing tasks, not about topping up. Returns "" when off.
+ */
+function earnTokensBanner() {
+  if (!state.meta?.rewardsEnabled) return "";
+  const unit = state.rewards?.currencyName || "token";
+  return `
+    <div class="promo-banner promo-earn" role="note">
+      <div class="promo-badge">+${esc(unit)}s</div>
+      <div class="promo-body">
+        <div class="promo-title">Earn free tokens</div>
+        <div class="promo-text">Complete short surveys and offers — no payment needed.</div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="goRewards()">Earn tokens</button>
+    </div>`;
+}
+
+/** Jump to the Earn tokens tab, keeping the URL hash in step (as a nav click does). */
+window.goRewards = function () {
+  if (location.hash === "#rewards") switchView("rewards");
+  else location.hash = "rewards";
+};
+
 async function renderOverview(target) {
   // One round trip for the figures the rail and this page share; /me supplies
   // the account and its labelled lifetime totals. Payment options are re-read
@@ -1461,6 +1498,7 @@ async function renderOverview(target) {
     </div>
 
     ${bonusBanner()}
+    ${earnTokensBanner()}
 
     <div class="hero">
       <p class="hero-label">Credit balance</p>

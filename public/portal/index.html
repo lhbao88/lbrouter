@@ -147,6 +147,21 @@
     </div>
   </section>
 
+  <!-- Rewarded tasks: shown only when the operator has enabled "earn tokens"
+       (a survey wall). Hidden otherwise so the landing never promises it. -->
+  <section class="landing-section landing-free" id="earnTokens" hidden>
+    <div class="free-allowance">
+      <div class="free-allowance-badge" id="earnTokensBadge">+Tokens</div>
+      <div class="free-allowance-body">
+        <h2 class="free-allowance-title" id="earnTokensTitle">Earn free tokens</h2>
+        <p class="free-allowance-sub" id="earnTokensSub">
+          Complete short surveys and offers to top up your free-model allowance — no card, no payment.
+        </p>
+      </div>
+      <button class="btn btn-primary" onclick="showAuth('register')">Start earning</button>
+    </div>
+  </section>
+
   <section class="landing-stats" id="landingStats">
     <div class="stat-cell"><b data-count="0" id="statModels">0</b><span id="statModelsLabel">Models published</span></div>
     <div class="stat-cell"><b data-count="0" id="statPaid">0</b><span id="statPaidLabel">Paid models</span></div>
