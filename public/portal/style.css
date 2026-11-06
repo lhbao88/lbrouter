@@ -935,6 +935,8 @@ a, .linklike {
 }
 .auth-consent input { width: auto; margin-top: 0.15rem; accent-color: var(--signal); cursor: pointer; flex: none; }
 .auth-consent a { color: var(--signal); text-decoration: underline; }
+.auth-turnstile { display: flex; justify-content: center; }
+.auth-turnstile[hidden] { display: none; }
 .auth-forgot { font-size: 13px; }
 .auth-referral {
   font-size: 13px; color: var(--signal);

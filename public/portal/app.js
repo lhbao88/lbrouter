@@ -977,7 +977,72 @@ function setAuthMode(mode) {
   // A referral note appears on the register view when a code is in hand.
   const refNote = document.getElementById("authReferral");
   if (refNote) refNote.hidden = !(register && state.pendingReferral && state.meta?.referralEnabled);
+  // Turnstile is shown only on the register view, and only when the operator has
+  // configured a site key. It renders lazily on first reveal.
+  if (register) renderTurnstile(); else hideTurnstile();
   $("#authError").textContent = "";
+}
+
+// ── Turnstile (Cloudflare bot check on sign-up) ──────────────────────────────
+// Loaded only when /meta supplies a site key, so a deployment without it pays
+// nothing. The token is read on submit and reset after a failure (tokens are
+// single-use). `turnstileToken` holds the last solved value.
+let turnstileToken = null;
+let turnstileWidgetId = null;
+let turnstileLoading = null;
+
+function turnstileSiteKey() {
+  return state.meta?.turnstileSiteKey || "";
+}
+
+function loadTurnstileScript() {
+  if (window.turnstile) return Promise.resolve();
+  if (turnstileLoading) return turnstileLoading;
+  turnstileLoading = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    s.async = true;
+    s.defer = true;
+    s.onload = () => resolve();
+    s.onerror = () => { turnstileLoading = null; reject(new Error("Could not load the verification challenge.")); };
+    document.head.appendChild(s);
+  });
+  return turnstileLoading;
+}
+
+async function renderTurnstile() {
+  const wrap = document.getElementById("turnstileWrap");
+  if (!wrap || !turnstileSiteKey()) return;
+  wrap.hidden = false;
+  if (turnstileWidgetId !== null) return; // already rendered
+  try {
+    await loadTurnstileScript();
+  } catch (e) {
+    $("#authError").textContent = e.message;
+    return;
+  }
+  const el = document.getElementById("turnstileWidget");
+  if (!el || !window.turnstile) return;
+  el.innerHTML = "";
+  turnstileWidgetId = window.turnstile.render(el, {
+    sitekey: turnstileSiteKey(),
+    callback: (token) => { turnstileToken = token; },
+    "expired-callback": () => { turnstileToken = null; },
+    "error-callback": () => { turnstileToken = null; },
+  });
+}
+
+function hideTurnstile() {
+  const wrap = document.getElementById("turnstileWrap");
+  if (wrap) wrap.hidden = true;
+}
+
+/** Reset the widget so a failed sign-up can be retried (tokens are single-use). */
+function resetTurnstile() {
+  turnstileToken = null;
+  if (window.turnstile && turnstileWidgetId !== null) {
+    try { window.turnstile.reset(turnstileWidgetId); } catch { /* widget gone */ }
+  }
 }
 
 $("#authToggle").addEventListener("click", () => {
@@ -1005,9 +1070,14 @@ $("#authForm").addEventListener("submit", async (e) => {
       $("#authError").textContent = "Please agree to the Terms of Service and Privacy Policy to create an account.";
       return;
     }
+    // When Turnstile is on, the widget must have produced a token before we send.
+    if (state.authMode === "register" && turnstileSiteKey() && !turnstileToken) {
+      $("#authError").textContent = "Please complete the verification challenge.";
+      return;
+    }
     const path = state.authMode === "register" ? "/register" : "/login";
     const body = state.authMode === "register"
-      ? { email, password, displayName, referralCode: state.pendingReferral || undefined, locale: window.I18N ? I18N.lang() : undefined }
+      ? { email, password, displayName, referralCode: state.pendingReferral || undefined, locale: window.I18N ? I18N.lang() : undefined, turnstileToken: turnstileToken || undefined }
       : { email, password };
     const data = await api("POST", path, body, false);
     // The server asks for a code when email verification is required.
@@ -1022,6 +1092,8 @@ $("#authForm").addEventListener("submit", async (e) => {
     // The server refused because sign-ups were closed after the page loaded:
     // explain with the modal instead of a bare inline error.
     if (err.registrationDisabled) { showRegistrationClosed(); return; }
+    // A rejected Turnstile token is single-use: reset so the user can retry.
+    if (state.authMode === "register") resetTurnstile();
     $("#authError").textContent = err.message;
   }
 });

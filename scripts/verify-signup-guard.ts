@@ -1,0 +1,233 @@
+/**
+ * Regressions for the sign-up anti-abuse layers: disposable-email blocking, the
+ * operator's own blocked-domain list, the per-user API-key cap, the durable
+ * per-IP daily sign-up cap, the admin bulk/purge routes, and the Turnstile gate
+ * (with Cloudflare stubbed, so the run stays offline).
+ *
+ * Runs against a throwaway database, like verify-portal.ts. The in-memory rate
+ * limiter is disabled so the scripts that register many accounts from one IP are
+ * not throttled — the durable IP cap under test is checked explicitly and is
+ * independent of it.
+ */
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const TEMP_DATA_DIR = mkdtempSync(join(tmpdir(), "brouter-signup-"));
+process.env.DATA_DIR = TEMP_DATA_DIR;
+process.env.ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "test-admin-pw";
+process.env.RATE_LIMIT_DISABLED = "1";
+process.env.TRUST_PROXY = "1";
+
+const { config } = await import("../src/config.js");
+const { app } = await import("../src/index.js");
+const userRepos = await import("../src/store/userRepos.js");
+const repos = await import("../src/store/repos.js");
+const settings = await import("../src/settings.js");
+const { isDisposableEmail } = await import("../src/auth/disposableEmail.js");
+const { getDb, closeDb } = await import("../src/store/db.js");
+
+let pass = 0;
+let fail = 0;
+function check(label: string, cond: boolean, detail = "") {
+  if (cond) {
+    pass++;
+    console.log(`PASS  ${label}${detail ? ` — ${detail}` : ""}`);
+  } else {
+    fail++;
+    console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+type JsonResponse = Omit<Response, "json"> & { json(): Promise<any> };
+const ADMIN = { Authorization: `Bearer ${config.ADMIN_PASSWORD}`, "Content-Type": "application/json" };
+
+// A distinct client IP per call, so tests that rely on the per-IP cap can opt in
+// or out by choosing whether to reuse one. Default XFF is a fixed test address.
+function portalReq(path: string, init: RequestInit = {}, token?: string, ip = "203.0.113.7"): Promise<JsonResponse> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", "X-Forwarded-For": ip, ...(init.headers as any) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return app.request(`/api/portal${path}`, { ...init, headers }) as Promise<JsonResponse>;
+}
+function adminReq(path: string, init: RequestInit = {}): Promise<JsonResponse> {
+  return app.request(`/api${path}`, { ...init, headers: { ...ADMIN, ...(init.headers as any) } }) as Promise<JsonResponse>;
+}
+
+userRepos.installBilling();
+
+const password = "password123";
+let regSeq = 0;
+function uniqEmail(domain = "example.com") {
+  regSeq++;
+  return `user${regSeq}-${Date.now()}@${domain}`;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 1. Disposable-email detection (unit)
+// ────────────────────────────────────────────────────────────────────────────────
+
+check("guerrillamailblock.com is disposable", isDisposableEmail("a@guerrillamailblock.com"));
+check("sharklasers.com is disposable", isDisposableEmail("a@sharklasers.com"));
+check("mailinator is disposable", isDisposableEmail("a@mailinator.com"));
+check("a new domain in the mailinator family is caught by keyword", isDisposableEmail("a@mailinator9.example"));
+check("a normal address is not disposable", !isDisposableEmail("ada@example.com"));
+check("a normal address with a similar-looking name is not disposable", !isDisposableEmail("ada@mail.example.com"));
+check("an extra domain is honoured", isDisposableEmail("a@my-junk.com", ["my-junk.com"]));
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 2. Disposable email is refused at /register
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  const res = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail("guerrillamailblock.com"), password }) });
+  check("register refuses a disposable email (400)", res.status === 400, `got ${res.status}`);
+}
+
+// Operator's own blocked-domain list.
+{
+  await settings.updateSetting("blockedEmailDomains", "my-spam.com, toss-me.org");
+  const blocked = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail("my-spam.com"), password }) });
+  check("register refuses an operator-blocked domain (400)", blocked.status === 400, `got ${blocked.status}`);
+  const ok = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail("example.com"), password }) });
+  check("a normal address still registers (201)", ok.status === 201, `got ${ok.status}`);
+  await settings.updateSetting("blockedEmailDomains", "");
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 3. Per-user API-key cap
+// ────────────────────────────────────────────────────────────────────────────────
+
+let cappedToken = "";
+{
+  await settings.updateSetting("maxKeysPerUser", 2);
+  const reg = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail(), password }) })).json();
+  cappedToken = reg.token;
+  const k1 = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "k1" }) }, cappedToken);
+  const k2 = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "k2" }) }, cappedToken);
+  const k3 = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "k3" }) }, cappedToken);
+  check("key 1 is created", k1.status === 201, `got ${k1.status}`);
+  check("key 2 is created", k2.status === 201, `got ${k2.status}`);
+  check("key 3 is refused at the cap (409)", k3.status === 409, `got ${k3.status}`);
+  await settings.updateSetting("maxKeysPerUser", 0);
+  const k4 = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "k4" }) }, cappedToken);
+  check("raising the cap to 0 (unlimited) lets key 4 through", k4.status === 201, `got ${k4.status}`);
+  await settings.updateSetting("maxKeysPerUser", 5);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 4. Durable per-IP daily sign-up cap
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  await settings.updateSetting("maxSignupsPerIpPerDay", 3);
+  const ip = "198.51.100.42";
+  const statuses: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const r = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail(), password }) }, undefined, ip);
+    statuses.push(r.status);
+  }
+  check("first 3 sign-ups from one IP succeed", statuses.slice(0, 3).every((s) => s === 201), statuses.join(","));
+  check("the 4th sign-up from the same IP is capped (429)", statuses[3] === 429, `got ${statuses[3]}`);
+  const otherIp = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail(), password }) }, undefined, "198.51.100.99");
+  check("a different IP is still allowed", otherIp.status === 201, `got ${otherIp.status}`);
+  await settings.updateSetting("maxSignupsPerIpPerDay", 0);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 5. Admin bulk + purge operations
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  // Seed three clean accounts to bulk-disable.
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await (await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail(), password }) }, undefined, `10.1.0.${i + 1}`)).json();
+    ids.push(r.user.id);
+  }
+  const dis = await (await adminReq("/users/bulk-disable", { method: "POST", body: JSON.stringify({ ids }) })).json();
+  check("bulk-disable disables all three", dis.disabled === 3, JSON.stringify(dis));
+  check("disabled accounts show disabled=true", ids.every((id) => userRepos.getUserById(id)?.disabled));
+
+  const del = await (await adminReq("/users/bulk-delete", { method: "POST", body: JSON.stringify({ ids }) })).json();
+  check("bulk-delete removes all three", del.deleted === 3, JSON.stringify(del));
+  check("deleted accounts are gone", ids.every((id) => userRepos.getUserById(id) === null));
+
+  // Deletion must clear dependent rows too.
+  const db = getDb();
+  const leftoverKeys = db.prepare("SELECT COUNT(*) AS n FROM api_keys WHERE userId = ?").get(ids[0]) as any;
+  const leftoverWallet = db.prepare("SELECT COUNT(*) AS n FROM wallets WHERE userId = ?").get(ids[0]) as any;
+  check("a deleted account leaves no keys", leftoverKeys.n === 0);
+  check("a deleted account leaves no wallet", leftoverWallet.n === 0);
+
+  // The last admin can never be deleted. Seed one directly (start() is not run
+  // here, so the bootstrap admin does not exist in this throwaway DB).
+  const seededAdmin = userRepos.createUser({ email: `admin-${Date.now()}@example.com`, role: "admin", emailVerified: true });
+  const adminId = seededAdmin.id;
+  const delAdmin = await (await adminReq("/users/bulk-delete", { method: "POST", body: JSON.stringify({ ids: [adminId] }) })).json();
+  check("bulk-delete refuses the last admin", delAdmin.deleted === 0 && delAdmin.skipped.includes(adminId), JSON.stringify(delAdmin));
+  check("the admin still exists after the refused delete", userRepos.getUserById(adminId) !== null);
+
+  // purge-spam: a disposable-email account seeded directly (register would refuse
+  // it) is found by a dry run and deleted by a real run.
+  const spam = userRepos.createUser({ email: `spam-${Date.now()}@guerrillamailblock.com`, emailVerified: false });
+  const dry = await (await adminReq("/users/purge-spam?dryRun=1", { method: "POST" })).json();
+  check("purge-spam dry run lists the disposable account", dry.count >= 1 && dry.users.some((u: any) => u.id === spam.id), JSON.stringify(dry.users?.length));
+  check("purge-spam dry run does not delete", userRepos.getUserById(spam.id) !== null);
+  const run = await (await adminReq("/users/purge-spam", { method: "POST" })).json();
+  check("purge-spam deletes the disposable account", run.deleted >= 1 && userRepos.getUserById(spam.id) === null, JSON.stringify(run));
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 6. Turnstile gate (Cloudflare stubbed — offline)
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  await settings.updateSetting("turnstileSiteKey", "test-site-key");
+  await settings.updateSetting("turnstileSecretKey", "test-secret-key");
+
+  const meta = await (await portalReq("/meta")).json();
+  check("/meta exposes the Turnstile site key when configured", meta.turnstileSiteKey === "test-site-key", meta.turnstileSiteKey);
+
+  // Stub fetch so siteverify answers without a network call.
+  const realFetch = globalThis.fetch;
+  let lastForm: URLSearchParams | null = null;
+  (globalThis as any).fetch = async (url: any, init: any) => {
+    if (String(url).includes("siteverify")) {
+      lastForm = init?.body instanceof URLSearchParams ? init.body : null;
+      const token = lastForm?.get("response") || "";
+      const ok = token === "good-token";
+      return new Response(JSON.stringify({ success: ok, "error-codes": ok ? [] : ["invalid-input-response"] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return realFetch(url, init);
+  };
+
+  try {
+    const noToken = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail(), password }) });
+    check("register without a Turnstile token is refused (400)", noToken.status === 400, `got ${noToken.status}`);
+    const badToken = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail(), password, turnstileToken: "bad" }) });
+    check("register with a rejected token is refused (400)", badToken.status === 400, `got ${badToken.status}`);
+    const goodToken = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail(), password, turnstileToken: "good-token" }) });
+    check("register with a valid token succeeds (201)", goodToken.status === 201, `got ${goodToken.status}`);
+    check("the secret key is sent to siteverify, never the browser", ((lastForm as unknown) as URLSearchParams | null)?.get("secret") === "test-secret-key");
+  } finally {
+    (globalThis as any).fetch = realFetch;
+    await settings.updateSetting("turnstileSiteKey", "");
+    await settings.updateSetting("turnstileSecretKey", "");
+  }
+
+  const metaOff = await (await portalReq("/meta")).json();
+  check("/meta hides the Turnstile site key when off", !metaOff.turnstileSiteKey, metaOff.turnstileSiteKey);
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+try {
+  closeDb();
+} catch {
+  /* ignore */
+}
+try {
+  rmSync(TEMP_DATA_DIR, { recursive: true, force: true });
+} catch {
+  /* the OS will reap the temp dir eventually */
+}
+if (fail > 0) process.exit(1);

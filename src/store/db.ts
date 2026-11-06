@@ -212,6 +212,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 31");
   }
 
+  if (version < 32) {
+    console.log("Running migration 032...");
+    migration032(db);
+    db.pragma("user_version = 32");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -774,6 +780,29 @@ function migration031(db: Database.Database) {
   addColumn(db, "combo_catalog", "idleTimeoutSecs", "INTEGER NOT NULL DEFAULT 60");
   addColumn(db, "combo_catalog", "activeTimeSecs", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "combo_catalog", "lastBudgetTickAt", "TEXT");
+}
+
+/**
+ * A durable record of the client IP behind each successful sign-up, so the
+ * per-IP daily cap survives a process restart.
+ *
+ * The in-memory `RateLimiter` already throttles registrations per IP, but it
+ * resets whenever the server restarts — a cap that a reboot wipes is not a cap
+ * an abuser respects. This table is the durable backstop: one row per account
+ * created, carrying the IP and the moment, pruned to a rolling window by the
+ * caller. `userId` lets an account deletion take its own sign-up trace with it.
+ */
+function migration032(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS signup_ips (
+      id TEXT PRIMARY KEY,
+      ip TEXT NOT NULL,
+      userId TEXT NOT NULL,
+      createdAt TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_signup_ips_ip ON signup_ips(ip, createdAt);
+    CREATE INDEX IF NOT EXISTS idx_signup_ips_user ON signup_ips(userId);
+  `);
 }
 
 /**

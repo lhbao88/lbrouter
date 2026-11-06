@@ -200,6 +200,37 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
   {
+    key: "maxKeysPerUser",
+    label: "Maximum API keys per user",
+    help: "How many keys one account (or its admin-created siblings) may hold. Each key has its own per-minute budget, so an unbounded key count multiplies a user's effective rate and lets a script pile up keys to abuse later. 0 means unlimited. Admins can still create any number of operator keys.",
+    type: "number",
+    default: 5,
+    min: 0,
+    max: 100,
+    unit: "keys",
+    group: "User portal",
+  },
+  {
+    key: "maxSignupsPerIpPerDay",
+    label: "Sign-ups per IP per day",
+    help: "How many new accounts one IP address may create in 24 hours, counted in the database so a restart does not reset it. Protects against a single machine registering many accounts. 0 means unlimited. Reads X-Forwarded-For only when TRUST_PROXY is on.",
+    type: "number",
+    default: 10,
+    min: 0,
+    max: 1000,
+    unit: "sign-ups/day",
+    group: "User portal",
+  },
+  {
+    key: "blockedEmailDomains",
+    label: "Blocked email domains",
+    help: "Disposable/throwaway email domains refused at sign-up, on top of the built-in list (guerrillamail, mailinator, yopmail, tempmail, …). Comma-separated, e.g. \"example.com, junk.org\". An exact domain match; a ban never blocks an address that is already registered.",
+    type: "string",
+    default: "",
+    placeholder: "guerrillamailblock.com, mailinator.com",
+    group: "User portal",
+  },
+  {
     key: "freeTokenLimit",
     label: "Free-model token budget per user",
     help: "Tokens (input + output + cache) each account may spend on free combos within the period below. Once reached, free models stop for that user until the period resets; paid models still work if they have credit. 0 means unlimited.",
@@ -320,7 +351,26 @@ export const SETTING_DEFS: SettingDef[] = [
     label: "Require email verification",
     help: "New email/password accounts must confirm a code sent to their inbox before they can sign in. Needs SMTP configured below. Social logins are always trusted (the provider verified the address).",
     type: "boolean",
-    default: false,
+    default: true,
+    group: "User portal",
+  },
+  {
+    key: "turnstileSiteKey",
+    label: "Turnstile site key",
+    help: "Cloudflare Turnstile (a CAPTCHA-style bot check) on the sign-up form. Paste the site key and the secret key below to turn it on; leave both blank to disable. Create a widget at dash.cloudflare.com → Turnstile.",
+    type: "string",
+    default: "",
+    placeholder: "0x4AAAAAAA…",
+    group: "User portal",
+  },
+  {
+    key: "turnstileSecretKey",
+    label: "Turnstile secret key",
+    help: "The paired secret key. Never sent to the browser. Turnstile is only active when both keys are set.",
+    type: "string",
+    default: "",
+    secret: true,
+    placeholder: "0x4AAAAAAA…",
     group: "User portal",
   },
 
@@ -627,6 +677,9 @@ export interface Settings {
   signupDisabledMessage: string;
   signupGrantUsd: number;
   defaultUserRpmLimit: number;
+  maxKeysPerUser: number;
+  maxSignupsPerIpPerDay: number;
+  blockedEmailDomains: string;
   freeTokenLimit: number;
   freeTokenPeriod: string;
   referralEnabled: boolean;
@@ -640,6 +693,8 @@ export interface Settings {
   githubClientId: string;
   githubClientSecret: string;
   requireEmailVerification: boolean;
+  turnstileSiteKey: string;
+  turnstileSecretKey: string;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -783,6 +838,9 @@ export function getSettings(): Settings {
     signupDisabledMessage: readString("signupDisabledMessage"),
     signupGrantUsd: readNumber("signupGrantUsd"),
     defaultUserRpmLimit: readNumber("defaultUserRpmLimit"),
+    maxKeysPerUser: readNumber("maxKeysPerUser"),
+    maxSignupsPerIpPerDay: readNumber("maxSignupsPerIpPerDay"),
+    blockedEmailDomains: readString("blockedEmailDomains"),
     freeTokenLimit: readNumber("freeTokenLimit"),
     freeTokenPeriod: readSelect("freeTokenPeriod"),
     referralEnabled: readBoolean("referralEnabled"),
@@ -796,6 +854,8 @@ export function getSettings(): Settings {
     githubClientId: readString("githubClientId"),
     githubClientSecret: readString("githubClientSecret"),
     requireEmailVerification: readBoolean("requireEmailVerification"),
+    turnstileSiteKey: readString("turnstileSiteKey"),
+    turnstileSecretKey: readString("turnstileSecretKey"),
     smtpHost: readString("smtpHost"),
     smtpPort: readNumber("smtpPort"),
     smtpSecure: readBoolean("smtpSecure"),
@@ -1023,6 +1083,32 @@ export function freeTokenWindowStart(period: FreeTokenPeriod): string | null {
 /** Whether new email/password accounts must verify their address before sign-in. */
 export function requireEmailVerification(): boolean {
   return getSettings().requireEmailVerification;
+}
+
+/** The maximum number of API keys one user may hold; null means unlimited. */
+export function maxKeysPerUser(): number | null {
+  const limit = getSettings().maxKeysPerUser;
+  return limit > 0 ? limit : null;
+}
+
+/** The daily sign-up cap per client IP; null means unlimited. */
+export function maxSignupsPerIpPerDay(): number | null {
+  const limit = getSettings().maxSignupsPerIpPerDay;
+  return limit > 0 ? limit : null;
+}
+
+/** The operator's extra blocked email domains, as a parsed list. */
+export function blockedEmailDomains(): string[] {
+  return String(getSettings().blockedEmailDomains || "")
+    .split(/[,\s]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/** The Turnstile keys, for the CAPTCHA gate on sign-up. */
+export function turnstileKeys(): { siteKey: string; secretKey: string } {
+  const s = getSettings();
+  return { siteKey: s.turnstileSiteKey?.trim() ?? "", secretKey: s.turnstileSecretKey?.trim() ?? "" };
 }
 
 /** Whether a visitor may create a new account. Off closes registration only — existing users still sign in. */

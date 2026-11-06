@@ -45,6 +45,7 @@ const SCRIPTS = [
   "verify-rewards",
   "verify-ratelimit",
   "verify-redact",
+  "verify-signup-guard",
 ];
 
 /** Counts bare PASS/FAIL tokens, not whole lines: some scripts print "label: PASS". */

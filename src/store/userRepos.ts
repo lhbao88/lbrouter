@@ -348,6 +348,84 @@ export function countAdmins(): number {
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
+// Sign-up IP tracking (the durable per-IP daily cap on registration)
+// ────────────────────────────────────────────────────────────────────────────────
+
+/** Record that `userId` signed up from `ip` at `at` (defaults to now). */
+export function recordSignupIp(ip: string, userId: string, at: string = new Date().toISOString()): void {
+  if (!ip) return;
+  getDb()
+    .prepare("INSERT INTO signup_ips (id, ip, userId, createdAt) VALUES (?, ?, ?, ?)")
+    .run(randomBytes(8).toString("hex"), ip, userId, at);
+}
+
+/** How many accounts were created from `ip` at or after `sinceIso`. */
+export function countSignupsFromIp(ip: string, sinceIso: string): number {
+  if (!ip) return 0;
+  const row = getDb()
+    .prepare("SELECT COUNT(*) AS n FROM signup_ips WHERE ip = ? AND createdAt >= ?")
+    .get(ip, sinceIso) as any;
+  return row?.n ?? 0;
+}
+
+/**
+ * Whether `ip` has already created `max` accounts in the last 24 hours. A null
+ * `max` (the operator's "unlimited") always allows. An empty IP — a harness with
+ * no socket — is never capped, matching the in-memory limiter's behaviour.
+ */
+export function signupIpBlocked(ip: string | null, max: number | null): boolean {
+  if (!ip || max === null) return false;
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  return countSignupsFromIp(ip, since) >= max;
+}
+
+/** Drop sign-up IP rows older than the rolling window, so the table stays small. */
+export function pruneSignupIps(olderThanIso: string): void {
+  getDb().prepare("DELETE FROM signup_ips WHERE createdAt < ?").run(olderThanIso);
+}
+
+/**
+ * Delete an account and everything keyed to it, in one transaction.
+ *
+ * The schema has no foreign keys (see db.ts), so nothing cascades: every table
+ * that carries a `userId` must be cleared by hand, or a later read joins a
+ * ghost. `referrals` is the subtle one — it holds the user in *two* roles, as
+ * the referrer and as the referee — so both columns are cleaned.
+ *
+ * Returns false when the id names no account. The last admin is protected: a
+ * caller that would delete the only remaining administrator gets false, so a
+ * bulk purge can never lock the operator out.
+ */
+export function deleteUserEverywhere(userId: string): boolean {
+  const db = getDb();
+  const user = getUserById(userId);
+  if (!user) return false;
+  if (user.role === "admin" && countAdmins() <= 1) return false;
+
+  const tx = db.transaction(() => {
+    // Every table with a `userId` column, cleared before the account itself.
+    for (const table of [
+      "api_keys",
+      "credit_transactions",
+      "user_oauth",
+      "email_tokens",
+      "payment_orders",
+      "gift_redemptions",
+      "reward_events",
+      "topup_requests",
+      "signup_ips",
+    ]) {
+      db.prepare(`DELETE FROM ${table} WHERE userId = ?`).run(userId);
+    }
+    db.prepare("DELETE FROM referrals WHERE refereeId = ? OR referrerId = ?").run(userId, userId);
+    db.prepare("DELETE FROM wallets WHERE userId = ?").run(userId);
+    db.prepare("DELETE FROM users WHERE id = ?").run(userId);
+  });
+  tx();
+  return true;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
 // OAuth identities
 // ────────────────────────────────────────────────────────────────────────────────
 

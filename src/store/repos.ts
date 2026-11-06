@@ -974,6 +974,14 @@ export function getApiKeysByUser(userId: string): ApiKey[] {
   return rows.map(rowToApiKey);
 }
 
+/** How many keys one user owns, for the per-user key cap. */
+export function countApiKeysByUser(userId: string): number {
+  const row = getDb()
+    .prepare("SELECT COUNT(*) AS n FROM api_keys WHERE userId = ?")
+    .get(userId) as any;
+  return row?.n ?? 0;
+}
+
 /** One key by id, or null. Used by the portal to check ownership before a change. */
 export function getApiKeyById(id: string): ApiKey | null {
   const db = getDb();

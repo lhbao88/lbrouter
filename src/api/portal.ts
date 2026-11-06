@@ -13,7 +13,9 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, topupRequestsEnabled, rewardConfig } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, topupRequestsEnabled, rewardConfig, maxKeysPerUser, maxSignupsPerIpPerDay, blockedEmailDomains } from "../settings.js";
+import { isDisposableEmail } from "../auth/disposableEmail.js";
+import { verifyTurnstile, turnstileRequired, turnstileSiteKey } from "../auth/turnstile.js";
 import { trustProxy } from "../config.js";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -68,10 +70,13 @@ import {
   microsToUsd,
   getUsageByKey,
   getKeyUsageDetail,
+  recordSignupIp,
+  signupIpBlocked,
 } from "../store/userRepos.js";
 import {
   createApiKey,
   getApiKeysByUser,
+  countApiKeysByUser,
   getApiKeyById,
   updateApiKey,
   rotateApiKey,
@@ -276,6 +281,8 @@ portal.get("/meta", (c) => {
     // than letting a visitor fill a form that the server will refuse.
     registrationEnabled: registrationEnabled(),
     registrationDisabledMessage: signupDisabledNotice(),
+    // Empty when Turnstile is off; the portal loads the widget only when set.
+    turnstileSiteKey: turnstileSiteKey(),
     // Whether the "Ask the operator for credit" path is offered. The portal hides
     // the link when this is false, and the routes below refuse it too.
     topupRequestsEnabled: topupRequestsEnabled(),
@@ -332,13 +339,37 @@ portal.post("/register", async (c) => {
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
 
+  const ip = clientIp(c);
+  // Durable per-IP daily cap, checked before the more expensive work below.
+  // This complements the in-memory rate limiter above: it survives a restart and
+  // turns a rotating-identity script from one machine into a hard stop.
+  if (signupIpBlocked(ip, maxSignupsPerIpPerDay())) {
+    c.header("Retry-After", "3600");
+    return c.json({ error: "Too many accounts have been created from your network today. Please try again later." }, 429);
+  }
+
   const email = String(data.email ?? "").trim().toLowerCase();
   const password = String(data.password ?? "");
   const displayName = String(data.displayName ?? "").trim();
 
   if (!EMAIL_RE.test(email)) return c.json({ error: "Enter a valid email address." }, 400);
   if (password.length < 8) return c.json({ error: "Password must be at least 8 characters." }, 400);
+  // Disposable/throwaway domains are refused outright: the cheapest signup-farm
+  // vector is a script pointed at a free-inbox API, and a real person rarely
+  // needs one the built-in list (or the operator's) covers.
+  if (isDisposableEmail(email, blockedEmailDomains())) {
+    return c.json({ error: "Please sign up with a permanent email address — disposable inboxes are not accepted." }, 400);
+  }
   if (getUserByEmail(email)) return c.json({ error: "An account with this email already exists." }, 409);
+
+  // Turnstile gate, when the operator has configured it. Verified before the
+  // password is hashed or the account is written, so a bot's request costs us
+  // nothing beyond one failed challenge check.
+  if (turnstileRequired()) {
+    const token = String(data.turnstileToken ?? "");
+    const check = await verifyTurnstile(token, ip);
+    if (!check.ok) return c.json({ error: check.error }, 400);
+  }
 
   const passwordHash = await hashPassword(password);
 
@@ -354,6 +385,9 @@ portal.post("/register", async (c) => {
   // first (verification) email is already in the right language.
   const locale = normaliseLocale(data.locale);
   const user = createUser({ email, passwordHash, displayName, emailVerified: !mustVerify, locale });
+  // Record the IP behind this account for the durable daily cap. Best-effort:
+  // a missing IP (test harness) is simply not recorded, never a failure.
+  recordSignupIp(ip ?? "", user.id);
 
   // Attach a referral if a valid code was supplied. Done at account creation
   // (before verification) so the link is recorded even if the user takes a while
@@ -372,7 +406,7 @@ portal.post("/register", async (c) => {
   if (grant > 0) {
     adjustWallet(user.id, usdToMicros(grant), "signup_grant", "signup");
   }
-  grantReferralReward(user.id, clientIp(c));
+  grantReferralReward(user.id, ip);
 
   return c.json({ token: issueToken(user), user: meView(user) }, 201);
 });
@@ -1123,6 +1157,17 @@ portal.post("/keys", async (c) => {
   const user = c.get("user");
   const data = await readJson(c);
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+
+  // Per-user key cap: each key carries its own per-minute budget, so an
+  // unbounded count would multiply a user's effective rate and let a harvested
+  // account stockpile keys for later abuse. The operator sets (and can lift) it.
+  const keyCap = maxKeysPerUser();
+  if (keyCap !== null && countApiKeysByUser(user.id) >= keyCap) {
+    return c.json(
+      { error: `You have reached the maximum of ${keyCap} API keys. Delete one you no longer use, or ask the operator to raise the limit.` },
+      409
+    );
+  }
 
   const policy: ApiKeyPolicy = {
     userId: user.id,

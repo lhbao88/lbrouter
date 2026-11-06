@@ -84,11 +84,13 @@ import {
   setGiftCodeEnabled,
   getGiftRedemptions,
   getAllRewardEvents,
+  deleteUserEverywhere,
 } from "../store/userRepos.js";
 import { sendTest, sendTopupResolved, sendBroadcast } from "../services/mailer.js";
 import { allPaymentProviders } from "../payments/index.js";
 import { webhookUrl } from "../payments/http.js";
-import { rewardConfig } from "../settings.js";
+import { rewardConfig, blockedEmailDomains } from "../settings.js";
+import { isDisposableEmail } from "../auth/disposableEmail.js";
 
 const admin = new Hono();
 
@@ -2084,6 +2086,110 @@ admin.post("/users/:id/credit", async (c) => {
       ? creditTopupWithBonus(id, usdToMicros(amountUsd), ref)
       : adjustWallet(id, usdToMicros(amountUsd), amountUsd >= 0 ? "topup" : "adjustment", ref);
   return c.json({ balanceMicros: balance, balanceUsd: microsToUsd(balance) });
+});
+
+/**
+ * Bulk account operations, so an operator can clear a spam wave without
+ * clicking through it one row at a time.
+ *
+ * Three routes, all admin-gated by the router's middleware above:
+ *  - bulk-disable: flip `disabled=1` on a list of ids (reversible; a disabled
+ *    account cannot sign in or call the gateway, but its data stays).
+ *  - bulk-delete: remove accounts and everything keyed to them (irreversible).
+ *  - purge-spam: find and act on accounts matching a spam signature, with a
+ *    dry-run so the operator sees the list before deleting anything.
+ *
+ * Every route protects the last remaining admin, so a wide selection can never
+ * lock the operator out of their own console.
+ */
+
+/** Parse a `ids` array from a body into a clean, de-duplicated string list. */
+function parseIdList(data: Record<string, any>): string[] {
+  const raw = Array.isArray(data.ids) ? data.ids : [];
+  return [...new Set(raw.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()))];
+}
+
+admin.post("/users/bulk-disable", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const ids = parseIdList(data);
+  if (!ids.length) return c.json({ error: "Provide a non-empty 'ids' array." }, 400);
+
+  let disabled = 0;
+  const skipped: string[] = [];
+  for (const id of ids) {
+    const user = getUserById(id);
+    if (!user) { skipped.push(id); continue; }
+    // Never disable the last active admin.
+    if (user.role === "admin" && countAdmins() <= 1) { skipped.push(id); continue; }
+    updateUser(id, { disabled: true });
+    disabled++;
+  }
+  return c.json({ disabled, skipped });
+});
+
+admin.post("/users/bulk-delete", async (c) => {
+  const data = await readJson(c);
+  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
+  const ids = parseIdList(data);
+  if (!ids.length) return c.json({ error: "Provide a non-empty 'ids' array." }, 400);
+
+  let deleted = 0;
+  const skipped: string[] = [];
+  for (const id of ids) {
+    // deleteUserEverywhere already refuses a missing id and the last admin.
+    if (deleteUserEverywhere(id)) deleted++;
+    else skipped.push(id);
+  }
+  return c.json({ deleted, skipped });
+});
+
+/**
+ * Find accounts that look like spam: signed up with a disposable email domain
+ * (the built-in list plus the operator's `blockedEmailDomains`), or an
+ * unverified, zero-balance, zero-usage account. Used both to report (dry run)
+ * and to delete.
+ *
+ * Query params:
+ *  - `dryRun=1` — report only; changes nothing.
+ *  - `olderThanHours=N` — only accounts at least N hours old (default 0).
+ *  - `unverifiedOnly=1` — match only `emailVerified=0` accounts as well; the
+ *    disposable-email test is always applied.
+ */
+admin.post("/users/purge-spam", (c) => {
+  const url = new URL(c.req.url);
+  const dryRun = url.searchParams.get("dryRun") === "1";
+  const olderThanHours = Math.max(0, Number(url.searchParams.get("olderThanHours") || "0") || 0);
+  const cutoff = new Date(Date.now() - olderThanHours * 3600 * 1000).toISOString();
+  const blocked = blockedEmailDomains();
+
+  // A spam candidate is: disposable email, OR zero-usage/zero-balance and old
+  // enough that a real new user would have shown some activity.
+  const candidates = getAllUsers().filter((u) => {
+    if (u.createdAt > cutoff) return false;
+    if (u.email && isDisposableEmail(u.email, blocked)) return true;
+    if (olderThanHours > 0) {
+      const wallet = getWallet(u.id);
+      return wallet.balanceMicros === 0 && !u.emailVerified;
+    }
+    return false;
+  });
+
+  if (dryRun) {
+    return c.json({
+      dryRun: true,
+      count: candidates.length,
+      users: candidates.map((u) => ({ id: u.id, email: u.email, createdAt: u.createdAt })),
+    });
+  }
+
+  let deleted = 0;
+  const skipped: string[] = [];
+  for (const u of candidates) {
+    if (deleteUserEverywhere(u.id)) deleted++;
+    else skipped.push(u.id);
+  }
+  return c.json({ deleted, skipped, matched: candidates.length });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────

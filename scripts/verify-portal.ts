@@ -55,6 +55,11 @@ function adminReq(path: string, init: RequestInit = {}): Promise<JsonResponse> {
 // start(), so wire it up explicitly.
 userRepos.installBilling();
 
+// This suite is about key behaviour (caps, rotation, usage rollups) and mints
+// many keys on one account on purpose, so lift the per-user key limit it would
+// otherwise hit. The limit itself is covered by verify-signup-guard.
+settings.updateSetting("maxKeysPerUser", 0);
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 1. Registration + login
 // ────────────────────────────────────────────────────────────────────────────────
