@@ -155,6 +155,24 @@ const afterSecond = giftTokens();
 check("daily cap stops the second reward at the limit", afterSecond - afterFirst === 500, `first ${afterFirst} second ${afterSecond}`);
 settings.updateSetting("rewardDailyTokenCap", 0);
 
+// ── an abandoned session reads as expired, not "pending" forever ────────────
+{
+  const r5 = await (await rewardReq("/start", { method: "POST" }, TOKEN)).json();
+  const txn5 = new URL(r5.url).searchParams.get("transaction_id")!;
+  let hist = await (await rewardReq("/history", {}, TOKEN)).json();
+  const fresh = hist.events.find((e: any) => e.status === "expired" || (e.status === "pending" && e.rewardUnits === 0));
+  check("a just-opened session is pending", hist.events.some((e: any) => e.status === "pending"), JSON.stringify(hist.events.slice(0, 3).map((e: any) => e.status)));
+  // Backdate it past the TTL the way a closed wall would.
+  const { getDb } = await import("../src/store/db.js");
+  getDb().prepare("UPDATE reward_events SET createdAt = ? WHERE sessionId = ?").run(new Date(Date.now() - 3 * 3600_000).toISOString(), txn5);
+  hist = await (await rewardReq("/history", {}, TOKEN)).json();
+  check("an old unanswered session reads as expired", hist.events.some((e: any) => e.status === "expired"));
+  // A late callback still credits the same session.
+  const before = giftTokens();
+  await cb(mkCb({ tx: "tx_late", reward: 200, currency: 0.0002, session: txn5 }));
+  check("a late callback still credits an expired session", giftTokens() - before === 200, `delta ${giftTokens() - before}`);
+}
+
 // ── credit reward kind ──────────────────────────────────────────────────────
 settings.updateSetting("rewardKind", "credit");
 const r4 = await (await rewardReq("/start", { method: "POST" }, TOKEN)).json();

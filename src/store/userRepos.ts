@@ -2442,13 +2442,34 @@ export interface RewardEvent {
   /** Units granted: tokens, or micro-USD when the operator rewards credit. */
   rewardUnits: number;
   currencyUsd: number;
-  status: "pending" | "credited" | "reversed" | "screened";
+  /**
+   * `pending` — the wall was opened and no callback has arrived; `expired` — it
+   * has gone past the session window without a callback (the user closed the
+   * wall or was screened out, which the network does not report); `credited`,
+   * `screened`, `reversed` — answered by a callback.
+   */
+  status: "pending" | "expired" | "credited" | "reversed" | "screened";
   detail: string;
   createdAt: string;
   rewardedAt: string | null;
 }
 
+/**
+ * How long an unanswered wall session stays "in progress" before it reads as
+ * expired. Survey tasks are short; past this the user has moved on, and the
+ * network will not call back about an abandoned or screened-out session — so a
+ * row that lingers `pending` forever is just noise. A late callback still
+ * credits an expired row (its `txId` is still null), so nothing is lost.
+ */
+const REWARD_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+
 function rowToRewardEvent(row: any): RewardEvent {
+  const status = row.status;
+  const createdAt = row.createdAt;
+  // Derive expiry at read time — no background job, and a callback that then
+  // arrives flips the same row to credited.
+  const expired =
+    status === "pending" && Date.now() - new Date(createdAt).getTime() > REWARD_SESSION_TTL_MS;
   return {
     id: row.id,
     userId: row.userId,
@@ -2457,9 +2478,9 @@ function rowToRewardEvent(row: any): RewardEvent {
     txId: row.txId ?? null,
     rewardUnits: row.rewardUnits ?? 0,
     currencyUsd: row.currencyUsd ?? 0,
-    status: row.status,
+    status: expired ? "expired" : status,
     detail: row.detail ?? "",
-    createdAt: row.createdAt,
+    createdAt,
     rewardedAt: row.rewardedAt ?? null,
   };
 }

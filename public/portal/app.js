@@ -3106,11 +3106,14 @@ async function renderRewards(target) {
 
   const statusLabel = {
     pending: '<span class="pill muted">In progress</span>',
+    expired: '<span class="pill muted">Not completed</span>',
     credited: '<span class="pill paid">Paid</span>',
     screened: '<span class="pill free">Screened</span>',
     reversed: '<span class="pill muted">Reversed</span>',
   };
-  const events = (history.events || []).filter((e) => e.status !== "pending" || true);
+  // A row that never got a callback is "not completed", not "in progress"
+  // forever — the server marks old ones expired at read time.
+  const events = history.events || [];
   const rows = events.length
     ? events.map((e) => `
         <tr>
