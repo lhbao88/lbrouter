@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<!--
+  Source for public/og.png — the 1200x630 link-preview card every crawler and
+  chat client shows when someone pastes the site. Kept here (rather than as a
+  binary nobody can edit) so the artwork is versioned and reviewable, and so the
+  render is reproducible:
+
+    chrome --headless=new --disable-gpu --hide-scrollbars \
+      --force-device-scale-factor=1 --window-size=1200,630 \
+      --screenshot=public/og.png \
+      "file:///<repo>/scripts/og-card.html"
+
+  Deliberately carries no numbers ("5M free tokens", a bonus rate, a price):
+  those are operator settings that change, and a preview card baked with a stale
+  figure is a promise the site no longer keeps. Only claims that are true of the
+  product itself appear here.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>lbrouter — og card</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1200px; height: 630px; overflow: hidden; }
+  body {
+    background: #0a0e1a;
+    font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: #eaeefb;
+    position: relative;
+  }
+
+  /* Two soft accents: the cyan the product uses for "live", and the violet it
+     uses for paid. Same pairing as the site, at a much larger scale. */
+  .glow-teal {
+    position: absolute; width: 900px; height: 900px; left: -320px; top: -430px;
+    background: radial-gradient(circle, rgba(53,224,216,0.20), rgba(53,224,216,0) 62%);
+  }
+  .glow-violet {
+    position: absolute; width: 820px; height: 820px; right: -300px; bottom: -470px;
+    background: radial-gradient(circle, rgba(124,107,255,0.22), rgba(124,107,255,0) 64%);
+  }
+  /* Faint routed edges — the same picture the landing canvas draws: traffic
+     finding its way between endpoints. Static here, since an OG image is one
+     frame. */
+  .mesh { position: absolute; inset: 0; opacity: 0.5; }
+
+  .card { position: relative; height: 100%; padding: 60px 72px; }
+
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 46px; height: 46px; border-radius: 13px;
+    background: linear-gradient(140deg, #35e0d8, #12b8b0);
+    color: #04201f; font-family: "Bricolage Grotesque", system-ui, sans-serif;
+    font-weight: 800; font-size: 23px; letter-spacing: -0.5px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .wordmark { font-family: "Bricolage Grotesque", system-ui, sans-serif; font-weight: 700; font-size: 27px; letter-spacing: -0.4px; }
+
+  .headline { margin-top: 44px; font-family: "Bricolage Grotesque", system-ui, sans-serif;
+    font-weight: 800; font-size: 80px; line-height: 1.0; letter-spacing: -2.6px; }
+  .headline .grad {
+    background: linear-gradient(96deg, #35e0d8 6%, #6ad0ff 44%, #7c6bff 94%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+
+  .lead { margin-top: 24px; max-width: 700px; font-size: 20px; line-height: 1.5; color: #9aa6c8; font-weight: 400; }
+
+  .chips { position: absolute; left: 72px; bottom: 58px; display: flex; align-items: center; gap: 12px; }
+  .chip {
+    border: 1px solid #26314f; background: rgba(19,26,46,0.72);
+    border-radius: 999px; padding: 10px 18px; font-size: 16px; font-weight: 500; color: #c6cfec;
+    display: flex; align-items: center; gap: 9px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #35e0d8; box-shadow: 0 0 10px rgba(53,224,216,0.8); }
+  .dot.violet { background: #7c6bff; box-shadow: 0 0 10px rgba(124,107,255,0.8); }
+
+  .foot { position: absolute; right: 72px; top: 74px; font-family: ui-monospace, "SF Mono", monospace;
+    font-size: 19px; color: #67739a; letter-spacing: 0.2px; }
+</style>
+</head>
+<body>
+  <div class="glow-teal"></div>
+  <div class="glow-violet"></div>
+  <svg class="mesh" viewBox="0 0 1200 630" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <g stroke="#35e0d8" stroke-width="1" opacity="0.16">
+      <path d="M690 96 L 828 74 L 948 132 L 1092 88"/>
+      <path d="M690 96 L 736 208 L 872 236 L 948 132"/>
+      <path d="M1092 88 L 1014 214 L 872 236"/>
+      <path d="M736 208 L 690 330 L 812 396 L 960 330 L 1014 214"/>
+      <path d="M690 330 L 566 300 L 470 372"/>
+      <path d="M812 396 L 900 488 L 1092 470"/>
+      <path d="M960 330 L 1092 470"/>
+    </g>
+    <g fill="#35e0d8" opacity="0.5">
+      <circle cx="690" cy="96" r="3.5"/><circle cx="828" cy="74" r="3"/><circle cx="948" cy="132" r="4"/>
+      <circle cx="1092" cy="88" r="3"/><circle cx="736" cy="208" r="3.5"/><circle cx="872" cy="236" r="3"/>
+      <circle cx="1014" cy="214" r="3"/><circle cx="690" cy="330" r="4"/><circle cx="812" cy="396" r="3.5"/>
+      <circle cx="960" cy="330" r="3"/><circle cx="566" cy="300" r="3"/><circle cx="470" cy="372" r="3.5"/>
+      <circle cx="900" cy="488" r="3"/><circle cx="1092" cy="470" r="3.5"/>
+    </g>
+  </svg>
+
+  <div class="card">
+    <div class="brand">
+      <div class="logo">lb</div>
+      <div class="wordmark">lbrouter</div>
+    </div>
+
+    <h1 class="headline">One endpoint,<br><span class="grad">every model.</span></h1>
+
+    <p class="lead">Point your OpenAI or Anthropic client at a single URL and route to any
+      model behind it. Automatic failover and per-token billing, with one key to
+      rotate &mdash; not forty.</p>
+
+    <div class="chips">
+      <span class="chip"><span class="dot"></span>OpenAI &amp; Anthropic compatible</span>
+      <span class="chip"><span class="dot"></span>No card to start</span>
+      <span class="chip"><span class="dot violet"></span>Free models daily</span>
+    </div>
+  </div>
+
+  <div class="foot">lbrouter.com</div>
+</body>
+</html>

@@ -1229,6 +1229,50 @@ function callbackRedirect(location: string): string {
   check("…and the Privacy Policy", /href="\/privacy"/.test(indexHtml));
 }
 
+// ────────────────────────────────────────────────────────────────────────────────
+// Link previews. A crawler reads only the raw <head> — it never runs app.js — so
+// these tags must be in the served file, with absolute URLs, or a pasted link
+// renders as a bare domain. The origin is substituted per request, so the check
+// sends a Host header and expects that host in the tags.
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  const home = await app.request("/", { headers: { host: "lbrouter.com", "x-forwarded-proto": "https" } });
+  const html = await home.text();
+  check("the landing page carries a title", /<title>[^<]*one endpoint, every model[^<]*<\/title>/i.test(html));
+  check("...and a meta description", /<meta name="description" content="[^"]{40,}"/.test(html));
+  check("...an og:title", /<meta property="og:title" content="[^"]+"/.test(html));
+  check("...and a twitter card", /<meta name="twitter:card" content="summary_large_image"/.test(html));
+
+  // No placeholder may survive to the client: an og:image of "__ORIGIN__/og.png"
+  // is exactly the broken card this fixes.
+  check("no unsubstituted __ORIGIN__ placeholder is served", !html.includes("__ORIGIN__"));
+  check("og:image is absolute and points at the request's origin",
+    /<meta property="og:image" content="https:\/\/lbrouter\.com\/og\.png"/.test(html));
+  check("og:url is absolute", /<meta property="og:url" content="https:\/\/lbrouter\.com\/"/.test(html));
+
+  // A different domain on the same install renders its own origin, not a baked
+  // one. With no X-Forwarded-Proto the request's own scheme is used, which for
+  // the in-process test client is http.
+  const other = await (await app.request("/", { headers: { host: "portal.example.org" } })).text();
+  check("a second domain renders its own origin", other.includes("http://portal.example.org/og.png"));
+
+  // A Host header that is not a plain host[:port] falls back rather than being
+  // trusted into the markup.
+  const weird = await (await app.request("/", { headers: { host: 'evil"><script>alert(1)</script>' } })).text();
+  check("a malformed Host header is not reflected into the head",
+    !weird.includes("<script>alert(1)</script>") && !weird.includes("__ORIGIN__"));
+
+  const docsHtml = await (await app.request("/docs", { headers: { host: "lbrouter.com", "x-forwarded-proto": "https" } })).text();
+  check("the docs page has a title and an absolute og:image",
+    /<title>[^<]+<\/title>/.test(docsHtml) && docsHtml.includes('content="https://lbrouter.com/og.png"'));
+
+  // The image itself must be served — a card pointing at a 404 is no card.
+  const og = await app.request("/og.png");
+  check("the og image is served", og.status === 200, `status ${og.status}`);
+  check("...as a png", (og.headers.get("content-type") || "").includes("image/png"));
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 // Close the DB handle before removing the dir, or Windows refuses to delete the
 // still-open SQLite file. Best-effort: a failed cleanup must not fail the run.

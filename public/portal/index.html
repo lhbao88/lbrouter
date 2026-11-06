@@ -3,7 +3,46 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>lbrouter — developer portal</title>
+<title>lbrouter — one endpoint, every model</title>
+
+<!--
+  Link previews.
+
+  Every client that renders a pasted URL — X, Facebook, Discord, Slack,
+  iMessage, WhatsApp — fetches this page and reads only the raw <head>: they do
+  not run app.js, so the title and copy that script sets are invisible to them,
+  and without these tags the card shows a bare domain. Kept static and in the
+  file for that reason.
+
+  The origin placeholder below is substituted by the server on each request
+  (src/index.ts), because og:url and og:image must be absolute and each install
+  has its own domain.
+
+  The copy here names no price, bonus rate or token allowance: those are
+  operator settings that change, and a preview that promises a figure the site
+  no longer keeps is worse than a plain one.
+-->
+<meta name="description" content="One OpenAI- and Anthropic-compatible endpoint in front of every model. Automatic failover, per-token billing, free models to start, and a single key to rotate — not forty.">
+<link rel="canonical" href="__ORIGIN__/">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="lbrouter">
+<meta property="og:url" content="__ORIGIN__/">
+<meta property="og:title" content="One endpoint, every model.">
+<meta property="og:description" content="Route any model behind a single OpenAI- and Anthropic-compatible URL. Automatic failover, per-token billing, and one key to rotate — not forty.">
+<meta property="og:image" content="__ORIGIN__/og.png">
+<meta property="og:image:secure_url" content="__ORIGIN__/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="lbrouter — one endpoint, every model.">
+
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="One endpoint, every model.">
+<meta name="twitter:description" content="Route any model behind a single OpenAI- and Anthropic-compatible URL. Automatic failover, per-token billing, and one key to rotate — not forty.">
+<meta name="twitter:image" content="__ORIGIN__/og.png">
+<meta name="twitter:image:alt" content="lbrouter — one endpoint, every model.">
+
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
 <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png">

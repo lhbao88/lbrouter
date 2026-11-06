@@ -235,7 +235,7 @@ function updateAsideCode() {
 function applyBrand() {
   const brand = state.meta?.brandName;
   if (!brand) return;
-  document.title = `${brand} — developer portal`;
+  document.title = `${brand} — one endpoint, every model`;
   const set = (id) => { const el = document.getElementById(id); if (el) el.textContent = brand; };
   set("landingBrand");
   set("landingFootBrand");

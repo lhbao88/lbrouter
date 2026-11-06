@@ -1,12 +1,15 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { cors } from "hono/cors";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { config, publicBaseUrl } from "./config.js";
 import { getDb, closeDb } from "./store/db.js";
 import { pruneUsageLogs } from "./store/repos.js";
-import { getSettings } from "./settings.js";
+import { getSettings, resolvedPublicUrl } from "./settings.js";
 import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
 import portal from "./api/portal.js";
@@ -84,14 +87,68 @@ const PORTAL_DIR = fileURLToPath(new URL("../public/portal", import.meta.url));
 
 // Portal assets, addressed as /app/* by its index.html.
 app.use("/app/*", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: (p) => p.replace(/^\/app/, "") || "/" }));
-// The portal is the front door: "/" and the legacy "/app" both open it.
-app.get("/", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/index.html" }));
-app.get("/app", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/index.html" }));
+
+/**
+ * The landing page, with `__ORIGIN__` in its <head> replaced by the absolute
+ * origin this install is actually reached on.
+ *
+ * og:url and og:image must be absolute URLs — a crawler given a relative one
+ * drops the image, and often the whole card, which is exactly the bare
+ * "lbrouter — developer portal" preview this exists to fix. The value cannot be
+ * baked into the file at build time: the same file ships to every install and
+ * each has its own domain, and the admin's publicUrl setting can change without
+ * a restart. So it is substituted per request here, where both the settings
+ * store and the request's own headers are reachable.
+ *
+ * The origin comes from the request (what the visitor typed, carried through a
+ * proxy by X-Forwarded-Host/Proto), because that is by definition reachable;
+ * resolvedPublicUrl() is the fallback for a request that arrived without a
+ * usable host. It is validated rather than trusted: only a plain host[:port]
+ * is accepted, so a crafted Host header cannot inject a scheme, a path or a
+ * quote into the <head>.
+ *
+ * The rendered page is cached by origin — the file only changes on deploy —
+ * and the cache is bounded, since the origin is attacker-influenced.
+ */
+const portalIndexCache = new Map<string, string>();
+const PORTAL_INDEX_MAX = 32;
+
+function requestOrigin(c: Context): string {
+  const host = (c.req.header("x-forwarded-host") || c.req.header("host") || "").split(",")[0].trim();
+  if (!/^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(host) && !/^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(host)) {
+    return resolvedPublicUrl();
+  }
+  // Behind a TLS proxy the app's own scheme is http, so X-Forwarded-Proto wins;
+  // without one the request's own scheme is the honest answer (and the only one
+  // that is right on a plain-http local install).
+  const forwarded = (c.req.header("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
+  const proto = forwarded === "https" || forwarded === "http" ? forwarded : new URL(c.req.url).protocol.replace(":", "");
+  return `${proto === "https" ? "https" : "http"}://${host}`;
+}
+
+/** Render a portal HTML file for this request's origin, cached per (origin, file). */
+async function servePortalPage(file: string, c: Context) {
+  const origin = requestOrigin(c);
+  const key = `${origin}\u0000${file}`;
+  let html = portalIndexCache.get(key);
+  if (!html) {
+    html = (await readFile(join(PORTAL_DIR, file), "utf8")).replaceAll("__ORIGIN__", origin);
+    if (portalIndexCache.size >= PORTAL_INDEX_MAX) portalIndexCache.clear();
+    portalIndexCache.set(key, html);
+  }
+  return c.html(html);
+}
+
+/** The portal is the front door: "/" and the legacy "/app" both open it. */
+app.get("/", (c) => servePortalPage("index.html", c));
+app.get("/app", (c) => servePortalPage("index.html", c));
 
 // Static portal pages: docs, terms, privacy. Extensionless URLs map to the .html.
-app.get("/docs", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/docs.html" }));
-app.get("/terms", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/terms.html" }));
-app.get("/privacy", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: () => "/privacy.html" }));
+// Served through the same origin-substituting path, so their link previews carry
+// an absolute og:image rather than a relative one a crawler would drop.
+app.get("/docs", (c) => servePortalPage("docs.html", c));
+app.get("/terms", (c) => servePortalPage("terms.html", c));
+app.get("/privacy", (c) => servePortalPage("privacy.html", c));
 
 // The admin dashboard moves to /admin (its assets stay under /dashboard/*).
 app.get("/admin", serveStatic({ root: PUBLIC_DIR, rewriteRequestPath: () => "/index.html" }));
