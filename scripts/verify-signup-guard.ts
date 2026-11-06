@@ -12,6 +12,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:net";
 
 const TEMP_DATA_DIR = mkdtempSync(join(tmpdir(), "brouter-signup-"));
 process.env.DATA_DIR = TEMP_DATA_DIR;
@@ -217,6 +218,77 @@ let cappedToken = "";
 
   const metaOff = await (await portalReq("/meta")).json();
   check("/meta hides the Turnstile site key when off", !metaOff.turnstileSiteKey, metaOff.turnstileSiteKey);
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 7. Suspension notice — disabling emails the account (fake SMTP, offline)
+// ────────────────────────────────────────────────────────────────────────────────
+
+{
+  // A minimal SMTP sink that records what it received, like verify-smtp.ts.
+  let received = "";
+  let rcptTo = "";
+  const smtpServer = createServer((socket) => {
+    let inData = false;
+    let authStep = 0; // 0 = expect username, 1 = expect password
+    socket.write("220 fake-smtp ready\r\n");
+    socket.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      if (inData) {
+        received += text;
+        if (received.includes("\r\n.\r\n")) {
+          inData = false;
+          socket.write("250 Ok: queued\r\n");
+        }
+        return;
+      }
+      for (const line of text.split(/\r\n/).filter(Boolean)) {
+        const cmd = line.toUpperCase();
+        if (cmd.startsWith("EHLO") || cmd.startsWith("HELO")) socket.write("250-fake\r\n250 AUTH LOGIN\r\n");
+        else if (cmd.startsWith("AUTH LOGIN")) { authStep = 0; socket.write("334 VXNlcm5hbWU6\r\n"); }
+        else if (cmd.startsWith("MAIL FROM")) socket.write("250 Ok\r\n");
+        else if (cmd.startsWith("RCPT TO")) { rcptTo = line; socket.write("250 Ok\r\n"); }
+        else if (cmd === "DATA") { inData = true; socket.write("354 Go ahead\r\n"); }
+        else if (cmd === "QUIT") { socket.write("221 Bye\r\n"); socket.end(); }
+        else if (authStep === 0) { authStep = 1; socket.write("334 UGFzc3dvcmQ6\r\n"); }
+        else socket.write("235 Authentication succeeded\r\n");
+      }
+    });
+  });
+  await new Promise<void>((resolve) => smtpServer.listen(0, "127.0.0.1", resolve));
+  const smtpPort = (smtpServer.address() as any).port;
+
+  await settings.updateSetting("smtpHost", "127.0.0.1");
+  await settings.updateSetting("smtpPort", smtpPort);
+  await settings.updateSetting("smtpSecure", false);
+  await settings.updateSetting("smtpUser", "apikey");
+  await settings.updateSetting("smtpPass", "secret");
+  await settings.updateSetting("smtpFrom", "no-reply@lbrouter.test");
+  await settings.updateSetting("supportEmail", "admin@lbrouter.com");
+
+  // A clean account to suspend.
+  const victim = userRepos.createUser({ email: `victim-${Date.now()}@example.com`, emailVerified: true });
+  const res = await (await adminReq("/users/bulk-disable", { method: "POST", body: JSON.stringify({ ids: [victim.id] }) })).json();
+  check("bulk-disable reports one notice sent", res.disabled === 1 && res.notified === 1, JSON.stringify(res));
+  check("the suspension email reached the account", rcptTo.includes(victim.email!), rcptTo);
+  check("...it names the suspension", /suspend|khóa|停用/i.test(received), received.slice(0, 80));
+  check("...and offers the appeal address", received.includes("admin@lbrouter.com"));
+
+  // Re-disabling an already-suspended account must not email again.
+  received = "";
+  const again = await (await adminReq("/users/bulk-disable", { method: "POST", body: JSON.stringify({ ids: [victim.id] }) })).json();
+  check("a re-disable is not announced again", again.notified === 0, JSON.stringify(again));
+  check("...no mail was sent on the re-disable", received === "", received.slice(0, 40));
+
+  // notify:false disables silently.
+  const silent = userRepos.createUser({ email: `silent-${Date.now()}@example.com`, emailVerified: true });
+  received = "";
+  const quiet = await (await adminReq("/users/bulk-disable", { method: "POST", body: JSON.stringify({ ids: [silent.id], notify: false }) })).json();
+  check("notify:false still disables the account", quiet.disabled === 1 && userRepos.getUserById(silent.id)?.disabled === true, JSON.stringify(quiet));
+  check("notify:false sends no mail", quiet.notified === 0 && received === "");
+
+  smtpServer.close();
+  await settings.updateSetting("smtpHost", "");
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

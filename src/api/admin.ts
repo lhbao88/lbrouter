@@ -44,7 +44,7 @@ import { resolvePacing, defaultPacingFor, normalizePacing } from "../net/pacing.
 import { closeDispatcher } from "../net/dispatchers.js";
 import { callbackPage } from "../oauth/callbackPage.js";
 import { forgetComboExhausted } from "../strategies/comboMemory.js";
-import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy } from "../types.js";
+import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy, User } from "../types.js";
 import { enabledModels, isModelEnabled, mergeScannedModels, servesModel } from "../services/models.js";
 import { decodeJwtPayload } from "../executors/codex.js";
 import {
@@ -86,10 +86,10 @@ import {
   getAllRewardEvents,
   deleteUserEverywhere,
 } from "../store/userRepos.js";
-import { sendTest, sendTopupResolved, sendBroadcast } from "../services/mailer.js";
+import { sendTest, sendTopupResolved, sendBroadcast, sendAccountDisabled, isEmailConfigured } from "../services/mailer.js";
 import { allPaymentProviders } from "../payments/index.js";
 import { webhookUrl } from "../payments/http.js";
-import { rewardConfig, blockedEmailDomains } from "../settings.js";
+import { rewardConfig, blockedEmailDomains, resolvedSmtp } from "../settings.js";
 import { isDisposableEmail } from "../auth/disposableEmail.js";
 
 const admin = new Hono();
@@ -2034,6 +2034,25 @@ admin.get("/users/:id", (c) => {
   });
 });
 
+/**
+ * Email an account that it has just been suspended, best-effort.
+ *
+ * Skipped silently when the user has no email (OAuth-only with no address) or
+ * SMTP is unconfigured — a notice that cannot be delivered must never fail or
+ * slow the admin action that disabled the account. The support address (or the
+ * SMTP From as a fallback) is offered as the appeal contact, so the recipient can
+ * contest a false positive.
+ */
+async function notifyDisabled(user: User): Promise<boolean> {
+  if (!user.email || !isEmailConfigured()) return false;
+  try {
+    return await sendAccountDisabled(user.email, resolvedSmtp().support, user.locale);
+  } catch (error: any) {
+    console.warn(`[mail] suspension notice to ${user.email} failed: ${error.message}`);
+    return false;
+  }
+}
+
 admin.patch("/users/:id", async (c) => {
   const id = c.req.param("id");
   const user = getUserById(id);
@@ -2056,6 +2075,9 @@ admin.patch("/users/:id", async (c) => {
   if (typeof data.disabled === "boolean") patch.disabled = data.disabled;
 
   const updated = updateUser(id, patch);
+  // Notify only on a fresh disable (enabled → disabled), never on a re-disable of
+  // an already-suspended account, so the notice is sent exactly once per action.
+  if (!user.disabled && patch.disabled === true) await notifyDisabled(updated!);
   return c.json(userView(updated!));
 });
 
@@ -2114,8 +2136,13 @@ admin.post("/users/bulk-disable", async (c) => {
   if (isBodyError(data)) return c.json({ error: data.__error }, 400);
   const ids = parseIdList(data);
   if (!ids.length) return c.json({ error: "Provide a non-empty 'ids' array." }, 400);
+  // A suspension notice goes to each account by default, so a false positive can
+  // be contested. Pass notify:false to disable silently (e.g. an obvious bot wave
+  // whose addresses are throwaway and would only bounce).
+  const notify = data.notify !== false;
 
   let disabled = 0;
+  let notified = 0;
   const skipped: string[] = [];
   for (const id of ids) {
     const user = getUserById(id);
@@ -2124,8 +2151,10 @@ admin.post("/users/bulk-disable", async (c) => {
     if (user.role === "admin" && countAdmins() <= 1) { skipped.push(id); continue; }
     updateUser(id, { disabled: true });
     disabled++;
+    // Only a fresh disable is announced; a re-disable is not emailed twice.
+    if (notify && !user.disabled && (await notifyDisabled(user))) notified++;
   }
-  return c.json({ disabled, skipped });
+  return c.json({ disabled, notified, skipped });
 });
 
 admin.post("/users/bulk-delete", async (c) => {

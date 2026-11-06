@@ -268,6 +268,60 @@ export async function sendTopupResolved(
   );
 }
 
+/**
+ * Tell a user their account was suspended by the anti-spam system.
+ *
+ * The Terms allow suspension without notice (§3), but telling the person is
+ * fairer and gives them the chance to contest a false positive — which is the
+ * whole point of an appeal address. Best-effort like every other send: a relay
+ * outage must never fail the admin action that disabled the account.
+ *
+ * `contact` is the operator's support address (falls back to the SMTP From), so
+ * a self-hosted install with a different support email is addressed correctly.
+ */
+export async function sendAccountDisabled(
+  to: string,
+  contact: string,
+  locale?: string | null
+): Promise<boolean> {
+  const brand = brandName();
+  const who = contact || resolvedSmtp().support;
+  const text = pick(
+    locale,
+    `Our automated spam-protection system flagged your ${brand} account for activity that looks automated or abusive, so it has been temporarily suspended.\n\n` +
+      `While suspended, your API keys cannot be used and you cannot sign in. No data has been deleted.\n\n` +
+      `If you believe this is a mistake, reply to this email or contact us at ${who} and we will review it.`,
+    `我们的自动反垃圾系统发现你的 ${brand} 账户存在疑似自动化或滥用行为,因此已暂时停用该账户。\n\n` +
+      `停用期间,你的 API 密钥无法使用,也无法登录。数据未被删除。\n\n` +
+      `如果你认为这是误判,请回复本邮件,或通过 ${who} 联系我们,我们会进行复核。`,
+    `Hệ thống chống spam tự động của chúng tôi phát hiện tài khoản ${brand} của bạn có dấu hiệu hoạt động tự động hoặc lạm dụng, nên tài khoản đã tạm thời bị khóa.\n\n` +
+      `Trong thời gian bị khóa, các API key của bạn không dùng được và bạn không thể đăng nhập. Dữ liệu chưa bị xóa.\n\n` +
+      `Nếu bạn cho rằng đây là nhầm lẫn, hãy trả lời email này hoặc liên hệ với chúng tôi qua ${who} để được xem xét lại.`
+  );
+  const html = layout(
+    brand,
+    pick(locale, "Your account has been suspended", "你的账户已被停用", "Tài khoản của bạn đã bị khóa"),
+    pick(
+      locale,
+      `<p>Our automated spam-protection system flagged your <b>${escapeHtml(brand)}</b> account for activity that looks automated or abusive, so it has been temporarily suspended.</p>` +
+        `<p>While suspended, your API keys cannot be used and you cannot sign in. <b>No data has been deleted.</b></p>` +
+        `<p>If you believe this is a mistake, email <a href="mailto:${escapeHtml(who)}">${escapeHtml(who)}</a> and we will review it.</p>`,
+      `<p>我们的自动反垃圾系统发现你的 <b>${escapeHtml(brand)}</b> 账户存在疑似自动化或滥用行为,因此已暂时停用该账户。</p>` +
+        `<p>停用期间,你的 API 密钥无法使用,也无法登录。<b>数据未被删除。</b></p>` +
+        `<p>如果你认为这是误判,请发送邮件至 <a href="mailto:${escapeHtml(who)}">${escapeHtml(who)}</a>,我们会进行复核。</p>`,
+      `<p>Hệ thống chống spam tự động của chúng tôi phát hiện tài khoản <b>${escapeHtml(brand)}</b> của bạn có dấu hiệu hoạt động tự động hoặc lạm dụng, nên tài khoản đã tạm thời bị khóa.</p>` +
+        `<p>Trong thời gian bị khóa, các API key của bạn không dùng được và bạn không thể đăng nhập. <b>Dữ liệu chưa bị xóa.</b></p>` +
+        `<p>Nếu bạn cho rằng đây là nhầm lẫn, hãy gửi email tới <a href="mailto:${escapeHtml(who)}">${escapeHtml(who)}</a> để được xem xét lại.</p>`
+    )
+  );
+  return deliver(
+    to,
+    pick(locale, `${brand}: your account has been suspended`, `${brand}:你的账户已被停用`, `${brand}: tài khoản của bạn đã bị khóa`),
+    text,
+    html
+  );
+}
+
 /** Warn a user their wallet has dropped below the threshold they set. */
 export async function sendLowBalance(
   to: string,
