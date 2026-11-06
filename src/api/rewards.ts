@@ -103,7 +103,11 @@ function verifyCallbackHash(signature: string, query: Record<string, string>, fu
   const u = query.user_id ?? query.external_id ?? "";
   const tx = query.tx_id ?? query.transaction_id ?? "";
   const reward = query.reward ?? "";
-  const urls = [fullUrlNoHash, queryNoHash];
+  // The app sees `http://` behind a TLS-terminating proxy, but the network signs
+  // the URL it configured (`https://…`). Try both schemes so a scheme mismatch
+  // does not silently reject a genuine callback.
+  const samePath = (scheme: string) => fullUrlNoHash.replace(/^https?:\/\//, `${scheme}://`);
+  const urls = [fullUrlNoHash, samePath("https"), samePath("http"), queryNoHash];
   const candidates: string[] = [];
   for (const urlNoHash of urls) {
     candidates.push(
