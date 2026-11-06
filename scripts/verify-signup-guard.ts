@@ -176,6 +176,13 @@ let cappedToken = "";
   check("purge-spam dry run does not delete", userRepos.getUserById(spam.id) !== null);
   const run = await (await adminReq("/users/purge-spam", { method: "POST" })).json();
   check("purge-spam deletes the disposable account", run.deleted >= 1 && userRepos.getUserById(spam.id) === null, JSON.stringify(run));
+
+  // GET /users flags disposable addresses, so the Users tab can filter to them.
+  const flagged = userRepos.createUser({ email: `flagged-${Date.now()}@mailinator.com`, emailVerified: false });
+  const clean = userRepos.createUser({ email: `clean-${Date.now()}@example.com`, emailVerified: true });
+  const list = await (await adminReq("/users")).json();
+  check("GET /users flags a disposable address", list.find((u: any) => u.id === flagged.id)?.disposable === true);
+  check("GET /users leaves a normal address unflagged", list.find((u: any) => u.id === clean.id)?.disposable === false);
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

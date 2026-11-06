@@ -14,8 +14,11 @@ const state = {
   // Users tab: free-text search + a status filter and sort order, all applied in
   // memory to the list already fetched. In-memory only, like the provider grid.
   usersSearch: "",
-  usersFilter: "all", // all | active | disabled | admin | balance | noemail
+  usersFilter: "all", // all | active | disabled | admin | balance | noemail | disposable
   usersSort: "newest", // newest | oldest | balance | name
+  // Ids ticked in the Users tab, so several accounts can be disabled or deleted
+  // in one action instead of one at a time.
+  usersSelected: new Set(),
   combos: [],
   // Recent per-combo activity (sparkline + TPS), keyed by combo name. Fetched
   // alongside the combo list; empty until the first refresh returns.
@@ -4006,6 +4009,7 @@ function userMatchesFilter(u, filter) {
     case "admin": return u.role === "admin";
     case "balance": return (u.balanceUsd || 0) > 0;
     case "noemail": return !u.email;
+    case "disposable": return Boolean(u.disposable);
     default: return true;
   }
 }
@@ -4035,6 +4039,63 @@ function clearUsersSearch() {
   const input = document.getElementById("usersSearch");
   if (input) input.value = "";
   renderUsers();
+}
+
+// ── Bulk selection & actions in the Users tab ─────────────────────────────────
+
+function toggleUserSelected(id, on) {
+  if (on) state.usersSelected.add(id);
+  else state.usersSelected.delete(id);
+  renderUsers();
+}
+
+/** Tick or untick every row currently shown (respects the active filter/search). */
+function toggleSelectAllUsers(on) {
+  const visible = visibleUsers();
+  state.usersSelected.clear();
+  if (on) for (const u of visible) state.usersSelected.add(u.id);
+  renderUsers();
+}
+
+function clearUsersSelection() {
+  state.usersSelected.clear();
+  renderUsers();
+}
+
+/**
+ * Disable a set of accounts in one request, with the same notice the per-row
+ * Manage → Disabled toggle sends. Confirms first because it affects people, and
+ * reports how many were disabled and how many notices went out.
+ */
+async function bulkDisableUsers(ids) {
+  const list = (ids || []).filter(Boolean);
+  if (!list.length) return Modal.alert("Nothing selected", "Tick some accounts first.");
+  const ok = await Modal.confirm(
+    `Disable ${list.length} account${list.length === 1 ? "" : "s"}?`,
+    "Each will be signed out of the gateway, its keys stopped, and it cannot sign in. " +
+      "They are emailed a suspension notice and can appeal. Data is kept.",
+    { danger: true, confirmLabel: `Disable ${list.length}` }
+  );
+  if (!ok) return;
+  try {
+    const res = await apiPost("/users/bulk-disable", { ids: list });
+    Toast.ok(`Disabled ${res.disabled}${res.notified ? ` · ${res.notified} notified` : ""}${res.skipped?.length ? ` · ${res.skipped.length} skipped` : ""}.`);
+    clearUsersSelection();
+    await loadUsers();
+  } catch (error) {
+    Modal.alert("Could not disable accounts", error.message);
+  }
+}
+
+/**
+ * Disable every account the current filter/search shows — the one-click way to
+ * clear a spam wave (e.g. filter to "Disposable email", then this). Re-reads the
+ * visible set at call time so it reflects what the operator is looking at.
+ */
+async function bulkDisableMatching() {
+  const ids = visibleUsers().map((u) => u.id);
+  if (!ids.length) return Modal.alert("Nothing to disable", "No accounts match the current filter.");
+  await bulkDisableUsers(ids);
 }
 
 /**
@@ -4075,6 +4136,25 @@ function renderUsers() {
   const visible = visibleUsers();
   const admins = usersState.filter((u) => u.role === "admin").length;
   const disabled = usersState.filter((u) => u.disabled).length;
+  const disposableCount = usersState.filter((u) => u.disposable).length;
+  const selectedCount = state.usersSelected.size;
+
+  // Bulk actions act on the ticked rows; "all matching" acts on the current
+  // filter/search result, so an operator can punch out a whole spam wave (e.g.
+  // filter to "Disposable" then disable all matching) without ticking each row.
+  const bulkBar = `
+    <div class="users-bulkbar">
+      <label class="users-selectall">
+        <input type="checkbox" id="usersSelectAll" ${visible.length && selectedCount === visible.length ? "checked" : ""} onchange="toggleSelectAllUsers(this.checked)">
+        <span>Select all shown</span>
+      </label>
+      <span class="users-bulkbar-count">${selectedCount ? `${selectedCount} selected` : "None selected"}</span>
+      <div class="users-bulkbar-actions">
+        <button class="btn btn-sm btn-secondary" onclick="bulkDisableUsers([...state.usersSelected])" ${selectedCount ? "" : "disabled"}>Disable selected</button>
+        <button class="btn btn-sm btn-secondary" onclick="bulkDisableMatching()">Disable all matching (${visible.length})</button>
+        <button class="btn btn-sm" onclick="clearUsersSelection()" ${selectedCount ? "" : "disabled"}>Clear</button>
+      </div>
+    </div>`;
 
   const toolbar = `
     <div class="users-toolbar">
@@ -4085,6 +4165,7 @@ function renderUsers() {
           <option value="all"${state.usersFilter === "all" ? " selected" : ""}>All users (${usersState.length})</option>
           <option value="active"${state.usersFilter === "active" ? " selected" : ""}>Active</option>
           <option value="disabled"${state.usersFilter === "disabled" ? " selected" : ""}>Disabled${disabled ? ` (${disabled})` : ""}</option>
+          <option value="disposable"${state.usersFilter === "disposable" ? " selected" : ""}>Disposable email${disposableCount ? ` (${disposableCount})` : ""}</option>
           <option value="admin"${state.usersFilter === "admin" ? " selected" : ""}>Admins${admins ? ` (${admins})` : ""}</option>
           <option value="balance"${state.usersFilter === "balance" ? " selected" : ""}>Has balance</option>
           <option value="noemail"${state.usersFilter === "noemail" ? " selected" : ""}>No email</option>
@@ -4097,7 +4178,7 @@ function renderUsers() {
         </select>
       </div>
       <button class="btn btn-secondary" onclick="composeEmail()" ${withEmail ? "" : "disabled"}>Email all</button>
-    </div>`;
+    </div>${bulkBar}`;
 
   if (!visible.length) {
     const why = state.usersSearch || state.usersFilter !== "all";
@@ -4115,9 +4196,14 @@ function renderUsers() {
     const badges = [
       u.role === "admin" ? '<span class="badge badge-info">admin</span>' : "",
       u.disabled ? '<span class="badge badge-warn">disabled</span>' : "",
+      u.disposable ? '<span class="badge badge-err" title="Address is on the disposable/throwaway list">disposable</span>' : "",
     ].join("");
+    const checked = state.usersSelected.has(u.id) ? "checked" : "";
     return `
-      <tr>
+      <tr${state.usersSelected.has(u.id) ? ' class="is-selected"' : ""}>
+        <td class="users-cell-check">
+          <input type="checkbox" class="users-row-check" data-id="${Modal.escape(u.id)}" ${checked} onchange="toggleUserSelected(this.dataset.id, this.checked)">
+        </td>
         <td class="users-cell-name">
           <div class="users-name">
             <span class="users-avatar" aria-hidden="true">${Modal.escape(initial)}</span>
@@ -4142,7 +4228,7 @@ function renderUsers() {
     <div class="table-wrap">
       <table class="log users-table">
         <thead><tr>
-          <th>User</th><th class="num">Balance</th><th>Joined</th><th class="users-th-actions">Actions</th>
+          <th class="users-th-check"></th><th>User</th><th class="num">Balance</th><th>Joined</th><th class="users-th-actions">Actions</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>

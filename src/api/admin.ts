@@ -2013,6 +2013,12 @@ function userView(u: ReturnType<typeof getAllUsers>[number]) {
     },
     /** Whether this account signed up through someone's referral link. */
     referred: Boolean(u.referredBy),
+    /**
+     * Whether the address is on the disposable/throwaway list, so the Users tab
+     * can filter to the accounts a spam wave tends to leave behind and act on
+     * them in one go.
+     */
+    disposable: u.email ? isDisposableEmail(u.email, blockedEmailDomains()) : false,
     createdAt: u.createdAt,
   };
 }

@@ -850,6 +850,28 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
 }
 .users-toolbar select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 
+/* Selection + bulk actions: an operator clearing a spam wave needs to act on
+   many rows at once, so the table gains a checkbox column and a bulk bar. */
+.users-bulkbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: -4px 0 14px;
+  padding: 8px 12px;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+.users-selectall { display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; color: var(--text-dim); }
+.users-selectall input { width: auto; accent-color: var(--accent); cursor: pointer; }
+.users-bulkbar-count { color: var(--text-faint); }
+.users-bulkbar-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.users-th-check, .users-cell-check { width: 1%; text-align: center; }
+.users-cell-check input { width: auto; accent-color: var(--accent); cursor: pointer; }
+.users-table tr.is-selected { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+
 .users-table { table-layout: auto; }
 .users-table td { vertical-align: middle; }
 .users-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text); }
