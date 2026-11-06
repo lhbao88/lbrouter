@@ -172,6 +172,39 @@ check("portal catalogue lists published combos", catalog.length === 2, `got ${ca
 check("catalogue prices are USD", catalog.some((c: any) => c.comboName === "paidcombo" && c.priceInputPerMTokensUsd === 3));
 check("catalogue carries a health status", catalog.every((c: any) => typeof c.status === "string"));
 check("a never-used combo reads as unused", catalog.find((c: any) => c.comboName === "paidcombo")?.status === "unused");
+check("an unlimited combo carries no budget", catalog.every((c: any) => c.budget === null));
+
+// ── Active-time budget: publish with a budget, then spend it ──────────────────
+{
+  await adminReq("/combos", { method: "POST", body: JSON.stringify({ name: "timedcombo", strategy: "fallback", models: ["openai/gpt-4o"] }) });
+  const published = await (await adminReq("/catalog/timedcombo", {
+    method: "PUT",
+    body: JSON.stringify({ access: "free", visibility: "public", timeBudgetHours: 2, idleTimeoutMins: 1 }),
+  })).json();
+  check("a budget in hours is stored in seconds", published.timeBudgetHours === 2, String(published.timeBudgetHours));
+  check("the idle window in minutes is stored", published.idleTimeoutMins === 1, String(published.idleTimeoutMins));
+  check("a fresh budget is fully remaining", published.budgetRemainingPct === 100);
+
+  // The portal catalogue reflects the budget for a signed-in user…
+  const timedCatalog = await (await portalReq("/catalog", {}, userToken)).json();
+  const timed = timedCatalog.find((c: any) => c.comboName === "timedcombo");
+  check("the portal catalogue shows the budget", timed?.budget?.totalHours === 2 && timed?.budget?.remainingPct === 100);
+
+  // …and the public pricing page shows the total window.
+  const pricing = await (await portalReq("/pricing", {})).json();
+  check("the pricing page shows budget hours", pricing.some((p: any) => p.budgetHours === 2));
+
+  // A reset endpoint exists and reports success.
+  check("reset-budget on a missing entry is a 404", (await adminReq("/catalog/ghost/reset-budget", { method: "POST" })).status === 404);
+  const reset = await adminReq("/catalog/timedcombo/reset-budget", { method: "POST" });
+  check("reset-budget succeeds", reset.status === 200 && (await reset.json()).activeTimeSecs === 0);
+
+  // Clearing the budget back to unlimited.
+  const cleared = await (await adminReq("/catalog/timedcombo", { method: "PUT", body: JSON.stringify({ timeBudgetHours: null }) })).json();
+  check("a null budget clears back to unlimited", cleared.timeBudgetHours === null && cleared.budgetRemainingPct === null);
+  await adminReq("/catalog/timedcombo", { method: "DELETE" });
+  await adminReq("/combos/timedcombo", { method: "DELETE" });
+}
 
 // An empty scope on a portal key means "all public models" (NOT all models).
 const openKeyRes = await portalReq("/keys", { method: "POST", body: JSON.stringify({ label: "open" }) }, userToken);

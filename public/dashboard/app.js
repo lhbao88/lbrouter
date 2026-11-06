@@ -3760,20 +3760,60 @@ function renderCatalog() {
             <h3>${Modal.escape(e.title || e.comboName)}
               <span class="badge ${e.access === "paid" ? "badge-info" : "badge-ok"}">${e.access}</span>
               ${e.enabled ? "" : '<span class="badge">hidden</span>'}
+              ${e.budgetExhausted ? '<span class="badge badge-err">budget spent</span>' : ""}
               ${missing ? '<span class="badge badge-warn">combo deleted</span>' : ""}
             </h3>
             <div class="mono muted">@${Modal.escape(e.comboName)}</div>
           </div>
           <div class="card-actions">
             <button class="btn btn-sm" onclick="editCatalog('${Modal.escape(e.comboName)}')">Edit</button>
+            ${e.timeBudgetHours !== null && e.timeBudgetHours !== undefined ? `<button class="btn btn-sm btn-ghost" onclick="resetBudget('${Modal.escape(e.comboName)}')">Reset budget</button>` : ""}
             <button class="btn btn-sm btn-ghost" onclick="unpublishCombo('${Modal.escape(e.comboName)}')">Unpublish</button>
           </div>
         </div>
         ${e.description ? `<p class="muted">${Modal.escape(e.description)}</p>` : ""}
         <div class="muted" style="margin-top:.5rem">${price}</div>
+        ${catalogBudgetLine(e)}
       </div>`;
     })
     .join("");
+}
+
+/**
+ * The active-time budget meter on a catalogue card: a bar of serving time left
+ * and a plain-language label. Empty for an unlimited combo so the card stays
+ * exactly as it was before budgets existed.
+ */
+function catalogBudgetLine(e) {
+  if (e.timeBudgetHours === null || e.timeBudgetHours === undefined) return "";
+  const pct = e.budgetRemainingPct ?? 0;
+  const tone = e.budgetExhausted ? "err" : pct <= 5 ? "err" : pct <= 25 ? "warn" : "ok";
+  const usedH = (e.activeTimeSecs / 3600).toFixed(2);
+  const leftH = Math.max(0, e.timeBudgetHours - e.activeTimeSecs / 3600).toFixed(2);
+  const label = e.budgetExhausted
+    ? `Budget spent — ${e.timeBudgetHours} h of active use used up; the combo is hidden until you reset it.`
+    : `${leftH} h of ${e.timeBudgetHours} h active time left (${usedH} h used).`;
+  return `
+    <div class="catalog-budget ${tone}" style="margin-top:.6rem">
+      <div class="catalog-budget-bar"><i style="width:${pct}%"></i></div>
+      <div class="muted" style="font-size:12px;margin-top:.3rem">${label}</div>
+    </div>`;
+}
+
+async function resetBudget(comboName) {
+  const ok = await Modal.confirm(
+    "Reset the active-time budget?",
+    `This zeroes how much serving time @${comboName} has used. It does not re-publish the combo — flip visibility back to Public on the edit form if it was auto-hidden.`,
+    { confirmLabel: "Reset" }
+  );
+  if (!ok) return;
+  try {
+    await apiPost(`/catalog/${encodeURIComponent(comboName)}/reset-budget`, {});
+    Toast.ok("Budget reset.");
+    await loadCatalog();
+  } catch (error) {
+    Toast.err(error.message);
+  }
 }
 
 async function showPublishCombo() {
@@ -3842,12 +3882,27 @@ function catalogFields({ comboOptions, entry }) {
       label: "Cache write price (USD per 1M tokens)",
       value: entry && entry.priceCacheWritePerMTokensUsd !== null ? entry.priceCacheWritePerMTokensUsd : "",
       min: 0, step: "0.01", placeholder: "default: 1.25 x input",
+    },
+    // Active-serving budget. Blank means unlimited (the default). The idle
+    // window is how long one request keeps the combo "active" after it returns,
+    // so overlapping bursts count once and long silences are free.
+    {
+      type: "number", name: "timeBudgetHours",
+      label: "Active time budget (hours)",
+      value: entry && entry.timeBudgetHours !== null && entry.timeBudgetHours !== undefined ? entry.timeBudgetHours : "",
+      min: 0, step: "0.25", placeholder: "blank: unlimited",
+    },
+    {
+      type: "number", name: "idleTimeoutMins",
+      label: "Request idle window (minutes)",
+      value: entry && entry.idleTimeoutMins !== undefined ? entry.idleTimeoutMins : 1,
+      min: 0, step: "0.5", placeholder: "default: 1",
     }
   );
   return fields;
 }
 
-/** Grey out the price fields unless access is "paid". */
+/** Grey out the price fields unless access is "paid"; the idle window only matters when a budget is set. */
 function catalogOnMount(body, { fields }) {
   const sync = () => {
     const access = body.querySelector('[data-field="access"] select')?.value;
@@ -3858,8 +3913,16 @@ function catalogOnMount(body, { fields }) {
       const input = wrap?.querySelector("input");
       if (input) input.disabled = !paid;
     }
+    // A blank budget means unlimited, and the idle window is meaningless then.
+    const budgetVal = body.querySelector('[data-field="timeBudgetHours"] input')?.value;
+    const hasBudget = budgetVal !== "" && Number(budgetVal) > 0;
+    const idleWrap = fields.idleTimeoutMins;
+    if (idleWrap) idleWrap.style.opacity = hasBudget ? "1" : "0.45";
+    const idleInput = idleWrap?.querySelector("input");
+    if (idleInput) idleInput.disabled = !hasBudget;
   };
   body.querySelector('[data-field="access"] select')?.addEventListener("change", sync);
+  body.querySelector('[data-field="timeBudgetHours"] input')?.addEventListener("input", sync);
   sync();
 }
 
@@ -3883,6 +3946,16 @@ async function saveCatalog(comboName, values) {
         values.priceCacheWrite === "" || values.priceCacheWrite === undefined
           ? null
           : Number(values.priceCacheWrite) || 0,
+      // Blank budget clears it back to unlimited (sent as null); the idle window
+      // rides along and the server clamps it.
+      timeBudgetHours:
+        values.timeBudgetHours === "" || values.timeBudgetHours === undefined
+          ? null
+          : Number(values.timeBudgetHours) || 0,
+      idleTimeoutMins:
+        values.idleTimeoutMins === "" || values.idleTimeoutMins === undefined
+          ? undefined
+          : Number(values.idleTimeoutMins) || 1,
     });
     Toast.ok(`@${comboName} published.`);
     await loadCatalog();

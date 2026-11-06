@@ -206,6 +206,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 30");
   }
 
+  if (version < 31) {
+    console.log("Running migration 031...");
+    migration031(db);
+    db.pragma("user_version = 31");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -740,6 +746,34 @@ function migration030(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_reward_events_user ON reward_events(userId, createdAt);
     CREATE INDEX IF NOT EXISTS idx_reward_events_session ON reward_events(provider, sessionId);
   `);
+}
+
+/**
+ * An active-request time budget for a published combo.
+ *
+ * The storefront can say "this combo is available for three hours of use",
+ * where "use" means time the combo was actually serving requests — not wall
+ * clock since publication. The counting copies the serverless convention
+ * (Modal, Cloud Run): a request opens a window of `idleTimeoutSecs` that keeps
+ * running after the response; windows that overlap count once, and a gap longer
+ * than the window contributes only the window itself. So a burst of traffic
+ * ticks down roughly in real time, while a combo nobody calls never advances.
+ *
+ * `timeBudgetSecs` NULL (or 0) means unlimited, which is every combo that has
+ * never been given a budget, so this is a pure additive change. When the
+ * accumulator reaches the budget, the storefront auto-hides the entry
+ * (`enabled = 0`, `visibility = 'hidden'`) rather than deleting anything — the
+ * admin resets the counter or raises the budget to bring it back.
+ *
+ * `lastBudgetTickAt` lives here rather than reusing `combos.stats.lastUsedAt`:
+ * the latter is a JSON blob in a different table, and the accumulator has to be
+ * updated in the same atomic statement as its own last-tick marker.
+ */
+function migration031(db: Database.Database) {
+  addColumn(db, "combo_catalog", "timeBudgetSecs", "INTEGER");
+  addColumn(db, "combo_catalog", "idleTimeoutSecs", "INTEGER NOT NULL DEFAULT 60");
+  addColumn(db, "combo_catalog", "activeTimeSecs", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "combo_catalog", "lastBudgetTickAt", "TEXT");
 }
 
 /**

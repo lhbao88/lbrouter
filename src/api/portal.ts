@@ -311,6 +311,12 @@ portal.get("/pricing", (c) => {
       e.priceCacheReadPerMTokensMicros === null ? null : microsToUsd(e.priceCacheReadPerMTokensMicros),
     priceCacheWritePerMTokensUsd:
       e.priceCacheWritePerMTokensMicros === null ? null : microsToUsd(e.priceCacheWritePerMTokensMicros),
+    // A limited-time combo shows its total active-time window on the pricing
+    // page; null for an unlimited one.
+    budgetHours:
+      e.timeBudgetSecs !== null && e.timeBudgetSecs > 0
+        ? Math.round((e.timeBudgetSecs / 3600) * 100) / 100
+        : null,
   }));
   return c.json(entries);
 });
@@ -827,6 +833,20 @@ portal.get("/catalog", (c) => {
       priceCacheWritePerMTokensUsd:
         e.priceCacheWritePerMTokensMicros === null ? null : microsToUsd(e.priceCacheWritePerMTokensMicros),
       status,
+      /**
+       * Active-time budget, when one is set: how much serving time the combo has
+       * in total and how much is left. Null for an unlimited combo. The portal
+       * uses `remainingPct` for a "time remaining" meter and hides an entry the
+       * gateway would already refuse; it never shows the raw kind of upstream
+       * routing behind it.
+       */
+      budget:
+        e.timeBudgetSecs !== null && e.timeBudgetSecs > 0
+          ? {
+              totalHours: Math.round((e.timeBudgetSecs / 3600) * 100) / 100,
+              remainingPct: Math.max(0, Math.round(((e.timeBudgetSecs - e.activeTimeSecs) / e.timeBudgetSecs) * 100)),
+            }
+          : null,
       /**
        * The recent-activity strip, exactly as the admin tab shows it: per-call
        * ticks (ok + latency), rolling success rate, average latency and TPS. The

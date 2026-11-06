@@ -512,6 +512,22 @@ select { cursor: pointer; appearance: none;
 .combo-activity-label b.spark-warn { color: #fbbf24; }
 .combo-activity-label b.spark-err { color: #f87171; }
 
+/* Active-time budget meter on a catalogue card. The bar is the share of the
+   serving-time budget still left; the colour follows the same ok/warn/err scale
+   as the activity labels so a nearly-spent combo reads as a warning at a glance. */
+.catalog-budget-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.catalog-budget-bar i { display: block; height: 100%; background: #4ade80; }
+.catalog-budget.warn .catalog-budget-bar i { background: #fbbf24; }
+.catalog-budget.err .catalog-budget-bar i { background: #f87171; }
+[data-theme="light"] .catalog-budget-bar i { background: #15803d; }
+[data-theme="light"] .catalog-budget.warn .catalog-budget-bar i { background: #b45309; }
+[data-theme="light"] .catalog-budget.err .catalog-budget-bar i { background: #b91c1c; }
+
 .spark {
   display: flex;
   gap: 2px;

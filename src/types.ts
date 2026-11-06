@@ -806,6 +806,25 @@ export interface CatalogEntry {
    */
   priceCacheReadPerMTokensMicros: number | null;
   priceCacheWritePerMTokensMicros: number | null;
+  /**
+   * Total active-serving time the combo may accrue before it is auto-hidden,
+   * in seconds. NULL (or 0) means unlimited.
+   *
+   * "Active" is not wall-clock: it advances only by the amount of time the combo
+   * is handling requests, plus a short tail after each one (see
+   * {@link idleTimeoutSecs}). A combo nobody calls never spends its budget.
+   */
+  timeBudgetSecs: number | null;
+  /**
+   * How long a single request keeps the combo "active" after it finishes, in
+   * seconds. A request arriving within the window of another counts once; a gap
+   * longer than the window adds only the window. Defaults to 60.
+   */
+  idleTimeoutSecs: number;
+  /** Active-serving time accrued so far, in seconds. */
+  activeTimeSecs: number;
+  /** ISO timestamp of the last accrual tick, or null if none has run yet. */
+  lastBudgetTickAt: string | null;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;

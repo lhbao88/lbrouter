@@ -769,6 +769,81 @@ for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-
   userRepos.deleteCatalogEntry("cache-priced");
 }
 
+// ── Active-time budget ──────────────────────────────────────────────────────
+// A published combo can be given a budget of "active serving time": the clock
+// advances only while the combo is handling requests, plus an idle tail after
+// each one (the serverless convention — Modal, Cloud Run). Overlapping requests
+// count once; a quiet combo never advances. When the budget is spent the entry
+// auto-hides rather than being deleted, and a reset gives it a fresh window.
+{
+  const userRepos = await import("../src/store/userRepos.js");
+  const db = (await import("../src/store/db.js")).getDb();
+  userRepos.upsertCatalogEntry("budget-combo", { title: "Budget", access: "free", visibility: "public", enabled: true });
+  check("a fresh entry has no budget", userRepos.getCatalogEntry("budget-combo")?.timeBudgetSecs === null);
+  check("...and defaults its idle window to 60s", userRepos.getCatalogEntry("budget-combo")?.idleTimeoutSecs === 60);
+
+  // With no budget, a tick is a no-op: the accumulator stays 0.
+  userRepos.tickTimeBudget("budget-combo");
+  check("a tick with no budget accrues nothing", userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs === 0);
+
+  // Give it a budget and an idle window, then backdate the last tick so the
+  // elapsed span is deterministic rather than racing the wall clock.
+  userRepos.upsertCatalogEntry("budget-combo", { timeBudgetSecs: 3600, idleTimeoutSecs: 60 });
+  check("the budget is stored in seconds", userRepos.getCatalogEntry("budget-combo")?.timeBudgetSecs === 3600);
+  check("the idle window is stored", userRepos.getCatalogEntry("budget-combo")?.idleTimeoutSecs === 60);
+  check("...and 0 clears back to unlimited", (() => {
+    userRepos.upsertCatalogEntry("budget-combo", { timeBudgetSecs: 0 });
+    return userRepos.getCatalogEntry("budget-combo")?.timeBudgetSecs === null;
+  })());
+
+  userRepos.upsertCatalogEntry("budget-combo", { timeBudgetSecs: 3600 });
+
+  // First tick with no marker: charges one whole idle window (the request that
+  // opened it).
+  userRepos.tickTimeBudget("budget-combo");
+  check("the first tick charges one idle window", userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs === 60, String(userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs));
+
+  // A tick 30s later adds 30s (under the window). Backdate the marker to be
+  // exact: the tick reads lastBudgetTickAt, not the clock, for the delta.
+  const backdate = (secsAgo: number) =>
+    db.prepare("UPDATE combo_catalog SET lastBudgetTickAt = ? WHERE comboName = 'budget-combo'")
+      .run(new Date(Date.now() - secsAgo * 1000).toISOString());
+  backdate(30);
+  userRepos.tickTimeBudget("budget-combo");
+  check("a tick 30s after the last adds 30s", userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs === 90, String(userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs));
+
+  // A gap far longer than the idle window adds only the window, not the gap.
+  backdate(7200);
+  userRepos.tickTimeBudget("budget-combo");
+  check("a 2-hour gap adds only the idle window", userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs === 150, String(userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs));
+
+  // A second tick in the same instant adds ~0, so overlapping requests do not
+  // double-count. (Elapsed rounds to 0 at millisecond resolution.)
+  const before = userRepos.getCatalogEntry("budget-combo")!.activeTimeSecs;
+  userRepos.tickTimeBudget("budget-combo");
+  check("an immediate second tick adds nothing", userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs === before);
+
+  // Spend the rest of the budget exactly and confirm the entry auto-hides. Lower
+  // the budget to 200s so the accumulator (150s) plus one more idle window (60s)
+  // crosses it — a 1-hour gap alone would only add the window, not the gap.
+  userRepos.upsertCatalogEntry("budget-combo", { timeBudgetSecs: 200 });
+  backdate(60);
+  const spent = userRepos.tickTimeBudget("budget-combo");
+  check("a tick that crosses the budget reports exhausted", spent.exhausted === true);
+  const hid = userRepos.getCatalogEntry("budget-combo")!;
+  check("...and the entry is auto-hidden", hid.visibility === "hidden" && hid.enabled === false);
+  check("...so it drops off the published catalogue", !userRepos.getPublishedCatalog().some((e) => e.comboName === "budget-combo"));
+
+  // Reset zeroes the accumulator but leaves the budget intact; the admin then
+  // re-publishes by flipping visibility/enabled back.
+  userRepos.resetTimeBudget("budget-combo");
+  check("a reset zeroes the accumulator", userRepos.getCatalogEntry("budget-combo")?.activeTimeSecs === 0);
+  check("...and clears the tick marker", userRepos.getCatalogEntry("budget-combo")?.lastBudgetTickAt === null);
+  check("...while keeping the budget", userRepos.getCatalogEntry("budget-combo")?.timeBudgetSecs === 200);
+
+  userRepos.deleteCatalogEntry("budget-combo");
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 
 repos.deleteConnection(c1.id);

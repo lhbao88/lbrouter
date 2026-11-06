@@ -688,6 +688,11 @@ function rowToCatalog(row: any): CatalogEntry {
       row.priceCacheWritePerMTokensMicros === null || row.priceCacheWritePerMTokensMicros === undefined
         ? null
         : row.priceCacheWritePerMTokensMicros,
+    timeBudgetSecs:
+      row.timeBudgetSecs === null || row.timeBudgetSecs === undefined ? null : row.timeBudgetSecs,
+    idleTimeoutSecs: row.idleTimeoutSecs ?? 60,
+    activeTimeSecs: row.activeTimeSecs ?? 0,
+    lastBudgetTickAt: row.lastBudgetTickAt ?? null,
     enabled: row.enabled === 1,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -719,6 +724,13 @@ export interface CatalogInput {
   /** `null` clears a stored override back to the upstream convention. */
   priceCacheReadPerMTokensMicros?: number | null;
   priceCacheWritePerMTokensMicros?: number | null;
+  /**
+   * Active-serving budget in seconds. `undefined` keeps the stored value, a
+   * number sets it, and `null` clears it back to unlimited.
+   */
+  timeBudgetSecs?: number | null;
+  /** Idle-tail window per request, seconds. `undefined` keeps the stored value. */
+  idleTimeoutSecs?: number;
   enabled?: boolean;
 }
 
@@ -764,6 +776,24 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
     // deliberate 0.
     priceCacheReadPerMTokensMicros: cachePrice(input.priceCacheReadPerMTokensMicros, existing?.priceCacheReadPerMTokensMicros ?? null),
     priceCacheWritePerMTokensMicros: cachePrice(input.priceCacheWritePerMTokensMicros, existing?.priceCacheWritePerMTokensMicros ?? null),
+    // `undefined` keeps whatever is stored; `null` clears back to unlimited; a
+    // number sets it. 0 is normalised to NULL — "no budget", never "instantly
+    // exhausted".
+    timeBudgetSecs:
+      input.timeBudgetSecs === undefined
+        ? existing?.timeBudgetSecs ?? null
+        : input.timeBudgetSecs === null || input.timeBudgetSecs <= 0
+          ? null
+          : Math.round(input.timeBudgetSecs),
+    idleTimeoutSecs:
+      input.idleTimeoutSecs !== undefined && Number.isFinite(input.idleTimeoutSecs)
+        ? Math.max(1, Math.round(input.idleTimeoutSecs))
+        : existing?.idleTimeoutSecs ?? 60,
+    // The accumulator and its tick marker are not editable through the publish
+    // form — they only move through tickTimeBudget/resetTimeBudget — so they are
+    // carried over untouched.
+    activeTimeSecs: existing?.activeTimeSecs ?? 0,
+    lastBudgetTickAt: existing?.lastBudgetTickAt ?? null,
     enabled: input.enabled ?? existing?.enabled ?? true,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -774,8 +804,9 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
       comboName, title, description, visibility, access,
       priceInputPerMTokensMicros, priceOutputPerMTokensMicros,
       priceCacheReadPerMTokensMicros, priceCacheWritePerMTokensMicros,
+      timeBudgetSecs, idleTimeoutSecs, activeTimeSecs, lastBudgetTickAt,
       enabled, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(comboName) DO UPDATE SET
       title = excluded.title,
       description = excluded.description,
@@ -785,6 +816,10 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
       priceOutputPerMTokensMicros = excluded.priceOutputPerMTokensMicros,
       priceCacheReadPerMTokensMicros = excluded.priceCacheReadPerMTokensMicros,
       priceCacheWritePerMTokensMicros = excluded.priceCacheWritePerMTokensMicros,
+      timeBudgetSecs = excluded.timeBudgetSecs,
+      idleTimeoutSecs = excluded.idleTimeoutSecs,
+      activeTimeSecs = excluded.activeTimeSecs,
+      lastBudgetTickAt = excluded.lastBudgetTickAt,
       enabled = excluded.enabled,
       updatedAt = excluded.updatedAt
   `).run(
@@ -797,6 +832,10 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
     entry.priceOutputPerMTokensMicros,
     entry.priceCacheReadPerMTokensMicros,
     entry.priceCacheWritePerMTokensMicros,
+    entry.timeBudgetSecs,
+    entry.idleTimeoutSecs,
+    entry.activeTimeSecs,
+    entry.lastBudgetTickAt,
     entry.enabled ? 1 : 0,
     entry.createdAt,
     entry.updatedAt
@@ -807,6 +846,80 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
 
 export function deleteCatalogEntry(comboName: string): boolean {
   return getDb().prepare("DELETE FROM combo_catalog WHERE comboName = ?").run(comboName).changes > 0;
+}
+
+/**
+ * Accrue active-serving time for a combo and, if its budget is now spent,
+ * auto-hide it from the storefront.
+ *
+ * Called once per *client* request to a published combo, after the response has
+ * gone out (see the V1 gateway's `finishCombo`). The increment is the time
+ * elapsed since the previous tick, capped at `idleTimeoutSecs`: two requests a
+ * second apart add one second; two requests two hours apart add only the idle
+ * window, so a quiet combo is charged for the window it stayed warm, not for
+ * the silence in between. The first-ever tick adds one whole idle window, which
+ * represents the request that opened it.
+ *
+ * The row read-modify-write runs inside a single transaction so concurrent
+ * requests to the same combo cannot both apply the same elapsed span; SQLite's
+ * writer lock serialises them and the second sees the first's tick marker.
+ *
+ * No budget (NULL or 0) is a fast no-op that touches nothing. Returns whether
+ * the budget is exhausted after this tick, so a caller may log it — but the
+ * enforcement itself is the auto-hide this function performs.
+ */
+export function tickTimeBudget(comboName: string): { exhausted: boolean; activeTimeSecs: number } {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT timeBudgetSecs, idleTimeoutSecs, activeTimeSecs, lastBudgetTickAt FROM combo_catalog WHERE comboName = ?")
+    .get(comboName) as
+    | { timeBudgetSecs: number | null; idleTimeoutSecs: number | null; activeTimeSecs: number | null; lastBudgetTickAt: string | null }
+    | undefined;
+
+  // No catalogue row, or no budget set: nothing to accrue.
+  if (!row || !row.timeBudgetSecs || row.timeBudgetSecs <= 0) {
+    return { exhausted: false, activeTimeSecs: row?.activeTimeSecs ?? 0 };
+  }
+
+  const idle = Math.max(1, row.idleTimeoutSecs ?? 60);
+  const now = Date.now();
+  const last = row.lastBudgetTickAt ? Date.parse(row.lastBudgetTickAt) : NaN;
+  // First tick, or an unparseable marker: charge one idle window. Otherwise the
+  // elapsed span, floored at 0 and capped at the idle window.
+  const deltaSecs = Number.isFinite(last) ? Math.min(Math.max((now - last) / 1000, 0), idle) : idle;
+
+  const active = (row.activeTimeSecs ?? 0) + deltaSecs;
+  const exhausted = active >= row.timeBudgetSecs;
+
+  const write = db.transaction(() => {
+    if (exhausted) {
+      // Auto-hide: hidden and disabled, but the row (and its history) stays so
+      // the admin can reset the counter or raise the budget to restore it.
+      db.prepare(
+        "UPDATE combo_catalog SET activeTimeSecs = ?, lastBudgetTickAt = ?, visibility = 'hidden', enabled = 0, updatedAt = ? WHERE comboName = ?"
+      ).run(Math.round(active), new Date(now).toISOString(), new Date(now).toISOString(), comboName);
+    } else {
+      db.prepare(
+        "UPDATE combo_catalog SET activeTimeSecs = ?, lastBudgetTickAt = ?, updatedAt = ? WHERE comboName = ?"
+      ).run(Math.round(active), new Date(now).toISOString(), new Date(now).toISOString(), comboName);
+    }
+  });
+  write();
+
+  return { exhausted, activeTimeSecs: Math.round(active) };
+}
+
+/**
+ * Zero a combo's active-time accumulator so a spent budget starts fresh. Does
+ * not change the budget itself, the idle window, or visibility — the admin
+ * re-publishes the entry to bring it back once the counter is reset.
+ */
+export function resetTimeBudget(comboName: string): boolean {
+  return (
+    getDb()
+      .prepare("UPDATE combo_catalog SET activeTimeSecs = 0, lastBudgetTickAt = NULL, updatedAt = ? WHERE comboName = ?")
+      .run(new Date().toISOString(), comboName).changes > 0
+  );
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

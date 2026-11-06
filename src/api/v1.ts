@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
-import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed, getUserGiftTokens } from "../store/userRepos.js";
+import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed, getUserGiftTokens, tickTimeBudget } from "../store/userRepos.js";
 import { resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart } from "../settings.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
@@ -719,6 +719,16 @@ async function finishCombo(
     });
   } catch (error) {
     console.error("[recordComboResult]", error);
+  }
+  // Accrue the combo's active-serving budget. Ticking *after* the response
+  // means this in-flight request is always served; once the budget is spent the
+  // storefront entry is auto-hidden, and the next request is rejected by the
+  // published-catalogue gate before routing. Best effort, like the stats write:
+  // a budget bookkeeping failure must never change the bytes the caller gets.
+  try {
+    tickTimeBudget(comboName);
+  } catch (error) {
+    console.error("[tickTimeBudget]", error);
   }
   return render(response);
 }

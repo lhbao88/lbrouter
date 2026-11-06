@@ -68,6 +68,7 @@ import {
   getCatalogEntry,
   upsertCatalogEntry,
   deleteCatalogEntry,
+  resetTimeBudget,
   getAllTopupRequests,
   getTopupRequest,
   resolveTopupRequest,
@@ -1878,6 +1879,17 @@ function catalogView(e: ReturnType<typeof getAllCatalog>[number]) {
       e.priceCacheWritePerMTokensMicros === null ? null : microsToUsd(e.priceCacheWritePerMTokensMicros),
     priceInputPerMTokensMicros: e.priceInputPerMTokensMicros,
     priceOutputPerMTokensMicros: e.priceOutputPerMTokensMicros,
+    // Active-time budget, shaped for the form (hours/minutes) plus what is left,
+    // so the card and the edit modal both read from one place.
+    timeBudgetHours:
+      e.timeBudgetSecs === null || e.timeBudgetSecs <= 0 ? null : Math.round((e.timeBudgetSecs / 3600) * 100) / 100,
+    idleTimeoutMins: Math.round((e.idleTimeoutSecs / 60) * 100) / 100,
+    activeTimeSecs: e.activeTimeSecs,
+    budgetRemainingPct:
+      e.timeBudgetSecs && e.timeBudgetSecs > 0
+        ? Math.max(0, Math.round(((e.timeBudgetSecs - e.activeTimeSecs) / e.timeBudgetSecs) * 100))
+        : null,
+    budgetExhausted: e.timeBudgetSecs !== null && e.timeBudgetSecs > 0 && e.activeTimeSecs >= e.timeBudgetSecs,
     enabled: e.enabled,
     comboExists: getComboByName(e.comboName) !== null,
     createdAt: e.createdAt,
@@ -1930,6 +1942,16 @@ admin.put("/catalog/:combo", async (c) => {
         : data.priceCacheWritePerMTokensUsd !== undefined
           ? usdToMicros(Number(data.priceCacheWritePerMTokensUsd))
           : undefined,
+    // Hours in the form; seconds in the store. `null` clears the budget back to
+    // unlimited, a number sets it, a missing field keeps what is stored.
+    timeBudgetSecs:
+      data.timeBudgetHours === null
+        ? null
+        : data.timeBudgetHours !== undefined
+          ? Math.round(Number(data.timeBudgetHours) * 3600)
+          : undefined,
+    idleTimeoutSecs:
+      data.idleTimeoutMins !== undefined ? Math.max(1, Math.round(Number(data.idleTimeoutMins) * 60)) : undefined,
   });
   return c.json(catalogView(entry));
 });
@@ -1939,6 +1961,22 @@ admin.delete("/catalog/:combo", (c) => {
     return c.json({ error: "Catalogue entry not found" }, 404);
   }
   return c.json({ success: true });
+});
+
+/**
+ * Reset a combo's active-time accumulator to zero (admin action).
+ *
+ * A spent budget auto-hides the entry; resetting the counter is the way to give
+ * it a fresh budget. Visibility is left as-is — if the auto-hide flipped it to
+ * hidden, the admin re-publishes through the normal edit form after resetting.
+ */
+admin.post("/catalog/:combo/reset-budget", (c) => {
+  const comboName = c.req.param("combo");
+  if (!getCatalogEntry(comboName)) {
+    return c.json({ error: "Catalogue entry not found" }, 404);
+  }
+  resetTimeBudget(comboName);
+  return c.json({ success: true, activeTimeSecs: 0 });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────
