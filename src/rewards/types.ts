@@ -55,6 +55,14 @@ export interface NormalizedCallback {
   rawUnits: number | null;
   /** Free-text note stored on the row (e.g. the network's status label). */
   detail: string;
+  /**
+   * An operator-facing warning about the callback, logged when the reward turns
+   * out to be unpayable through a configuration mistake rather than a normal
+   * screenout. The CPX "Currency Factor = 0" case is why this exists: the wall
+   * shows every survey as paid but the callback always arrives with a zero
+   * amount, which is silent and costs a real payout. Null when nothing is wrong.
+   */
+  warning?: string | null;
 }
 
 /** One survey/offer network. */

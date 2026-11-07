@@ -160,8 +160,14 @@ rewards.get("/callback/:provider", async (c) => {
 
   // The URL without the signature, in the order received — the signing target.
   // Drop the signature pair and any dangling separator; keep the rest verbatim.
-  const sigKey = net.id === "cpx" ? "secure_hash" : "hash";
-  const stripSig = (s: string) => s.replace(new RegExp(`([?&])${sigKey}=[^&]*&?`), "$1").replace(/[?&]$/, "");
+  // CPX templates name it `hash={secure_hash}` in one place and `secure_hash` in
+  // another, so both are stripped; every network's own `hash` is stripped too.
+  const sigKeys = net.id === "cpx" ? ["secure_hash", "hash"] : ["hash"];
+  const stripSig = (s: string) => {
+    let out = s;
+    for (const k of sigKeys) out = out.replace(new RegExp(`([?&])${k}=[^&]*&?`), "$1");
+    return out.replace(/[?&]$/, "");
+  };
   const fullNoHash = stripSig(c.req.url);
   const queryNoHash = stripSig(new URL(c.req.url).search);
 
@@ -173,6 +179,10 @@ rewards.get("/callback/:provider", async (c) => {
   const cb = net.parse(query);
   if (cb.test) return c.text(callbackAck(net.id));
   if (!cb.txId) return c.text(callbackAck(net.id));
+  // An operator misconfiguration the network reports as a normal callback — a
+  // payout that arrives at zero. Logged on every occurrence, since it is silent
+  // from the user's side and only the operator can fix it.
+  if (cb.warning) console.warn(`[rewards] ${net.id}: ${cb.warning}`);
 
   const payout = rewardPayout();
 
@@ -218,7 +228,10 @@ rewards.get("/callback/:provider", async (c) => {
     currencyUsd: cb.currencyUsd,
     kind: payout.kind,
     screened: cb.screened,
-    detail: capped ? "capped by daily limit" : cb.screened ? "screened out" : cb.detail,
+    // The warning (a zero payout from a dashboard misconfiguration) outranks the
+    // cosmetic notes: it is the one thing here an operator must act on, so it is
+    // what the row — and the admin view — shows.
+    detail: cb.warning || (capped ? "capped by daily limit" : cb.screened ? "screened out" : cb.detail),
   });
 
   if (!result.ok) {

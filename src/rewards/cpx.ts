@@ -19,6 +19,15 @@
  * *publisher's* revenue, which is higher and must never be credited). This
  * adapter credits from `amount_local`, which is USD when the CPX dashboard's
  * currency is set to USD — the setting the operator should choose.
+ *
+ * A CPX pitfall worth stating where an operator will see it: the profile's
+ * "Currency Factor" (Reward Settings → Currency Factor, "1 $ is ...") is the
+ * points a user earns per US dollar CPX pays out. Left at its default of 0,
+ * every survey on the wall renders as "+0.00" and every completion credits
+ * nothing — the wall looks broken but the callback still fires with a real
+ * amount. It is a dashboard setting, not a URL parameter (a `currency=USD`
+ * query string does not override it), so this adapter cannot fix it; the
+ * `zeroPayoutWarning` below is what tells the operator to go and set it.
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { EntryContext, NormalizedCallback, RewardNetwork } from "./types.js";
@@ -87,23 +96,35 @@ export function createCpxResearch(): RewardNetwork {
     parse(query): NormalizedCallback {
       // CPX sends `status=1` for a completed/credited task and `status=2` for a
       // chargeback (reversal). `trans_id` (their id for this payout) is the dedup
-      // key; our own session id comes back as `subid_1` — never their transaction
-      // id, which names no session of ours.
+      // key; our own session id comes back in `sub_id` (their postback template
+      // names it so) — never their transaction id, which names no session of
+      // ours. `subid_1` is also accepted: the dashboard sample uses both names.
       const status = String(query.status ?? "");
       const reversal = status === "2" || query.reversal === "true";
+      const currencyUsd = Number(query.amount_local) || 0;
+      const signed = query.secure_hash ?? query.hash ?? "";
+      // A credit callback that arrives with a zero amount is the "Currency
+      // Factor = 0" misconfiguration, not a normal event — the wall showed the
+      // user a reward and this server is about to pay nothing. Warn loudly so it
+      // is fixed instead of quietly short-changing every user.
+      const warning =
+        !reversal && currencyUsd === 0 && signed
+          ? "CPX sent a completion with amount_local=0 — set Reward Settings → Currency Factor (e.g. Currency Name USD, \"1 $ is\" 1.00) in the CPX dashboard, or every task credits nothing."
+          : null;
       return {
         txId: query.trans_id || query.transaction_id || query.tx_id || "",
-        sessionId: query.subid_1 || query.subid || null,
+        sessionId: query.sub_id || query.subid_1 || query.subid || null,
         reversal,
         screened: query.screenout === "1",
         test: query.debug === "true" || query.test === "1",
         // The user's reward, not the publisher's revenue. See the file header.
-        currencyUsd: Number(query.amount_local) || 0,
+        currencyUsd,
         // Let the server apply the operator's own rate to the USD amount, so a
         // dollar earned here is worth exactly what a dollar earned anywhere else
         // is — CPX's virtual-currency figure is not our unit.
         rawUnits: null,
         detail: status ? `status ${status}` : "",
+        warning,
       };
     },
   };

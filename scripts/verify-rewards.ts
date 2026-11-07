@@ -241,20 +241,43 @@ settings.updateSetting("rewardKind", "tokens");
   await app.request(`/api/rewards/callback/cpx?${cpxCb}`);
   check("...and a redelivery credits nothing more", giftTokens() - tokensBefore === 3);
 
+  // CPX's own postback template names the session parameter `sub_id` and the
+  // signature `hash` (not `secure_hash`). A real callback in that shape must
+  // still find the session and verify.
+  const cpxTxn2 = new URL((await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "cpx" }) }, TOKEN)).json()).url).searchParams.get("subid_1")!;
+  const before2 = giftTokens();
+  const sign2 = md5(`cpx_tx_2-${CPX_SECRET}`);
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_2&user_id=${userId}&amount_local=0.005&sub_id=${cpxTxn2}&hash=${sign2}`);
+  check("a callback in CPX's own template shape (sub_id + hash) credits", giftTokens() - before2 === 5, `delta ${giftTokens() - before2}`);
+
   // A forged hash credits nothing.
   const before = giftTokens();
   await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_forged&user_id=${userId}&amount_local=1&subid_1=${cpxTxn}&secure_hash=${md5("x")}`);
   check("a forged CPX callback credits nothing", giftTokens() === before);
 
-  // status=2 reverses a prior grant.
+  // status=2 reverses a prior grant: cpx_tx_1 granted 3 units, so reversing it
+  // takes exactly those 3 back off the current total.
+  const beforeReversal = giftTokens();
   const cpxSign2 = md5(`cpx_tx_1-${CPX_SECRET}`);
   await app.request(`/api/rewards/callback/cpx?status=2&trans_id=cpx_tx_1&user_id=${userId}&amount_local=0.003&subid_1=${cpxTxn}&secure_hash=${cpxSign2}`);
-  check("a CPX status=2 reverses the grant", giftTokens() === tokensBefore, `tokens ${giftTokens()}`);
+  check("a CPX status=2 reverses the grant", giftTokens() === beforeReversal - 3, `tokens ${giftTokens()}`);
 
   // History tags each row with its network.
   const hist = await (await rewardReq("/history", {}, TOKEN)).json();
   check("history tags rows with their network",
     hist.events.some((e: any) => e.provider === "cpx") && hist.events.some((e: any) => e.provider === "theoremreach"));
+
+  // The "Currency Factor = 0" misconfiguration: a completion arrives with a real
+  // transaction but amount_local=0. The server must record a row whose note names
+  // the fix, rather than silently paying nothing with no trace.
+  const cpxTxn3 = new URL((await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "cpx" }) }, TOKEN)).json()).url).searchParams.get("subid_1")!;
+  const sign3 = md5(`cpx_tx_zero-${CPX_SECRET}`);
+  const zeroBefore = giftTokens();
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_zero&user_id=${userId}&amount_local=0&sub_id=${cpxTxn3}&secure_hash=${sign3}`);
+  check("a zero-amount completion credits nothing", giftTokens() === zeroBefore);
+  const hist2 = await (await rewardReq("/history", {}, TOKEN)).json();
+  const zeroRow = hist2.events.find((e: any) => e.provider === "cpx" && e.detail && /Currency Factor/i.test(e.detail));
+  check("...and its note tells the operator to set the Currency Factor", !!zeroRow, zeroRow ? zeroRow.detail.slice(0, 60) : "no row");
 }
 
 // ── done ────────────────────────────────────────────────────────────────────
