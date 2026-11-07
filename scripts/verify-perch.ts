@@ -70,6 +70,12 @@ const CREDS = { accessToken: "session.jwt.token" } as any;
   check("that refreshes with the JSON protocol", entry?.oauth?.refreshProtocol === "perch", String(entry?.oauth?.refreshProtocol));
   check("on a public deployment it falls back to paste-back", entry?.oauth?.publicDeployment === "manual", String(entry?.oauth?.publicDeployment));
   check("with a loopback URI to quote", !!entry?.oauth?.manualRedirect, JSON.stringify(entry?.oauth?.manualRedirect));
+  // Perch's Supabase allowlist follows its own CLI, which binds 127.0.0.1 on an
+  // ephemeral port. A `localhost` host is NOT allowlisted: Supabase accepts any
+  // redirect_to at /authorize, then at the callback rejects it and dumps the
+  // browser on the app's sign-in?auth=error page instead of the loopback. The
+  // host must be the IP.
+  check("on the allowlisted 127.0.0.1 host, not localhost", entry?.oauth?.manualRedirect?.host === "127.0.0.1", String(entry?.oauth?.manualRedirect?.host));
   check("the executor is wired", PROVIDERS["perch"]?.executor === "perch", PROVIDERS["perch"]?.executor);
 }
 

@@ -1975,11 +1975,11 @@ async function runOAuthSession(session) {
   const body = session.manualCompletion
     ? `${notice}
        <p>${article(provider?.name || "provider")} ${Modal.escape(provider?.name || "provider")} sign-in has opened in a new tab. Approve access there.</p>
-       <p>Your browser will then try to open a <span class="mono">localhost</span> address and show an error — <strong>that is expected</strong>, because nothing is listening on your machine. Copy the full URL from the address bar and paste it here.</p>
+       <p>Your browser will then try to open a <span class="mono">localhost</span> address and show an error or a refused-connection page — <strong>that is expected</strong>, because nothing is listening on your machine. Copy the full URL from the address bar and paste it here.</p>
        <p class="field-hint">If nothing opened, <a href="${session.authUrl}" target="_blank" rel="noopener">open the sign-in page</a>.</p>
        <div class="field">
          <label for="oauthPasted">Redirected URL</label>
-         <input type="text" id="oauthPasted" placeholder="http://localhost:51121/callback?code=…" autocomplete="off" spellcheck="false">
+         <input type="text" id="oauthPasted" placeholder="http://127.0.0.1/callback?code=…" autocomplete="off" spellcheck="false">
        </div>
        <p class="field-hint" id="oauthStatus"></p>`
     : session.flow === "device"

@@ -54,7 +54,7 @@ export default {
      * Supabase, on a loopback port nothing listens on server-side).
      */
     publicDeployment: "manual",
-    manualRedirect: { port: 20181, path: "/callback", host: "localhost" },
+    manualRedirect: { port: 20181, path: "/callback", host: "127.0.0.1" },
   },
   models: [
     { id: "claude-opus-5.5", name: "Claude Opus 5.5" },
