@@ -73,14 +73,21 @@ async function tryNetwork(id: "cpx" | "theoremreach") {
   let qs: string;
   if (id === "cpx") {
     if (!s.cpxAppId || !s.cpxSecureHash) return console.log(`\n${id}: skipped — not configured`);
+    // amount_local must be in the unit CPX is configured to send, which is the
+    // whole point of the "CPX reward unit" setting. In "CPX currency" mode it is
+    // already tokens, so a dollar figure here would credit a fraction of a token
+    // and read as "it works, but pays nothing". Send a plain token figure in that
+    // mode instead — 1000 is a plausible small reward either way.
+    const usd = 0.5;
+    const amountLocal = s.cpxLocalUnit === "cpx" ? "1000" : usd.toFixed(2);
     // A real CPX postback carries the session id in sub_id; the test button often
     // sends none, so this replays the no-session case to exercise the fallback.
     qs = [
       "status=1",
       `trans_id=${tx}`,
       `user_id=${user!.id}`,
-      "amount_local=0.50",
-      "amount_usd=0.75",
+      `amount_local=${amountLocal}`,
+      `amount_usd=${usd}`,
       "offer_id=1",
       `hash=${md5(`${tx}-${s.cpxSecureHash}`)}`,
     ].join("&");
