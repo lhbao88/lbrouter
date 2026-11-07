@@ -878,7 +878,7 @@ export function createApiKey(
  * decided here — that needs the request's model string and is checked by the
  * gateway after resolution.
  */
-export type ApiKeyRejection = "disabled" | "expired" | "request_limit" | "token_limit" | "rpm_limit" | "spend_limit";
+export type ApiKeyRejection = "disabled" | "user_disabled" | "expired" | "request_limit" | "token_limit" | "rpm_limit" | "spend_limit";
 
 /**
  * Per-key RPM counters, one fixed window of 60s per key id.
@@ -922,6 +922,20 @@ export function validateApiKey(
 
   const rejection = apiKeyRejection(apiKey);
   if (rejection) return { apiKey, rejection };
+
+  /**
+   * A key belonging to a portal user is refused the moment that account is
+   * disabled — suspending a spam account must stop its keys, not just its login.
+   * Without this, `bulk-disable` would leave every harvested key working (the
+   * key's own `enabled` flag is untouched), which is exactly the hole a spam
+   * wave would slip through. Operator keys have no `userId` and are unaffected.
+   * Looked up only after the cheap per-key checks, and only for user keys, so a
+   * request from an operator key costs no extra query.
+   */
+  if (apiKey.userId) {
+    const owner = db.prepare("SELECT disabled FROM users WHERE id = ?").get(apiKey.userId) as any;
+    if (owner?.disabled) return { apiKey, rejection: "user_disabled" };
+  }
 
   /**
    * The RPM cap is checked after the lifetime caps and before the request is

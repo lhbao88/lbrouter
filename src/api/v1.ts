@@ -78,6 +78,7 @@ const REJECTION_RESPONSES: Record<
   { message: string; type: string; status: 401 | 429 }
 > = {
   disabled: { message: "This API key is disabled.", type: "authentication_error", status: 401 },
+  user_disabled: { message: "This account has been suspended.", type: "authentication_error", status: 401 },
   expired: { message: "This API key has expired.", type: "authentication_error", status: 401 },
   request_limit: {
     message: "This API key has reached its request limit.",

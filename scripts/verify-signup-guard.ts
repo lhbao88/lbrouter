@@ -183,6 +183,21 @@ let cappedToken = "";
   const list = await (await adminReq("/users")).json();
   check("GET /users flags a disposable address", list.find((u: any) => u.id === flagged.id)?.disposable === true);
   check("GET /users leaves a normal address unflagged", list.find((u: any) => u.id === clean.id)?.disposable === false);
+
+  // A disabled account's keys must stop working — otherwise suspending a spam
+  // account leaves every harvested key live. Operator keys (no userId) are
+  // unaffected. Exercised directly against the gate, which is what /v1 calls.
+  const owner = userRepos.createUser({ email: `owner-${Date.now()}@example.com`, emailVerified: true });
+  const { key: userKey } = repos.createApiKey("owner-key", { userId: owner.id });
+  check("a user-owned key is accepted while the account is active", repos.validateApiKey(userKey)?.rejection === null);
+  userRepos.updateUser(owner.id, { disabled: true });
+  const rejected = repos.validateApiKey(userKey);
+  check("...and refused once the account is disabled (user_disabled)", rejected?.rejection === "user_disabled", String(rejected?.rejection));
+  userRepos.updateUser(owner.id, { disabled: false });
+  check("...and accepted again once re-enabled", repos.validateApiKey(userKey)?.rejection === null);
+
+  const { key: operatorKey } = repos.createApiKey("operator-key"); // no userId
+  check("an operator key (no userId) is never blocked by a user's state", repos.validateApiKey(operatorKey)?.rejection === null);
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
