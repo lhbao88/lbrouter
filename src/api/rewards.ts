@@ -223,6 +223,7 @@ rewards.get("/callback/:provider", async (c) => {
   const result = creditReward({
     provider: net.id,
     sessionId: cb.sessionId,
+    fallbackUserId: cb.networkUserId,
     txId: cb.txId,
     rewardUnits: units,
     currencyUsd: cb.currencyUsd,

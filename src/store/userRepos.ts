@@ -2506,8 +2506,20 @@ export function createRewardSession(provider: string, userId: string): { id: str
   return { id, sessionId };
 }
 
+/**
+ * A template placeholder that a network failed to expand, e.g. the literal
+ * `{sub_id}` when a postback URL names the wrong placeholder. It is not a
+ * session id and must never be treated as one: every such callback would share
+ * the same string, so the first would create a row under it and every later
+ * user's reward would be attributed to that first account.
+ */
+function isUnusableSessionId(id: string | null | undefined): boolean {
+  return !id || id.includes("{") || id.includes("}");
+}
+
 /** The user a reward session belongs to, by the `transaction_id` the network echoes back. */
 export function getRewardSessionUserId(provider: string, sessionId: string): string | null {
+  if (isUnusableSessionId(sessionId)) return null;
   const row = getDb()
     .prepare("SELECT userId FROM reward_events WHERE provider = ? AND sessionId = ? LIMIT 1")
     .get(provider, sessionId) as any;
@@ -2530,6 +2542,12 @@ export interface RewardCreditInput {
   provider: string;
   /** The `transaction_id` the callback carried; finds the session. */
   sessionId: string | null;
+  /**
+   * Our user id as the network echoed it back, used only when `sessionId` finds
+   * no open session — a postback template that echoes the wrong placeholder
+   * would otherwise drop a real reward. Checked against a real account first.
+   */
+  fallbackUserId?: string | null;
   /** The network's own transaction id — the dedup key. */
   txId: string;
   /** Units to grant (tokens, or micro-USD for credit) after the operator's rate. */
@@ -2558,7 +2576,14 @@ export type RewardOutcome =
 export function creditReward(input: RewardCreditInput): RewardOutcome {
   const db = getDb();
   return db.transaction(() => {
-    const userId = input.sessionId ? getRewardSessionUserId(input.provider, input.sessionId) : null;
+    let userId = input.sessionId ? getRewardSessionUserId(input.provider, input.sessionId) : null;
+    // Fallback: a postback template that echoed the wrong placeholder leaves the
+    // session unfindable, but the id the network has for our user is our own id,
+    // so a reward still lands rather than vanishing. Confirmed against a real
+    // account — a stray or spoofed value attributes nothing.
+    if (!userId && input.fallbackUserId && getUserById(input.fallbackUserId)) {
+      userId = input.fallbackUserId;
+    }
     if (!userId) return { ok: false as const, error: "no_session" as const };
 
     // Already handled this exact transaction? (Another callback, or a retry.)
@@ -2575,10 +2600,14 @@ export function creditReward(input: RewardCreditInput): RewardOutcome {
     const status = input.screened ? "screened" : "credited";
     const detail = (input.detail ?? "").slice(0, 300);
 
-    // The open session row for this provider+session, not yet rewarded.
-    const sessionRow = db
-      .prepare("SELECT id FROM reward_events WHERE provider = ? AND sessionId = ? AND txId IS NULL LIMIT 1")
-      .get(input.provider, input.sessionId) as any;
+    // The open session row for this provider+session, not yet rewarded. A
+    // placeholder that never expanded names no session, so it is skipped here
+    // rather than matched — see isUnusableSessionId.
+    const sessionRow = isUnusableSessionId(input.sessionId)
+      ? null
+      : db
+          .prepare("SELECT id FROM reward_events WHERE provider = ? AND sessionId = ? AND txId IS NULL LIMIT 1")
+          .get(input.provider, input.sessionId) as any;
 
     if (sessionRow) {
       db.prepare(`

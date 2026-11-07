@@ -101,6 +101,7 @@ export function createTheoremReach(): RewardNetwork {
       return {
         txId: query.tx_id || query.transaction_id || "",
         sessionId: query.transaction_id || null,
+        networkUserId: query.user_id || query.external_id || null,
         reversal: query.reversal === "true",
         screened: query.screenout === "1",
         test: query.debug === "true",

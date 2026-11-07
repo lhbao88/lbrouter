@@ -114,6 +114,7 @@ export function createCpxResearch(): RewardNetwork {
       return {
         txId: query.trans_id || query.transaction_id || query.tx_id || "",
         sessionId: query.sub_id || query.subid_1 || query.subid || null,
+        networkUserId: query.user_id || query.ext_user_id || null,
         reversal,
         screened: query.screenout === "1",
         test: query.debug === "true" || query.test === "1",

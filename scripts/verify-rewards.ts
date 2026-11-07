@@ -250,6 +250,21 @@ settings.updateSetting("rewardKind", "tokens");
   await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_2&user_id=${userId}&amount_local=0.005&sub_id=${cpxTxn2}&hash=${sign2}`);
   check("a callback in CPX's own template shape (sub_id + hash) credits", giftTokens() - before2 === 5, `delta ${giftTokens() - before2}`);
 
+  // The postback URL a real operator pasted used `sub_id={sub_id}`, which CPX
+  // does not expand — so the callback carries the literal "{sub_id}" and the
+  // session is unfindable. The reward must still land, attributed by the user id
+  // the network has (which is our own), rather than vanishing without a trace.
+  const beforeLiteral = giftTokens();
+  const signLit = md5(`cpx_tx_literal-${CPX_SECRET}`);
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_literal&user_id=${userId}&amount_local=0.002&sub_id={sub_id}&hash=${signLit}`);
+  check("an unexpanded {sub_id} placeholder still credits via the user id", giftTokens() - beforeLiteral === 2, `delta ${giftTokens() - beforeLiteral}`);
+
+  // ...but a user id naming no real account is still refused.
+  const beforeBogus = giftTokens();
+  const signBogus = md5(`cpx_tx_bogus-${CPX_SECRET}`);
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_bogus&user_id=nobody-here&amount_local=0.5&sub_id=%7Bsub_id%7D&hash=${signBogus}`);
+  check("...and an unknown user id credits nothing", giftTokens() === beforeBogus);
+
   // A forged hash credits nothing.
   const before = giftTokens();
   await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_forged&user_id=${userId}&amount_local=1&subid_1=${cpxTxn}&secure_hash=${md5("x")}`);

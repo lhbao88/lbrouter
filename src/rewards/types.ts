@@ -43,6 +43,16 @@ export interface NormalizedCallback {
   txId: string;
   /** Our session id echoed back, when the network carries it. */
   sessionId: string | null;
+  /**
+   * Our user id echoed back as the network's user reference. Every network here
+   * is handed *our* id as its `ext_user_id`/`user_id`, so this is a real account
+   * id — a fallback for attributing a reward when the session id did not survive
+   * (e.g. a postback template that echoes the wrong placeholder), which would
+   * otherwise drop the reward silently. Never trusted for identity on its own:
+   * the signature has already been verified, and the id is checked against a
+   * real account before it is used.
+   */
+  networkUserId: string | null;
   /** This callback reverses an earlier grant rather than making one. */
   reversal: boolean;
   /** The user was screened out / the task was not completed in full. */
