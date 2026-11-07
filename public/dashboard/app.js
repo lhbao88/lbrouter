@@ -860,7 +860,7 @@ function chipRow(conn) {
 }
 
 async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEndpointName) {
-  const apiKeyProviders = state.registry.filter((p) => p.authTypes.includes("apikey"));
+  const apiKeyProviders = state.registry.filter((p) => p.authTypes.includes("apikey") && !p.hidden);
   let current = (presetProvider && providerOf(presetProvider)) || apiKeyProviders[0];
 
   /**
@@ -1828,7 +1828,7 @@ async function removeConnection(id) {
 
 async function showOAuthLogin(presetProvider) {
   if (presetProvider === "activepieces") return showActivepiecesLogin();
-  const oauthProviders = state.registry.filter((p) => p.oauth || p.accountLogin);
+  const oauthProviders = state.registry.filter((p) => (p.oauth || p.accountLogin) && !p.hidden);
 
   if (oauthProviders.length === 0) {
     return Modal.alert("No account logins available", "None of the configured providers support OAuth sign-in.");

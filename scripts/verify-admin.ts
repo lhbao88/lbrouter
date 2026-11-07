@@ -489,6 +489,16 @@ check(
       rawPerch?.oauth?.publicDeployment === "manual",
     `${rawPerch?.oauth?.flow} ${rawPerch?.oauth?.refreshProtocol} ${rawPerch?.oauth?.publicDeployment}`
   );
+  // Perch forbids third-party use of its hosted models ("direct API access is not
+  // included", enforced as perch_surface_required), so it is offered to no one —
+  // but the entry must still resolve for any connection made before that was known.
+  check("Perch is hidden from the provider pickers", rawPerch?.hidden === true, String(rawPerch?.hidden));
+  check("but still resolves by id", getRegistryEntry("perch") !== null);
+  check(
+    "and the registry projection carries the hidden flag",
+    registry.find((p: any) => p.id === "perch")?.hidden === true,
+    String(registry.find((p: any) => p.id === "perch")?.hidden)
+  );
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

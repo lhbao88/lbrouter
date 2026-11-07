@@ -401,6 +401,14 @@ export interface RegistryEntry {
    * provider that accepts a plain API key needs none of this.
    */
   tosWarning?: string;
+  /**
+   * Keep the entry out of the "add a provider" pickers while still resolving by
+   * id/alias — so a connection already made under it keeps working and rendering,
+   * but no one is offered it for a new one. Use it for a provider that has been
+   * retired because the vendor forbids third-party use: the code stays, the
+   * invitation goes. Perch is the case (see its registry note).
+   */
+  hidden?: boolean;
   transport: ProviderTransport;
   oauth?: ProviderOAuthConfig;
   models: ModelInfo[];

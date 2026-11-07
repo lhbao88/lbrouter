@@ -22,6 +22,15 @@ export default {
   id: "perch",
   alias: "perch",
   category: "oauth",
+  /**
+   * Hidden from the add-provider pickers. Perch's terms forbid using its hosted
+   * models from any client but its own Web/Desktop/CLI ("Direct API access is not
+   * included… may result in account suspension"), and the server enforces it with
+   * `perch_surface_required` — so a Pro account cannot be routed through brouter.
+   * The entry stays resolvable so an existing connection still renders, but it is
+   * no longer offered; adding it would only lead a user into a policy wall.
+   */
+  hidden: true,
   display: {
     name: "Perch AI",
     icon: "sparkles",

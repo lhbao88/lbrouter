@@ -344,6 +344,12 @@ admin.get("/registry", (c) => {
     website: entry.display.website,
     category: entry.category,
     accountLogin: entry.accountLogin === true,
+    /**
+     * Omitted from the add-provider pickers but still resolvable by id, so a
+     * connection made before it was retired keeps rendering. See
+     * `RegistryEntry.hidden`.
+     */
+    hidden: entry.hidden === true,
     format: entry.transport.format,
     apiKeyUrl: entry.apiKeyUrl ?? null,
     note: entry.note ?? null,
