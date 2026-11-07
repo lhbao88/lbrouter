@@ -33,6 +33,11 @@ export function getRewardNetwork(id: string): RewardNetwork | null {
   return NETWORKS.find((n) => n.id === id) ?? null;
 }
 
+/** The known network ids, for a log line that names what a bad callback should have used. */
+export function allRewardNetworkIds(): string {
+  return NETWORKS.map((n) => n.id).join(", ");
+}
+
 /** Whether "earn free tokens" is available at all — any network live. */
 export function rewardsEnabled(): boolean {
   return liveRewardNetworks().length > 0;

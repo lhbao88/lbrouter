@@ -21,7 +21,7 @@
 import { Hono } from "hono";
 import { verifyToken } from "../auth/session.js";
 import { getUserById, createRewardSession, creditReward, reverseReward, getRewardEvents, getRewardEarnedSince, getRewardSessionUserId } from "../store/userRepos.js";
-import { liveRewardNetworks, getRewardNetwork, rewardPayout, rewardsEnabled } from "../rewards/index.js";
+import { liveRewardNetworks, getRewardNetwork, rewardPayout, rewardsEnabled, allRewardNetworkIds } from "../rewards/index.js";
 import { getSettings } from "../settings.js";
 import type { User } from "../types.js";
 
@@ -152,8 +152,16 @@ rewards.get("/history", (c) => {
  */
 rewards.get("/callback/:provider", async (c) => {
   const net = getRewardNetwork(c.req.param("provider"));
+  // Every arrival is logged before anything can drop it. A network's test button
+  // and its real postbacks both hit this route, and a silent drop here is the
+  // hardest thing to diagnose from the outside — the caller sees "1" and assumes
+  // success. One line up front makes "did it even reach us" answerable.
+  console.log(`[rewards] ${c.req.param("provider")} callback: ${c.req.url}`);
   // An unknown provider is acknowledged so a misconfigured URL does not loop.
-  if (!net) return c.text("1");
+  if (!net) {
+    console.warn(`[rewards] unknown network "${c.req.param("provider")}" — ignored (known: ${allRewardNetworkIds()})`);
+    return c.text("1");
+  }
 
   const query: Record<string, string> = {};
   for (const [k, v] of new URL(c.req.url).searchParams) query[k] = v;
@@ -172,13 +180,22 @@ rewards.get("/callback/:provider", async (c) => {
   const queryNoHash = stripSig(new URL(c.req.url).search);
 
   if (!net.verify(query, fullNoHash, queryNoHash, getSettings())) {
-    console.warn(`[rewards] ${net.id} callback rejected: bad signature (${c.req.url})`);
+    console.warn(`[rewards] ${net.id} callback rejected: bad signature`);
     return c.text(callbackAck(net.id));
   }
 
   const cb = net.parse(query);
-  if (cb.test) return c.text(callbackAck(net.id));
-  if (!cb.txId) return c.text(callbackAck(net.id));
+  if (cb.test) {
+    console.log(`[rewards] ${net.id}: test callback — acknowledged, nothing credited`);
+    return c.text(callbackAck(net.id));
+  }
+  if (!cb.txId) {
+    console.warn(
+      `[rewards] ${net.id}: no transaction id in the callback — acknowledged, nothing credited. ` +
+        `A network's test button often sends none; a real completion always carries one.`
+    );
+    return c.text(callbackAck(net.id));
+  }
   // An operator misconfiguration the network reports as a normal callback — a
   // payout that arrives at zero. Logged on every occurrence, since it is silent
   // from the user's side and only the operator can fix it.

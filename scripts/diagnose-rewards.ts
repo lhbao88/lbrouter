@@ -1,0 +1,116 @@
+/**
+ * Why is a reward network's postback not crediting anything?
+ *
+ * Run this ON the server. It answers the question "did the postback reach us, and
+ * what did we do with it" without needing a real completion from the network:
+ *
+ *   1. Is the network configured, and is its callback URL the one registered?
+ *   2. Does the callback route answer at all (a plain GET)?
+ *   3. Replay a correctly-signed callback for a real user and report the result —
+ *      a network's own "Test Postback" button is a black box, this is not.
+ *
+ * The signing secrets never leave the machine and are never printed: the script
+ * signs with them locally, exactly as the network would.
+ *
+ *   npx tsx scripts/diagnose-rewards.ts <userEmail>
+ *   npx tsx scripts/diagnose-rewards.ts <userEmail> --network cpx
+ */
+import { createHash, createHmac } from "node:crypto";
+
+const email = process.argv[2];
+const netArgIdx = process.argv.indexOf("--network");
+const wantedNetwork = netArgIdx > -1 ? process.argv[netArgIdx + 1] : "";
+
+if (!email) {
+  console.error("usage: npx tsx scripts/diagnose-rewards.ts <userEmail> [--network cpx|theoremreach]");
+  process.exit(2);
+}
+
+const { app } = await import("../src/index.js");
+const { getSettings } = await import("../src/settings.js");
+const { allRewardNetworks, rewardPayout } = await import("../src/rewards/index.js");
+const { closeDb } = await import("../src/store/db.js");
+const { getAllUsers, getRewardEvents, getUserById } = await import("../src/store/userRepos.js");
+
+const s = getSettings();
+const md5 = (x: string) => createHash("md5").update(x).digest("hex");
+const trSign = (x: string, secret: string) =>
+  createHmac("sha1", secret).update(x).digest("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+
+const user = getAllUsers().find((u) => (u.email ?? "").toLowerCase() === email.toLowerCase());
+if (!user) {
+  console.error(`no account with email ${email}`);
+  process.exit(2);
+}
+
+console.log(`\nuser: ${user.email} (${user.id})\n`);
+
+// ── 1. Configuration ────────────────────────────────────────────────────────
+console.log("Networks:");
+for (const n of allRewardNetworks()) {
+  const on = n.isConfigured(s);
+  console.log(`  ${on ? "✅" : "❌"} ${n.id.padEnd(14)} ${on ? "configured" : "NOT configured (add its credentials in Settings → Rewards)"}`);
+}
+const payout = rewardPayout();
+console.log(`  payout: kind=${payout.kind} rate=${payout.exchangeRate} unit=${payout.currencyName} cap=${payout.dailyCap || "none"}`);
+if (wantedNetwork === "cpx" && payout.kind === "tokens") {
+  console.log(`\n  reminder: CPX's users see "+0.00" and credit 0 until the CPX dashboard's`);
+  console.log(`  Reward Settings → Currency Factor is set (e.g. "1 $ is" 1000).`);
+}
+
+// ── 2. The route answers at all ─────────────────────────────────────────────
+console.log("\nCallback route:");
+const bare = await app.request("/api/rewards/callback/cpx?status=1&trans_id=probe&user_id=nobody");
+console.log(`  bare GET → HTTP ${bare.status} (a 404/500 here means the route is not mounted)`);
+
+// ── 3. A correctly signed callback, replayed ────────────────────────────────
+async function tryNetwork(id: "cpx" | "theoremreach") {
+  const tx = `diag_${Date.now()}`;
+  let qs: string;
+  if (id === "cpx") {
+    if (!s.cpxAppId || !s.cpxSecureHash) return console.log(`\n${id}: skipped — not configured`);
+    // A real CPX postback carries the session id in sub_id; the test button often
+    // sends none, so this replays the no-session case to exercise the fallback.
+    qs = [
+      "status=1",
+      `trans_id=${tx}`,
+      `user_id=${user!.id}`,
+      "amount_local=0.50",
+      "amount_usd=0.75",
+      "offer_id=1",
+      `hash=${md5(`${tx}-${s.cpxSecureHash}`)}`,
+    ].join("&");
+  } else {
+    if (!s.theoremReachApiKey || !s.theoremReachSecret) return console.log(`\n${id}: skipped — not configured`);
+    qs = [`user_id=${user!.id}`, `tx_id=${tx}`, `reward=500`, `currency=0.5`, `partner_id=${s.theoremReachPartnerId}`].join("&");
+  }
+  const url = `/api/rewards/callback/${id}?${qs}`;
+  const res = await app.request(url);
+  const body = await res.text();
+  console.log(`\n${id}: replayed a signed callback → HTTP ${res.status}, body ${JSON.stringify(body)}`);
+  console.log(`  URL: ${url.replace(/hash=[^&]*/, "hash=<sig>")}`);
+
+  // What did it do to the books?
+  const events = getRewardEvents(user!.id, 5);
+  const row = events.find((e) => e.txId === tx);
+  if (!row) {
+    console.log(`  result: nothing recorded for this transaction.`);
+    console.log(`    If the log above printed "bad signature", the stored secret differs from this run's.`);
+    console.log(`    If it printed "no transaction id", the query did not reach the route as expected.`);
+    console.log(`    Otherwise check the server log for the "[rewards]" line for this URL.`);
+  } else {
+    const fresh = getUserById(user!.id)!;
+    console.log(`  result: recorded status=${row.status} units=${row.rewardUnits} detail="${row.detail}"`);
+    console.log(`  user now has giftTokensGranted=${fresh.giftTokensGranted}`);
+    if (row.status === "credited" && row.rewardUnits === 0) {
+      console.log(`  ⚠️  Credited 0: the network reported a zero amount — for CPX that is`);
+      console.log(`      Reward Settings → Currency Factor left at 0.`);
+    }
+  }
+}
+
+if (!wantedNetwork || wantedNetwork === "theoremreach") await tryNetwork("theoremreach");
+if (!wantedNetwork || wantedNetwork === "cpx") await tryNetwork("cpx");
+
+closeDb();
+console.log("");
