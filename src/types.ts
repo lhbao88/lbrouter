@@ -149,7 +149,7 @@ export type AuthScheme = "bearer" | "raw"; // raw = no scheme prefix
  * until the token appears — no code to exchange, no device code to type in.
  * CodeBuddy is the provider it was added for; see `src/oauth/externalLink.ts`.
  */
-export type OAuthFlow = "pkce" | "device" | "external-link" | "zcode" | "commandcode";
+export type OAuthFlow = "pkce" | "device" | "external-link" | "zcode" | "commandcode" | "perch";
 
 /** What a per-model test found, kept so the picker can show which ids work. */
 export interface ModelTestResult {
@@ -284,6 +284,14 @@ export interface ProviderOAuthConfig {
    * make it. Absent means the grant's token is the credential.
    */
   postExchange?: "cline" | "factory";
+  /**
+   * A provider whose token *refresh* is not the RFC 6749 form-encoded grant even
+   * though its login is ordinary. Perch's Supabase project refreshes with a JSON
+   * body, and `refreshToken()` sends a form body — so the refresh is dispatched
+   * to the provider's own code. Named separately from `postExchange`, which is
+   * about a login step, because Perch's login needs no second step at all.
+   */
+  refreshProtocol?: "perch";
   /**
    * The `zcode` flow: which platform to sign in to ("zai" or "bigmodel"), which
    * decides the flow's own host and the business API it resolves against. The

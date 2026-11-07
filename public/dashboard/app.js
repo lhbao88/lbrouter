@@ -2005,7 +2005,7 @@ async function runOAuthSession(session) {
    * for the provider to post a key to the router's own listener — and none of
    * that changes what the user does here, which is approve in the new tab.
    */
-  const OPENS_IN_BROWSER = ["pkce", "external-link", "zcode", "commandcode"];
+  const OPENS_IN_BROWSER = ["pkce", "external-link", "zcode", "commandcode", "perch"];
   if (OPENS_IN_BROWSER.includes(session.flow)) {
     window.open(session.authUrl, "_blank", "noopener");
   }

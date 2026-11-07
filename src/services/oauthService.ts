@@ -33,6 +33,16 @@ const commandCodeLogins = new Map<
   }
 >();
 
+/**
+ * Perch logins hold their own loopback listener (Supabase redirects back to it)
+ * and the closed-over verifier that finishes the exchange, so they are tracked
+ * beside the others and released the same way when the login ends.
+ */
+const perchLogins = new Map<
+  string,
+  { login: { result: Promise<{ code: string; state: string }>; close: () => void }; exchange: (code: string, proxy: ProxyConfig | null) => Promise<import("../oauth/perch.js").PerchTokens> }
+>();
+
 function pruneSessions(): void {
   const now = Date.now();
   for (const [id, session] of sessions) {
@@ -53,6 +63,11 @@ function closeLoopback(id: string): void {
 /** Release whatever a login is holding, whichever kind it was. */
 function releaseLogin(id: string): void {
   closeLoopback(id);
+  const perch = perchLogins.get(id);
+  if (perch) {
+    perchLogins.delete(id);
+    perch.login.close();
+  }
   const cc = commandCodeLogins.get(id);
   if (cc) {
     commandCodeLogins.delete(id);
@@ -324,6 +339,28 @@ async function beginGrant(
     return;
   }
 
+  /**
+   * Perch: a browser PKCE grant brokered by the app's own Supabase project, with
+   * a loopback redirect (the same one its CLI registers). The listener and the
+   * exchange both live in `src/oauth/perch.ts`; the session only carries the URL
+   * to open and the poll that finishes once the redirect lands.
+   */
+  if (oauth.flow === "perch") {
+    if (isPublicDeployment()) {
+      throw new Error(
+        "Perch signs in through a browser redirect to a loopback address on the machine running the browser, so it cannot complete on a public server. Run brouter locally to add this account."
+      );
+    }
+    const { beginPerchLogin } = await import("../oauth/perch.js");
+    const login = await beginPerchLogin(session.proxyConfig ?? null);
+    session.authUrl = login.authUrl;
+    session.interval = 2;
+    session.expiresAt = Date.now() + 10 * 60 * 1000;
+    session.flowExtra = { kind: "perch" };
+    perchLogins.set(session.id, { login, exchange: login.exchange });
+    return;
+  }
+
   if (oauth.flow === "device") {
     if (!oauth.deviceCodeUrl) throw new Error("Provider is missing deviceCodeUrl");
 
@@ -478,7 +515,8 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
     session.flow !== "device" &&
     session.flow !== "external-link" &&
     session.flow !== "zcode" &&
-    session.flow !== "commandcode"
+    session.flow !== "commandcode" &&
+    session.flow !== "perch"
   ) {
     return session;
   }
@@ -493,6 +531,65 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
   if (!oauth) {
     session.status = "error";
     session.error = "Provider no longer supports OAuth";
+    return session;
+  }
+
+  /**
+   * Perch: the loopback listener's promise settles when Supabase redirects the
+   * browser back with the code, then that code is exchanged for the account's
+   * token pair. A poll before the redirect arrives finds the session pending —
+   * the same race-the-listener shape as Command Code, so a poll never blocks the
+   * dashboard while the user is still approving in the browser.
+   */
+  if (session.flow === "perch") {
+    const tracked = perchLogins.get(session.id);
+    if (!tracked) {
+      session.status = "error";
+      session.error = "Login session expired — start again";
+      return session;
+    }
+
+    const settled: { captured: { code: string; state: string } | null; failure: Error | null } = {
+      captured: null,
+      failure: null,
+    };
+    await Promise.race([
+      tracked.login.result.then(
+        (value) => {
+          settled.captured = value;
+        },
+        (error: Error) => {
+          settled.failure = error;
+        }
+      ),
+      new Promise<void>((resolve) => setImmediate(resolve)),
+    ]);
+
+    if (settled.failure) {
+      session.status = "error";
+      session.error = settled.failure.message;
+      releaseLogin(session.id);
+      return session;
+    }
+    if (!settled.captured) return session; // still waiting for the browser
+
+    try {
+      const tokens = await tracked.exchange(settled.captured.code, session.proxyConfig ?? null);
+      session.connectionId = persistConnection(
+        session,
+        {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          expiresAt: tokens.expiresAt,
+        },
+        { accountEmail: tokens.email, perchUserId: tokens.userId }
+      );
+      session.status = "success";
+    } catch (error: any) {
+      session.status = "error";
+      session.error = error?.message || "Could not complete the Perch sign-in";
+    }
+    releaseLogin(session.id);
     return session;
   }
 

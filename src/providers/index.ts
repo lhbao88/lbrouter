@@ -7,6 +7,7 @@ import cline from "./registry/cline.js";
 import factory from "./registry/factory.js";
 import commandcode from "./registry/commandcode.js";
 import sim from "./registry/sim.js";
+import perch from "./registry/perch.js";
 import activepieces from "./registry/activepieces.js";
 import requesty from "./registry/requesty.js";
 import chutes from "./registry/chutes.js";
@@ -55,6 +56,7 @@ const REGISTRY: RegistryEntry[] = [
   factory,
   commandcode,
   sim,
+  perch,
   activepieces,
   requesty,
   chutes,

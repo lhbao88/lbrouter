@@ -152,7 +152,7 @@ export async function refreshConnectionToken(
    * instead — CodeBuddy's header-carried refresh token is the case this exists
    * for. See `refreshExternalLink`.
    */
-  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders" | "postExchange">
+  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders" | "postExchange" | "refreshProtocol">
 ): Promise<ConnectionCredentials> {
   // Check if refresh already in progress
   const existingLock = refreshLocks.get(connection.id);
@@ -197,6 +197,27 @@ export async function refreshConnectionToken(
         const text = String(error?.message || "");
         // 401/403, and a 400 naming the token invalid, are the sign-in gone.
         const permanent = /\b(400|401|403)\b/.test(text) && /invalid|expired|revoked|unauthorized|lapsed/i.test(text);
+        throw new OAuthRefreshError(text, permanent);
+      }
+    } else if (externalLink?.refreshProtocol === "perch") {
+      /**
+       * Perch's Supabase project refreshes with a JSON body (a form body is
+       * rejected `bad_json`), so it cannot go through `refreshToken()`. It
+       * rotates the refresh token, so what comes back replaces what was stored.
+       */
+      const { refreshPerchToken } = await import("./perch.js");
+      try {
+        const tokens = await refreshPerchToken(oldRefreshToken, resolveProxyConfig(connection));
+        newTokens = {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          expiresAt: tokens.expiresAt,
+        };
+      } catch (error: any) {
+        const text = String(error?.message || "");
+        // Supabase answers 400 for a dead refresh token; a transport hiccup is
+        // worth retrying, so only a clearly rejected grant is permanent.
+        const permanent = /invalid|expired|revoked|refresh token/i.test(text) && /\b400\b/.test(text);
         throw new OAuthRefreshError(text, permanent);
       }
     } else if (externalLink?.refreshUrl) {
@@ -298,12 +319,13 @@ export async function ensureFreshConnection(connection: Connection): Promise<Con
     oauth.refreshLeadMs,
     oauth.clientSecret,
     // Present only for the providers whose refresh is not the RFC 6749 grant.
-    oauth.refreshUrl || oauth.postExchange
+    oauth.refreshUrl || oauth.postExchange || oauth.refreshProtocol
       ? {
           refreshUrl: oauth.refreshUrl,
           refreshHeader: oauth.refreshHeader,
           staticHeaders: oauth.staticHeaders,
           postExchange: oauth.postExchange,
+          refreshProtocol: oauth.refreshProtocol,
         }
       : undefined
   );
@@ -326,7 +348,7 @@ export async function maybeRefreshConnection(
   clientId: string,
   refreshLeadMs?: number,
   clientSecret?: string,
-  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders" | "postExchange">
+  externalLink?: Pick<ProviderOAuthConfig, "refreshUrl" | "refreshHeader" | "staticHeaders" | "postExchange" | "refreshProtocol">
 ): Promise<Connection> {
   const { expiresAt, refreshToken } = connection.credentials;
 
