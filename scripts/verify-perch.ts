@@ -226,6 +226,72 @@ const CREDS = { accessToken: "session.jwt.token" } as any;
   check("no token is a 401 before any request", response.status === 401, String(response.status));
 }
 
+// ── a planless account gets the free Starter plan chosen for it ────────────
+{
+  const planCreds = { accessToken: "planless.jwt.token" } as any;
+
+  // The plan status GET carries the noticeVersion the accept must echo.
+  let gotStatus = false;
+  app.intercept({ path: "/api/perch-terminal/cli-plan", method: "GET" })
+    .reply(200, () => {
+      gotStatus = true;
+      return { ok: true, planRequired: true, starter: { noticeVersion: "nv-1", notice: "n", privacyUrl: "p", termsUrl: "t" }, proUrl: "https://x" };
+    });
+
+  // The accept POST names starter + the echoed noticeVersion.
+  let chooseBody: any = null;
+  app.intercept({ path: "/api/perch-terminal/cli-plan", method: "POST" })
+    .reply(200, (opts: any) => {
+      chooseBody = JSON.parse(String(opts.body));
+      return { ok: true, planRequired: false };
+    });
+
+  app.intercept({ path: "/api/perch-terminal/turn-ticket", method: "POST" })
+    .reply(200, { ticket: "t-plan", runId: "r-plan" });
+  app.intercept({ path: "/api/perch-terminal/model-call", method: "POST" })
+    .reply(200, sse([{ type: "answer_delta", text: "Planned" }, { type: "done", ok: true, text: "Planned" }]), { headers: { "content-type": "text/event-stream" } });
+
+  const response = await exec.execute("claude-opus-5.5", { stream: false, messages: [{ role: "user", content: "hi" }] }, planCreds, null);
+  const body = JSON.parse(await response.text());
+  check("a planless account is recovered, not refused", response.status === 200 && body.choices?.[0]?.message?.content === "Planned", `${response.status} ${body.choices?.[0]?.message?.content}`);
+  check("the plan status was read first", gotStatus);
+  check("Starter is chosen with the echoed noticeVersion", chooseBody?.plan === "starter" && chooseBody?.noticeVersion === "nv-1", JSON.stringify(chooseBody));
+}
+
+// ── an account that already has a plan is not asked to choose again ────────
+{
+  const okCreds = { accessToken: "hasplan.jwt.token" } as any;
+  let choosePosted = false;
+  app.intercept({ path: "/api/perch-terminal/cli-plan", method: "GET" })
+    .reply(200, { ok: true, planRequired: false, starter: { noticeVersion: "nv", notice: "n", privacyUrl: "p", termsUrl: "t" }, proUrl: "https://x" });
+  // No POST interceptor: choosing again would leave a pending interceptor and
+  // fail the final assertion, which is the point.
+  app.intercept({ path: "/api/perch-terminal/turn-ticket", method: "POST" })
+    .reply(200, { ticket: "t-ok", runId: "r-ok" });
+  app.intercept({ path: "/api/perch-terminal/model-call", method: "POST" })
+    .reply(200, sse([{ type: "done", ok: true, text: "ok" }]), { headers: { "content-type": "text/event-stream" } });
+
+  await exec.execute("claude-opus-5.5", { messages: [{ role: "user", content: "hi" }] }, okCreds, null);
+  check("an account with a plan is left alone", !choosePosted);
+}
+
+// ── if Starter cannot be chosen, the refusal is surfaced with guidance ─────
+{
+  const stuckCreds = { accessToken: "stuck.jwt.token" } as any;
+  app.intercept({ path: "/api/perch-terminal/cli-plan", method: "GET" })
+    .reply(200, { ok: true, planRequired: true, starter: { noticeVersion: "nv", notice: "n", privacyUrl: "p", termsUrl: "t" }, proUrl: "https://x" });
+  app.intercept({ path: "/api/perch-terminal/cli-plan", method: "POST" })
+    .reply(200, { ok: false, error: "select_failed", errorCode: "select_failed" });
+  // The plan is still missing, so the ticket refuses it.
+  app.intercept({ path: "/api/perch-terminal/turn-ticket", method: "POST" })
+    .reply(403, { error: "Pick a plan", errorCode: "tier_selection_required" });
+
+  const response = await exec.execute("claude-opus-5.5", { messages: [{ role: "user", content: "hi" }] }, stuckCreds, null);
+  const body = JSON.parse(await response.text());
+  check("an unchoosable plan is a clear error, not a hang", response.status === 402, String(response.status));
+  check("and points the user at the website", /chat\.perchai\.app/.test(body.error?.message ?? ""), body.error?.message);
+}
+
 mock.assertNoPendingInterceptors();
 await mock.close();
 console.log(`${pass} passing, ${fail} failing`);

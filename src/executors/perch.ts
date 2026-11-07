@@ -34,6 +34,18 @@ import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js"
 
 const MODEL_CALL_PATH = "/api/perch-terminal/model-call";
 const TURN_TICKET_PATH = "/api/perch-terminal/turn-ticket";
+const CLI_PLAN_PATH = "/api/perch-terminal/cli-plan";
+
+/**
+ * What a caller sees if the account still has no plan after brouter tried to
+ * pick the free one — the refusal is Perch's, and the fix is still theirs to
+ * make (e.g. Starter is full, or only a paid plan is offered).
+ */
+const PLAN_REQUIRED_MESSAGE =
+  "This Perch account has no plan yet. brouter tried to select the free Starter plan but Perch did not accept it — open https://chat.perchai.app, sign in with this account, choose a plan, then try again.";
+
+/** Access tokens already checked for a plan, so the extra calls happen once. */
+const planChecked = new Set<string>();
 
 /** The Perch app host the endpoints live on. */
 function perchUrl(baseUrl: string | undefined, path: string): string {
@@ -72,9 +84,22 @@ export class PerchExecutor extends BaseExecutor {
     const runId = newRunId();
     const wantsStream = body?.stream === true;
 
+    /**
+     * A brand-new Perch account has no plan until one is chosen during onboarding,
+     * and until then every turn is refused with `tier_selection_required`. Perch's
+     * own CLI settles this by picking the free Starter plan non-interactively, so
+     * brouter does the same once per session (a `Set`, so it is asked once) before
+     * the first turn, rather than telling the user to go click it on the website.
+     * Only Starter: a paid plan is the user's decision, never brouter's.
+     */
+    if (!planChecked.has(token)) {
+      planChecked.add(token);
+      await this.ensurePlan(token, proxyConfig, baseUrlOverride);
+    }
+
     // The ticket is what authorizes the proxy call on the account's behalf; a
     // failure here is a login/plan problem, not a transport one.
-    let ticket: { token: string; runId: string } | { error: Response };
+    let ticket: Awaited<ReturnType<PerchExecutor["fetchTicket"]>>;
     try {
       ticket = await this.fetchTicket(token, runId, proxyConfig, baseUrlOverride);
     } catch (error: any) {
@@ -148,15 +173,19 @@ export class PerchExecutor extends BaseExecutor {
 
   /**
    * Fetch a turn ticket. Mirrors the CLI: `{ surface, profile }` in, and either a
-   * ticket to send on the next call or a plan/rate-limit refusal worth surfacing
-   * as-is. A 401 means the session is gone.
+   * ticket to send on the next call or a structured refusal. The refusal carries
+   * Perch's own `errorCode` so `execute` can tell "choose a plan" (recoverable,
+   * brouter selects Starter) from an ordinary failure worth surfacing.
    */
   private async fetchTicket(
     token: string,
     runId: string,
     proxyConfig: ProxyConfig | null,
     baseUrlOverride: string | undefined
-  ): Promise<{ token: string; runId: string } | { error: Response }> {
+  ): Promise<
+    | { token: string; runId: string }
+    | { error: Response; errorCode?: string }
+  > {
     const response = await proxyFetch(
       perchUrl(baseUrlOverride, TURN_TICKET_PATH),
       {
@@ -177,16 +206,25 @@ export class PerchExecutor extends BaseExecutor {
       const text = await response.text().catch(() => "");
       const data = safeJson(text);
       const message = String(data?.error ?? "Perch turn rate limit reached for this plan.");
-      return { error: jsonError(429, message) };
+      return { error: jsonError(429, message), errorCode: data?.errorCode };
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
+      const data = safeJson(text);
+      // The plan gate answers `tier_selection_required`; other codes pass through.
+      const errorCode = typeof data?.errorCode === "string" ? data.errorCode : undefined;
+      if (errorCode === "tier_selection_required") {
+        return {
+          error: jsonError(402, PLAN_REQUIRED_MESSAGE),
+          errorCode,
+        };
+      }
       const status = response.status === 401 ? 401 : 502;
       const message =
         response.status === 401
           ? "The Perch session expired. Sign in again for this connection."
           : perchMessage(text) || `Perch turn ticket failed (HTTP ${response.status}).`;
-      return { error: jsonError(status, message) };
+      return { error: jsonError(status, message), errorCode };
     }
 
     const data = (await response.json().catch(() => null)) as any;
@@ -194,6 +232,58 @@ export class PerchExecutor extends BaseExecutor {
       return { error: jsonError(502, "Perch returned no turn ticket.") };
     }
     return { token: data.ticket, runId: typeof data.runId === "string" && data.runId ? data.runId : runId };
+  }
+
+  /**
+   * Make sure the account has a plan, picking the free Starter one if it does
+   * not. Mirrors the CLI's two-step: GET the plan status (which carries the
+   * `noticeVersion` the accept must echo), then POST `{ plan: "starter",
+   * noticeVersion }` only when `planRequired` is true. A no-op when a plan is
+   * already chosen; failures are swallowed so the turn itself reports the reason.
+   */
+  private async ensurePlan(
+    token: string,
+    proxyConfig: ProxyConfig | null,
+    baseUrlOverride: string | undefined
+  ): Promise<void> {
+    const url = perchUrl(baseUrlOverride, CLI_PLAN_PATH);
+    const headers = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+      "User-Agent": "perchai-cli/unknown",
+    };
+
+    try {
+      const statusRes = await proxyFetch(
+        url,
+        { method: "GET", headers, signal: AbortSignal.timeout(15_000) },
+        proxyConfig
+      );
+      if (!statusRes.ok) return;
+      const status = (await statusRes.json().catch(() => null)) as any;
+      // Nothing to choose: the account already has a plan.
+      if (status?.ok === true && status.planRequired === false) return;
+      const noticeVersion = status?.starter?.noticeVersion;
+      if (typeof noticeVersion !== "string" || !noticeVersion) return;
+
+      const chooseRes = await proxyFetch(
+        url,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ plan: "starter", noticeVersion }),
+          signal: AbortSignal.timeout(15_000),
+        },
+        proxyConfig
+      );
+      // Read the body so the socket is released; the turn that follows reports
+      // the truth either way.
+      await chooseRes.text().catch(() => "");
+    } catch {
+      // A network hiccup here just means the turn proceeds without a plan and the
+      // user sees Perch's own message — never a hard failure of the request.
+    }
   }
 }
 
