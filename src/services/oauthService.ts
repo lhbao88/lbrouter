@@ -1053,11 +1053,15 @@ export async function completeManualLogin(
       "No authorization code found in that. Paste the full URL from the address bar of the page you were redirected to."
     );
   }
-  if (state && state !== session.state) {
+  if (state && state !== (session.state ?? session.id)) {
     throw new Error("That URL belongs to a different sign-in attempt — start again.");
   }
 
-  return completeCallback(session.state!, code);
+  // Key by the session's own id, not `state`: PKCE sets state = id, but a Perch
+  // manual login sets no state at all, and passing `undefined` here looked up a
+  // session that does not exist ("Login session expired") even though this one
+  // was found a moment earlier.
+  return completeCallback(session.id, code);
 }
 
 /**

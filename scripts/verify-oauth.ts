@@ -1846,6 +1846,38 @@ try {
     }
   }
 
+  /**
+   * Perch's manual login sets no PKCE `state` (Supabase's authorize has no such
+   * parameter for us to carry), so the paste-back must find the session by its
+   * own id. It used to pass `session.state` — undefined — to the exchange, which
+   * looked up a nonexistent session and answered "Login session expired" even
+   * though the session was found a moment earlier. This locks in the id lookup.
+   */
+  {
+    const originalPublic = config.PUBLIC_URL;
+    (config as any).PUBLIC_URL = "https://router.example.test";
+    try {
+      const session = await startLogin("perch", "perch-paste-test");
+      check("perch manual login has no pkce state", session.state === undefined, String(session.state));
+      check("but offers a paste box", session.manualCompletion === true, String(session.manualCompletion));
+      check("and quotes the 127.0.0.1 loopback", /^http:\/\/127\.0\.0\.1:\d+\/callback$/.test(new URL(session.authUrl!).searchParams.get("redirect_to") ?? ""), new URL(session.authUrl!).searchParams.get("redirect_to") ?? "");
+
+      // A paste reaches the exchange (an unreachable/incorrect code fails there),
+      // not the "expired" lookup — which is the bug this guards.
+      let reachedExchange = "";
+      try {
+        await completeManualLogin(session.id, "http://127.0.0.1:20181/callback?code=a-bare-code");
+      } catch (error: any) {
+        reachedExchange = error.message;
+      }
+      check("the paste finds the session by id, not a missing state", !/session expired/i.test(reachedExchange), reachedExchange.slice(0, 90));
+
+      cancelLogin(session.id);
+    } finally {
+      (config as any).PUBLIC_URL = originalPublic;
+    }
+  }
+
   // A login that is not waiting on a paste must not accept one — this is the
   // local case, where the redirect is received normally.
   {
