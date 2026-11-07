@@ -110,11 +110,17 @@ if (wantedNetwork === "theoremreach" && s.theoremReachApiKey) {
   const q = `api_key=${encodeURIComponent(s.theoremReachApiKey)}&user_id=diag&external_id=diag&transaction_id=diag&currency_name_plural=tokens&currency_name_singular=token&exchange_rate=1000000&partner_id=${encodeURIComponent(s.theoremReachPartnerId || "1")}`;
   try {
     const res = await fetch(`${base}?${q}`, { headers: { "User-Agent": "Mozilla/5.0" }, redirect: "manual" });
-    console.log(`  entry link → HTTP ${res.status}${res.headers.get("location") ? ` → ${res.headers.get("location")}` : ""}`);
-    if (res.status === 200) {
-      console.log(`  ✅ their host answers and accepts our entry link.`);
-    } else if (res.headers.get("location")?.includes("please_restart")) {
+    const loc = res.headers.get("location") ?? "";
+    console.log(`  entry link → HTTP ${res.status}${loc ? ` → ${loc}` : ""}`);
+    if (res.status === 200 || loc.includes("/campaigns")) {
+      // 302 → /campaigns?...set_session=true is their SUCCESS path: the entry
+      // link was accepted and they minted a session. A blank survey page after
+      // this point is their /participate failing, not the entry link.
+      console.log(`  ✅ the entry link is accepted (their host minted a session).`);
+    } else if (loc.includes("please_restart")) {
       console.log(`  ⚠️  TheoremReach replied "please restart" — the api_key is likely wrong, or the app is paused.`);
+    } else {
+      console.log(`  ⚠️  unexpected response — check the api_key and partner_id.`);
     }
     console.log(`  Note: if a survey opens but its page is blank, that is TheoremReach's own`);
     console.log(`  /participate page failing (it 302s to their error), not this integration —`);
@@ -150,7 +156,20 @@ async function tryNetwork(id: "cpx" | "theoremreach") {
     ].join("&");
   } else {
     if (!s.theoremReachApiKey || !s.theoremReachSecret) return console.log(`\n${id}: skipped — not configured`);
-    qs = [`user_id=${user!.id}`, `tx_id=${tx}`, `reward=500`, `currency=0.5`, `partner_id=${s.theoremReachPartnerId}`].join("&");
+    // TheoremReach signs the whole callback URL before `&hash=`, so it must be
+    // built first and the hash appended — the signature covers the trailing
+    // partner_id, and signing a URL that later changes never verifies.
+    const bare = [
+      `user_id=${user!.id}`,
+      `tx_id=${tx}`,
+      `reward=500`,
+      `currency=0.5`,
+      ...(s.theoremReachPartnerId ? [`partner_id=${s.theoremReachPartnerId}`] : []),
+    ].join("&");
+    // Their server verifies against the https:// URL it was configured with; the
+    // app sees http:// in-process. Sign the https form, which verify() accepts.
+    const signedTarget = `https://localhost/api/rewards/callback/theoremreach?${bare}`;
+    qs = `${bare}&hash=${trSign(signedTarget, s.theoremReachSecret)}`;
   }
   const url = `/api/rewards/callback/${id}?${qs}`;
   const res = await app.request(url);
