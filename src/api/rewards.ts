@@ -214,11 +214,16 @@ rewards.get("/callback/:provider", async (c) => {
   // `reward`/`amount_local` field is in — a dollar earned is a dollar. A token
   // reward uses what the network already converted to our unit when it reports
   // one (TheoremReach does), else the dollar amount times the operator's rate.
-  const rawUnits = payout.kind === "credit"
-    ? Math.round(cb.currencyUsd * MICROS_PER_USD)
-    : cb.rawUnits !== null
-      ? cb.rawUnits
-      : Math.round(cb.currencyUsd * payout.exchangeRate);
+  // An amount the adapter has judged untrustworthy (a wrong profile currency CPX
+  // would have us multiply into an over-payment) is recorded but never paid. See
+  // NormalizedCallback.unpayable — a misconfigured payout is worse than none.
+  const rawUnits = cb.unpayable
+    ? 0
+    : payout.kind === "credit"
+      ? Math.round(cb.currencyUsd * MICROS_PER_USD)
+      : cb.rawUnits !== null
+        ? cb.rawUnits
+        : Math.round(cb.currencyUsd * payout.exchangeRate);
 
   // Daily cap: never grant past what the account may earn today from tasks. The
   // user is resolved from the session (not the query), so the cap counts the

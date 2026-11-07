@@ -102,15 +102,30 @@ export function createCpxResearch(): RewardNetwork {
       const status = String(query.status ?? "");
       const reversal = status === "2" || query.reversal === "true";
       const currencyUsd = Number(query.amount_local) || 0;
+      const amountUsd = Number(query.amount_usd) || 0;
       const signed = query.secure_hash ?? query.hash ?? "";
-      // A credit callback that arrives with a zero amount is the "Currency
-      // Factor = 0" misconfiguration, not a normal event — the wall showed the
-      // user a reward and this server is about to pay nothing. Warn loudly so it
-      // is fixed instead of quietly short-changing every user.
-      const warning =
-        !reversal && currencyUsd === 0 && signed
-          ? "CPX sent a completion with amount_local=0 — set Reward Settings → Currency Factor (e.g. Currency Name USD, \"1 $ is\" 1.00) in the CPX dashboard, or every task credits nothing."
-          : null;
+      // Two operator misconfigurations that arrive as an ordinary callback.
+      // Both are silent from the user's side and only the operator can fix them,
+      // so both are surfaced where the operator will see them.
+      let warning: string | null = null;
+      let unpayable = false;
+      if (!reversal && currencyUsd === 0 && signed) {
+        // The "Currency Factor = 0" case: the wall showed a reward, we are about
+        // to pay nothing. Not flagged unpayable — a zero pays zero either way, and
+        // the row is worth keeping as evidence of the misconfiguration.
+        warning =
+          "CPX sent a completion with amount_local=0 — set Reward Settings → Currency Factor (e.g. Currency Name USD, \"1 $ is\" 1.00) in the CPX dashboard, or every task credits nothing.";
+      } else if (!reversal && amountUsd > 0 && currencyUsd > amountUsd * 1.5) {
+        // `amount_local` is in the publisher profile's currency, which may not be
+        // USD. A user reward dwarfing the publisher's own USD revenue means the
+        // profile currency is something larger (VND, Coins), and this server would
+        // multiply that figure by the exchange rate — paying out many times over.
+        // (In USD the user's share is always the smaller of the two.) A wrong
+        // payout is worse than no payout: record it, credit nothing, and say why.
+        warning =
+          `CPX amount_local (${currencyUsd}) is far above amount_usd (${amountUsd}) — the CPX publisher profile currency is probably not USD, so the reward would be scaled wrong and has NOT been credited. Set the profile currency to USD.`;
+        unpayable = true;
+      }
       return {
         txId: query.trans_id || query.transaction_id || query.tx_id || "",
         sessionId: query.sub_id || query.subid_1 || query.subid || null,
@@ -126,6 +141,7 @@ export function createCpxResearch(): RewardNetwork {
         rawUnits: null,
         detail: status ? `status ${status}` : "",
         warning,
+        unpayable,
       };
     },
   };

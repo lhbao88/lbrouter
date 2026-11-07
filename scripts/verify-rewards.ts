@@ -293,6 +293,18 @@ settings.updateSetting("rewardKind", "tokens");
   const hist2 = await (await rewardReq("/history", {}, TOKEN)).json();
   const zeroRow = hist2.events.find((e: any) => e.provider === "cpx" && e.detail && /Currency Factor/i.test(e.detail));
   check("...and its note tells the operator to set the Currency Factor", !!zeroRow, zeroRow ? zeroRow.detail.slice(0, 60) : "no row");
+
+  // A profile currency that is not USD: amount_local is in that currency, so it
+  // dwarfs the publisher's USD revenue and would be scaled by the rate many times
+  // over. Warned about, not silently over-credited.
+  const cpxTxn4 = new URL((await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "cpx" }) }, TOKEN)).json()).url).searchParams.get("subid_1")!;
+  const sign4 = md5(`cpx_tx_nonusd-${CPX_SECRET}`);
+  const beforeNonUsd = giftTokens();
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_nonusd&user_id=${userId}&amount_local=12000&amount_usd=0.4&sub_id=${cpxTxn4}&secure_hash=${sign4}`);
+  check("a non-USD amount_local credits nothing", giftTokens() === beforeNonUsd, `delta ${giftTokens() - beforeNonUsd}`);
+  const hist3 = await (await rewardReq("/history", {}, TOKEN)).json();
+  const nonUsdRow = hist3.events.find((e: any) => /profile currency is probably not USD/i.test(e.detail || ""));
+  check("...and says why on the row rather than scaling it silently", !!nonUsdRow, nonUsdRow ? "flagged" : "no warning");
 }
 
 // ── done ────────────────────────────────────────────────────────────────────

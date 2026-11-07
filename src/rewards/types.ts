@@ -73,6 +73,15 @@ export interface NormalizedCallback {
    * amount, which is silent and costs a real payout. Null when nothing is wrong.
    */
   warning?: string | null;
+  /**
+   * The amount cannot be trusted and must not be paid — record the completion for
+   * the operator, credit nothing. Set when the reported figure is not merely zero
+   * (which pays nothing anyway) but wrong in a way that would over-credit, such as
+   * CPX reporting a reward in a non-USD profile currency that the exchange rate
+   * would then multiply many times over. A misconfigured payout is worse than no
+   * payout, and the row's `warning` says what to fix.
+   */
+  unpayable?: boolean;
 }
 
 /** One survey/offer network. */
