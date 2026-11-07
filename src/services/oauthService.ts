@@ -40,7 +40,7 @@ const commandCodeLogins = new Map<
  */
 const perchLogins = new Map<
   string,
-  { login: { result: Promise<{ code: string; state: string }>; close: () => void }; exchange: (code: string, proxy: ProxyConfig | null) => Promise<import("../oauth/perch.js").PerchTokens> }
+  { login: { result: Promise<{ code: string; state: string }> | null; close: () => void }; exchange: (code: string, proxy: ProxyConfig | null) => Promise<import("../oauth/perch.js").PerchTokens> }
 >();
 
 function pruneSessions(): void {
@@ -341,22 +341,34 @@ async function beginGrant(
 
   /**
    * Perch: a browser PKCE grant brokered by the app's own Supabase project, with
-   * a loopback redirect (the same one its CLI registers). The listener and the
-   * exchange both live in `src/oauth/perch.ts`; the session only carries the URL
-   * to open and the poll that finishes once the redirect lands.
+   * a loopback redirect (the same one its CLI registers).
+   *
+   *  - **Local**: brouter listens on the loopback, the browser redirects straight
+   *    back, and the poll exchanges the captured code.
+   *  - **Public deployment**: nothing can listen on the *user's* loopback, so the
+   *    redirect is quoted but never received — the user pastes the URL they land
+   *    on back, and `completeManualLogin` finishes it (the `manual` path).
    */
   if (oauth.flow === "perch") {
-    if (isPublicDeployment()) {
-      throw new Error(
-        "Perch signs in through a browser redirect to a loopback address on the machine running the browser, so it cannot complete on a public server. Run brouter locally to add this account."
-      );
-    }
     const { beginPerchLogin } = await import("../oauth/perch.js");
-    const login = await beginPerchLogin(session.proxyConfig ?? null);
+    const manual = isPublicDeployment();
+    const redirectUri = manual
+      ? `http://${oauth.manualRedirect?.host ?? "localhost"}:${oauth.manualRedirect?.port ?? 20181}${oauth.manualRedirect?.path ?? "/callback"}`
+      : undefined;
+    const login = await beginPerchLogin(session.proxyConfig ?? null, "google", redirectUri);
     session.authUrl = login.authUrl;
-    session.interval = 2;
+    session.redirectUri = login.redirectUri;
+    session.codeVerifier = login.codeVerifier;
     session.expiresAt = Date.now() + 10 * 60 * 1000;
     session.flowExtra = { kind: "perch" };
+    if (manual) {
+      // The paste-back flow: no listener, and the dashboard shows an input.
+      session.manualCompletion = true;
+      session.notice =
+        "Approve the sign-in in your browser, then paste the URL you land on back here — this server cannot receive the loopback redirect directly.";
+      return;
+    }
+    session.interval = 2;
     perchLogins.set(session.id, { login, exchange: login.exchange });
     return;
   }
@@ -542,8 +554,12 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
    * dashboard while the user is still approving in the browser.
    */
   if (session.flow === "perch") {
+    // A public deployment finishes through the pasted URL (`completeManualLogin`),
+    // not a listener, so there is nothing to poll — stay pending.
+    if (session.manualCompletion) return session;
+
     const tracked = perchLogins.get(session.id);
-    if (!tracked) {
+    if (!tracked || !tracked.login.result) {
       session.status = "error";
       session.error = "Login session expired — start again";
       return session;
@@ -554,7 +570,7 @@ export async function pollLogin(id: string): Promise<OAuthSession> {
       failure: null,
     };
     await Promise.race([
-      tracked.login.result.then(
+      tracked.login.result!.then(
         (value) => {
           settled.captured = value;
         },
@@ -960,6 +976,24 @@ export async function completeCallback(
   if (!oauth) throw new Error("Provider no longer supports OAuth");
 
   try {
+    if (session.flow === "perch") {
+      // Supabase's token endpoint is JSON-only (`auth_code`/`code_verifier`); the
+      // form-encoded `exchangeCode` above is rejected with `400 bad_json`.
+      const { finishPerchLogin } = await import("../oauth/perch.js");
+      const tokens = await finishPerchLogin(code, session.codeVerifier!, session.proxyConfig ?? null);
+      session.connectionId = persistConnection(
+        session,
+        {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          expiresAt: tokens.expiresAt,
+        },
+        { accountEmail: tokens.email, perchUserId: tokens.userId }
+      );
+      session.status = "success";
+      return session;
+    }
+
     const tokens = await exchangeCode(
       oauth.tokenUrl,
       oauth.clientId,

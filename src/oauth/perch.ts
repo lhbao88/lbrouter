@@ -52,11 +52,18 @@ export interface PerchTokens {
 export interface PerchLogin {
   /** The Supabase consent URL to open in a browser. */
   authUrl: string;
-  /** Resolves once the browser is redirected back, with the authorization code. */
-  result: Promise<{ code: string; state: string }>;
-  /** Release the loopback port. */
+  /** The redirect URI quoted to Supabase (a loopback, listened on only locally). */
+  redirectUri: string;
+  /** The PKCE verifier that finishes the exchange — kept on the session. */
+  codeVerifier: string;
+  /**
+   * Resolves once the browser is redirected back. Null on a public deployment,
+   * where nothing listens and the user pastes the URL back instead.
+   */
+  result: Promise<{ code: string; state: string }> | null;
+  /** Release the loopback port (a no-op when none was opened). */
   close: () => void;
-  /** Exchange the code the listener captured for the account's token pair. */
+  /** Exchange a captured code for the account's token pair. */
   exchange: (code: string, proxy: ProxyConfig | null) => Promise<PerchTokens>;
 }
 
@@ -132,22 +139,30 @@ async function supabaseToken(
  * Start a Perch sign-in. The loopback redirect is what the Supabase project
  * accepts (the CLI registers it), and the PKCE verifier proves this session owns
  * the code that comes back.
+ *
+ * `manualRedirectUri` switches it to the paste-back mode used on a deployment:
+ * nothing listens on that URI (it resolves on the *user's* machine), the consent
+ * page redirects there, the browser shows an error page, and the user pastes the
+ * URL back — `finishPerchLogin` then exchanges the code. Returns `result: null`
+ * in that mode, since no listener will ever fire.
  */
 export async function beginPerchLogin(
   proxy: ProxyConfig | null,
-  provider: "google" | "github" = "google"
+  provider: "google" | "github" = "google",
+  manualRedirectUri?: string
 ): Promise<PerchLogin> {
   const pkce = generatePKCE("S256");
+
   // Supabase accepts the redirect on any loopback port (the project treats the
-  // client as an installed app, RFC 8252 §7.3), so a random high port avoids the
-  // CLI's own listener, other logins, and any configured server port. A port can
-  // still be taken; a fresh random one on the next try is enough, since the
-  // redirect is quoted to Supabase only after a listener actually binds.
-  const capture = await openLoopback();
+  // client as an installed app, RFC 8252 §7.3). On a local run a listener
+  // captures the code; on a deployment the redirect is quoted to Supabase but
+  // never listened on — the user pastes the URL back instead.
+  const capture = manualRedirectUri ? null : await openLoopback();
+  const redirectUri = manualRedirectUri ?? capture!.redirectUri;
 
   const params = new URLSearchParams({
     provider,
-    redirect_to: capture.redirectUri,
+    redirect_to: redirectUri,
     code_challenge: pkce.codeChallenge,
     code_challenge_method: "s256",
   });
@@ -155,8 +170,10 @@ export async function beginPerchLogin(
 
   return {
     authUrl,
-    result: capture.result,
-    close: capture.close,
+    redirectUri,
+    codeVerifier: pkce.codeVerifier,
+    result: capture?.result ?? null,
+    close: capture?.close ?? (() => {}),
     exchange: (code, p) =>
       supabaseToken(
         "pkce",
@@ -164,6 +181,18 @@ export async function beginPerchLogin(
         p ?? proxy
       ),
   };
+}
+
+/**
+ * Exchange a code the user pasted back (public deployment). Same JSON grant the
+ * listener path uses; only how the code was obtained differs.
+ */
+export async function finishPerchLogin(
+  code: string,
+  codeVerifier: string,
+  proxy: ProxyConfig | null
+): Promise<PerchTokens> {
+  return supabaseToken("pkce", { auth_code: code, code_verifier: codeVerifier }, proxy);
 }
 
 /** Bind a loopback listener, retrying on a taken port. */

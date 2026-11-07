@@ -20,7 +20,7 @@
  */
 import { MockAgent, setGlobalDispatcher } from "undici";
 import { PerchExecutor } from "../src/executors/perch.js";
-import { refreshPerchToken, beginPerchLogin } from "../src/oauth/perch.js";
+import { refreshPerchToken, beginPerchLogin, finishPerchLogin } from "../src/oauth/perch.js";
 import { getRegistryEntry, PROVIDERS } from "../src/providers/index.js";
 
 let pass = 0;
@@ -68,7 +68,8 @@ const CREDS = { accessToken: "session.jwt.token" } as any;
   check("Perch is registered as an oauth provider", entry?.category === "oauth", entry?.category);
   check("with the bespoke perch flow", entry?.oauth?.flow === "perch", entry?.oauth?.flow);
   check("that refreshes with the JSON protocol", entry?.oauth?.refreshProtocol === "perch", String(entry?.oauth?.refreshProtocol));
-  check("and cannot run on a public deployment", entry?.oauth?.publicDeployment === "unsupported", String(entry?.oauth?.publicDeployment));
+  check("on a public deployment it falls back to paste-back", entry?.oauth?.publicDeployment === "manual", String(entry?.oauth?.publicDeployment));
+  check("with a loopback URI to quote", !!entry?.oauth?.manualRedirect, JSON.stringify(entry?.oauth?.manualRedirect));
   check("the executor is wired", PROVIDERS["perch"]?.executor === "perch", PROVIDERS["perch"]?.executor);
 }
 
@@ -85,6 +86,32 @@ const CREDS = { accessToken: "session.jwt.token" } as any;
   check("with an S256 challenge", url.searchParams.get("code_challenge_method") === "s256", String(url.searchParams.get("code_challenge_method")));
   const redirect = url.searchParams.get("redirect_to") ?? "";
   check("and a loopback redirect", /^http:\/\/127\.0\.0\.1:\d+\/callback$/.test(redirect), redirect);
+}
+
+// ── a public deployment quotes the manual redirect and opens no listener ────
+{
+  const manual = await beginPerchLogin(null, "google", "http://localhost:20181/callback");
+  const url = new URL(manual.authUrl);
+  const redirect = url.searchParams.get("redirect_to") ?? "";
+  check("the manual redirect is what Supabase is told", redirect === "http://localhost:20181/callback", redirect);
+  check("no listener is opened in manual mode", manual.result === null, String(manual.result));
+  check("and close() is a harmless no-op", typeof manual.close === "function", typeof manual.close);
+  manual.close();
+}
+
+// ── the pasted code is exchanged with Supabase's JSON grant ─────────────────
+{
+  let sawBody: any = null;
+  supabase
+    .intercept({ path: "/auth/v1/token?grant_type=pkce", method: "POST" })
+    .reply(200, (opts: any) => {
+      sawBody = JSON.parse(String(opts.body));
+      return { access_token: "pasted.access.jwt", refresh_token: "r", expires_in: 3600 };
+    });
+  const tokens = await finishPerchLogin("pasted-code", "the-verifier", null);
+  check("the pasted code goes as auth_code in JSON", sawBody?.auth_code === "pasted-code", JSON.stringify(sawBody));
+  check("with the session's verifier", sawBody?.code_verifier === "the-verifier", String(sawBody?.code_verifier));
+  check("and returns the token pair", tokens.accessToken === "pasted.access.jwt", tokens.accessToken);
 }
 
 // ── the refresh speaks Supabase's JSON grant ────────────────────────────────

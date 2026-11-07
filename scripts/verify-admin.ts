@@ -480,13 +480,13 @@ check(
   // Perch signs in through a Supabase-brokered browser PKCE grant and refreshes
   // with a JSON body, so it declares both its own flow and its own refresh
   // protocol — and, because the redirect is a loopback on the user's machine,
-  // that it cannot run on a public deployment.
+  // that a public deployment needs the paste-back fallback.
   const rawPerch = getRegistryEntry("perch");
   check(
     "Perch is a bespoke loopback-login, JSON-refresh provider",
     rawPerch?.oauth?.flow === "perch" &&
       rawPerch?.oauth?.refreshProtocol === "perch" &&
-      rawPerch?.oauth?.publicDeployment === "unsupported",
+      rawPerch?.oauth?.publicDeployment === "manual",
     `${rawPerch?.oauth?.flow} ${rawPerch?.oauth?.refreshProtocol} ${rawPerch?.oauth?.publicDeployment}`
   );
 }

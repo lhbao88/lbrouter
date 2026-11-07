@@ -28,7 +28,7 @@ export default {
     color: "#1F2937",
     website: "https://chat.perchai.app",
   },
-  note: "Sign in with the Google or GitHub account you use for Perch. Only the session tokens are stored, encrypted; they refresh automatically. Each turn creates a guest conversation on Perch's side and spends that account's plan allowance. Runs only when brouter is on the same machine as your browser (the sign-in redirect is to localhost), so a public server cannot add this account. Generation settings such as max_tokens and temperature are not forwarded; tool calls Perch makes internally are not surfaced to your client.",
+  note: "Sign in with the Google or GitHub account you use for Perch. Only the session tokens are stored, encrypted; they refresh automatically. Each turn creates a guest conversation on Perch's side and spends that account's plan allowance. The sign-in redirect goes to a localhost address: locally brouter catches it, and on a public deployment your browser lands on a dead localhost page and you paste that URL back. Generation settings such as max_tokens and temperature are not forwarded; tool calls Perch makes internally are not surfaced to your client.",
   tosWarning:
     "brouter signs in the way Perch's own CLI does and sends turns as that client against Perch's hosted models. Using a plan from outside Perch's own app may breach its terms, and access can be cut off without notice.",
   transport: {
@@ -46,9 +46,15 @@ export default {
     tokenUrl: "https://zlfuvsfjtgsdtqcaykia.supabase.co/auth/v1/token?grant_type=pkce",
     scopes: [],
     refreshProtocol: "perch",
-    // The sign-in redirect lands on the user's own loopback; a public server
-    // never receives it, so the dashboard says so rather than hanging.
-    publicDeployment: "unsupported",
+    /**
+     * The sign-in redirect lands on a loopback on the user's own machine. Locally
+     * brouter listens on it; on a deployment nothing can receive it, so the
+     * browser's redirect fails and the user pastes the URL back — the same
+     * paste-back flow Gemini CLI uses (`manualRedirect` names the URI quoted to
+     * Supabase, on a loopback port nothing listens on server-side).
+     */
+    publicDeployment: "manual",
+    manualRedirect: { port: 20181, path: "/callback", host: "localhost" },
   },
   models: [
     { id: "claude-opus-5.5", name: "Claude Opus 5.5" },
