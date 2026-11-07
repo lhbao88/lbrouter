@@ -98,6 +98,32 @@ if (wantedNetwork === "cpx" && s.cpxAppId) {
   }
 }
 
+// ── 2c. Is TheoremReach's own wall reachable? ───────────────────────────────
+// A blank survey page is usually the network's, not ours: the wall renders, then
+// its own /appuser_campaigns/.../participate page fails with a server-side
+// "survey could not be loaded" (their client_id/session_id, nothing we build).
+// This checks the part we DO control — that their host answers and that our entry
+// link is accepted (a 200, not a redirect to /please_restart).
+if (wantedNetwork === "theoremreach" && s.theoremReachApiKey) {
+  console.log(`\nTheoremReach live check:`);
+  const base = "https://theoremreach.com/respondent_entry/direct";
+  const q = `api_key=${encodeURIComponent(s.theoremReachApiKey)}&user_id=diag&external_id=diag&transaction_id=diag&currency_name_plural=tokens&currency_name_singular=token&exchange_rate=1000000&partner_id=${encodeURIComponent(s.theoremReachPartnerId || "1")}`;
+  try {
+    const res = await fetch(`${base}?${q}`, { headers: { "User-Agent": "Mozilla/5.0" }, redirect: "manual" });
+    console.log(`  entry link → HTTP ${res.status}${res.headers.get("location") ? ` → ${res.headers.get("location")}` : ""}`);
+    if (res.status === 200) {
+      console.log(`  ✅ their host answers and accepts our entry link.`);
+    } else if (res.headers.get("location")?.includes("please_restart")) {
+      console.log(`  ⚠️  TheoremReach replied "please restart" — the api_key is likely wrong, or the app is paused.`);
+    }
+    console.log(`  Note: if a survey opens but its page is blank, that is TheoremReach's own`);
+    console.log(`  /participate page failing (it 302s to their error), not this integration —`);
+    console.log(`  nothing here builds those client_id/session_id values. Retry later.`);
+  } catch (e: any) {
+    console.log(`  could not reach TheoremReach (${e.message}) — the server may have no outbound network.`);
+  }
+}
+
 // ── 3. A correctly signed callback, replayed ────────────────────────────────
 async function tryNetwork(id: "cpx" | "theoremreach") {
   const tx = `diag_${Date.now()}`;
