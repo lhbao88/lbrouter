@@ -19,16 +19,15 @@ if (!url) {
   process.exit(2);
 }
 
-const { rewardConfig } = await import("../src/settings.js");
-const cfg = rewardConfig();
-if (!cfg) {
-  console.error("rewards are not configured (rewardProvider/apiKey/secret) — set them in Settings → Rewards first");
+const { getSettings } = await import("../src/settings.js");
+const s = getSettings();
+const secret = s.theoremReachSecret;
+if (!secret) {
+  console.error("TheoremReach is not configured (apiKey/secret) - set them in Settings > Rewards first");
   process.exit(2);
 }
-const secret = cfg.secret;
 console.log(`secret length: ${secret.length} chars (value not printed)`);
-console.log(`api key: ${cfg.apiKey.slice(0, 4)}… (length ${cfg.apiKey.length})`);
-
+console.log(`api key: ${s.theoremReachApiKey.slice(0, 4)}... (length ${s.theoremReachApiKey.length})`);
 // Split the URL into its parts.
 const u = new URL(url);
 const hash = u.searchParams.get("hash") ?? "";

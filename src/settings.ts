@@ -496,22 +496,11 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "Payments",
   },
   // ── Rewards (earn free tokens by completing surveys) ────────────────────────
-  // A survey/offer network (TheoremReach) hosts the tasks; it calls back to this
-  // server, signed, when a user completes one, and this server credits the user.
-  // Everything is off until `rewardProvider` is set and the keys are filled in,
-  // so an install that never configures it behaves exactly as before.
-  {
-    key: "rewardProvider",
-    label: "Reward network",
-    help: "Turn on 'earn free tokens' by completing surveys. TheoremReach is the only network wired up. Off means the portal shows no rewards tab.",
-    type: "select",
-    default: "off",
-    options: [
-      { value: "off", label: "Off" },
-      { value: "theoremreach", label: "TheoremReach" },
-    ],
-    group: "Rewards",
-  },
+  // Survey/offer networks host the tasks; each calls back to this server, signed,
+  // when a user completes one, and this server credits the user. A network is on
+  // as soon as its credentials below are filled in — several may run at once, and
+  // the portal lists every live one so a user has more than one place to look for
+  // a task. An install that configures nothing behaves exactly as before.
   {
     key: "rewardKind",
     label: "Reward type",
@@ -577,6 +566,24 @@ export const SETTING_DEFS: SettingDef[] = [
     help: "Your publisher/partner ID from the TheoremReach dashboard. Required on the entry link.",
     type: "string",
     default: "",
+    group: "Rewards",
+  },
+  {
+    key: "cpxAppId",
+    label: "CPX Research App ID",
+    help: "The numeric App ID from your CPX Research publisher dashboard (e.g. 37962). Goes in the offerwall URL so CPX knows the app.",
+    type: "string",
+    default: "",
+    placeholder: "37962",
+    group: "Rewards",
+  },
+  {
+    key: "cpxSecureHash",
+    label: "CPX Research App Secure Hash",
+    help: "The 'App Secure Hash' from your CPX dashboard. Builds the signed offerwall link and verifies every reward callback — without it a callback cannot be trusted and no credit is given.",
+    type: "string",
+    default: "",
+    secret: true,
     group: "Rewards",
   },
 
@@ -721,7 +728,6 @@ export interface Settings {
   stripeWebhookSecret: string;
   paymentCreditPacks: string;
   paymentDepositBonus: string;
-  rewardProvider: string;
   rewardKind: string;
   rewardExchangeRate: number;
   rewardCurrencyName: string;
@@ -729,6 +735,8 @@ export interface Settings {
   theoremReachApiKey: string;
   theoremReachSecret: string;
   theoremReachPartnerId: string;
+  cpxAppId: string;
+  cpxSecureHash: string;
 }
 
 /**
@@ -879,7 +887,6 @@ export function getSettings(): Settings {
     stripeWebhookSecret: readString("stripeWebhookSecret", process.env.STRIPE_WEBHOOK_SECRET),
     paymentCreditPacks: readString("paymentCreditPacks", process.env.PAYMENT_CREDIT_PACKS),
     paymentDepositBonus: readString("paymentDepositBonus", process.env.PAYMENT_DEPOSIT_BONUS),
-    rewardProvider: readSelect("rewardProvider", process.env.REWARD_PROVIDER === "theoremreach" ? "theoremreach" : ""),
     rewardKind: readSelect("rewardKind", process.env.REWARD_KIND === "credit" ? "credit" : ""),
     rewardExchangeRate: readNumber("rewardExchangeRate"),
     rewardCurrencyName: readString("rewardCurrencyName", process.env.REWARD_CURRENCY_NAME),
@@ -887,6 +894,8 @@ export function getSettings(): Settings {
     theoremReachApiKey: readString("theoremReachApiKey", process.env.THEOREMREACH_API_KEY),
     theoremReachSecret: readString("theoremReachSecret", process.env.THEOREMREACH_SECRET),
     theoremReachPartnerId: readString("theoremReachPartnerId", process.env.THEOREMREACH_PARTNER_ID),
+    cpxAppId: readString("cpxAppId", process.env.CPX_APP_ID),
+    cpxSecureHash: readString("cpxSecureHash", process.env.CPX_SECURE_HASH),
   };
 
   cache = { value, at: Date.now() };
@@ -1033,36 +1042,18 @@ export function freeTokenBudget(): { limit: number; period: FreeTokenPeriod } | 
 }
 
 /**
- * The earn-free-tokens configuration, or null when rewards are off.
+ * Whether any survey/offer network is configured — the portal shows the rewards
+ * tab and the landing advertises it only when this is true.
  *
- * Off unless a provider is chosen AND its API key and secret are both set — an
- * install that turned the tab on but has not pasted credentials must not offer a
- * wall that would never credit. The exchange rate and currency name are only
- * meaningful alongside a provider.
+ * The reward configuration itself (the live networks and the shared payout) lives
+ * in `./rewards`, which reads the settings directly; this is the one-line gate
+ * for callers that only need the boolean.
  */
-export function rewardConfig(): {
-  provider: "theoremreach";
-  kind: "tokens" | "credit";
-  exchangeRate: number;
-  currencyName: string;
-  dailyCap: number;
-  apiKey: string;
-  secret: string;
-  partnerId: string;
-} | null {
+export function rewardsAvailable(): boolean {
   const s = getSettings();
-  if (s.rewardProvider !== "theoremreach") return null;
-  if (!s.theoremReachApiKey || !s.theoremReachSecret) return null;
-  return {
-    provider: "theoremreach",
-    kind: s.rewardKind === "credit" ? "credit" : "tokens",
-    exchangeRate: s.rewardExchangeRate > 0 ? s.rewardExchangeRate : 1_000_000,
-    currencyName: (s.rewardCurrencyName || "token").trim() || "token",
-    dailyCap: Math.max(0, Math.round(s.rewardDailyTokenCap || 0)),
-    apiKey: s.theoremReachApiKey,
-    secret: s.theoremReachSecret,
-    partnerId: s.theoremReachPartnerId || "",
-  };
+  return Boolean(
+    (s.theoremReachApiKey && s.theoremReachSecret) || (s.cpxAppId && s.cpxSecureHash)
+  );
 }
 
 /**

@@ -1274,9 +1274,25 @@ a, .linklike {
   color: #fff;
   background: var(--violet);
 }
+/* One row per survey/offer network on the "Earn tokens" tab. Several providers
+   can be live at once, so the user sees them as a list of places to find a task
+   rather than a single "open" button that hides the rest. */
+.task-providers { display: flex; flex-direction: column; gap: 0.75rem; }
+.task-provider {
+  display: flex; align-items: center; gap: 1rem; flex-wrap: wrap;
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--ink-850);
+}
+.task-provider-body { flex: 1 1 12rem; min-width: 0; }
+.task-provider-name { font-weight: 700; color: var(--text); font-size: 14.5px; }
+.task-provider-blurb { color: var(--text-dim); font-size: 13.5px; margin-top: 0.15rem; }
+.task-provider .btn { flex: none; }
 @media (max-width: 560px) {
   .promo-banner { flex-wrap: wrap; }
   .promo-banner .btn { width: 100%; }
+  .task-provider .btn { width: 100%; }
 }
 
 .grid { display: grid; gap: 1rem; }

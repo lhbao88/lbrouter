@@ -32,6 +32,7 @@ import { getLiveTraffic } from "../store/liveTraffic.js";
 import {
   describeSettings,
   getEffectiveSettings,
+  getSettings,
   resolvedPublicUrl,
   updateSetting,
   validateSetting,
@@ -89,7 +90,8 @@ import {
 import { sendTest, sendTopupResolved, sendBroadcast, sendAccountDisabled, isEmailConfigured } from "../services/mailer.js";
 import { allPaymentProviders } from "../payments/index.js";
 import { webhookUrl } from "../payments/http.js";
-import { rewardConfig, blockedEmailDomains, resolvedSmtp } from "../settings.js";
+import { blockedEmailDomains, resolvedSmtp } from "../settings.js";
+import { allRewardNetworks, liveRewardNetworks, rewardPayout } from "../rewards/index.js";
 import { isDisposableEmail } from "../auth/disposableEmail.js";
 
 const admin = new Hono();
@@ -2451,20 +2453,29 @@ admin.get("/payment-orders", (c) => {
  * calls back.
  */
 admin.get("/reward-events", (c) => {
-  const cfg = rewardConfig();
   const base = (c.req.header("x-forwarded-host") ? `${c.req.header("x-forwarded-proto") || "https"}://${c.req.header("x-forwarded-host")}` : new URL(c.req.url).origin);
+  const live = liveRewardNetworks();
+  const payout = rewardPayout();
   return c.json({
-    enabled: !!cfg,
-    provider: cfg?.provider ?? null,
-    kind: cfg?.kind ?? null,
-    exchangeRate: cfg?.exchangeRate ?? null,
-    currencyName: cfg?.currencyName ?? null,
-    dailyCap: cfg?.dailyCap ?? 0,
-    callbackUrl: cfg ? `${base}/api/rewards/callback/theoremreach` : null,
+    enabled: live.length > 0,
+    kind: payout.kind,
+    exchangeRate: payout.exchangeRate,
+    currencyName: payout.currencyName,
+    dailyCap: payout.dailyCap,
+    // Every network and whether it is live, plus the callback URL to register at
+    // each — one URL per network, since their signatures differ.
+    networks: allRewardNetworks().map((n) => ({
+      id: n.id,
+      label: n.label,
+      blurb: n.blurb,
+      configured: n.isConfigured(getSettings()),
+      callbackUrl: `${base}/api/rewards/callback/${n.id}`,
+    })),
     events: getAllRewardEvents(200).map((e) => {
       const user = getUserById(e.userId);
       return {
         id: e.id,
+        provider: e.provider,
         userEmail: user?.email ?? null,
         userName: user?.displayName ?? null,
         status: e.status,

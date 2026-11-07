@@ -66,7 +66,6 @@ r = await rewardReq("/start", { method: "POST" }, TOKEN);
 check("start refused when rewards are off", r.status === 404, `got ${r.status}`);
 
 // ── Configure ───────────────────────────────────────────────────────────────
-settings.updateSetting("rewardProvider", "theoremreach");
 settings.updateSetting("theoremReachApiKey", API_KEY);
 settings.updateSetting("theoremReachSecret", SECRET);
 settings.updateSetting("theoremReachPartnerId", PARTNER);
@@ -77,6 +76,7 @@ settings.updateSetting("rewardCurrencyName", "token");
 r = await rewardReq("/config", {}, TOKEN);
 const cfg = await r.json();
 check("rewards on once keys set", cfg.enabled === true && cfg.kind === "tokens" && cfg.currencyName === "token");
+check("...listing the configured network", Array.isArray(cfg.networks) && cfg.networks.some((x: any) => x.id === "theoremreach"));
 
 // ── Entry link ──────────────────────────────────────────────────────────────
 r = await rewardReq("/start", { method: "POST" }, TOKEN);
@@ -184,8 +184,78 @@ check("a credit reward tops up the wallet by the USD earned", wallet() - balBefo
 // ── admin view ──────────────────────────────────────────────────────────────
 r = await app.request("/api/reward-events", { headers: ADMIN });
 const admin = await r.json();
-check("admin sees rewards enabled with a callback url", admin.enabled && /\/api\/rewards\/callback\/theoremreach$/.test(admin.callbackUrl));
+check("admin sees rewards enabled with per-network callback urls",
+  admin.enabled && Array.isArray(admin.networks)
+  && admin.networks.some((n: any) => n.id === "theoremreach" && n.configured && /\/api\/rewards\/callback\/theoremreach$/.test(n.callbackUrl)));
 check("admin sees reward history", Array.isArray(admin.events) && admin.events.length > 0);
+
+// ────────────────────────────────────────────────────────────────────────────────
+// CPX Research: a second network, live at the same time as TheoremReach. The
+// point of the multi-network design is that a user sees both, picks one, and each
+// credits through the same path — so these assert both walls are offered, each
+// opens its own signed link, and each callback credits with its own hash.
+// ────────────────────────────────────────────────────────────────────────────────
+
+const CPX_APP = "37962";
+const CPX_SECRET = "test-cpx-app-secure-hash";
+const md5 = (s: string) => createHash("md5").update(s).digest("hex");
+
+settings.updateSetting("cpxAppId", CPX_APP);
+settings.updateSetting("cpxSecureHash", CPX_SECRET);
+// Back to tokens so the arithmetic below is in units: the credit block above
+// switched the shared payout to wallet credit (micro-USD).
+settings.updateSetting("rewardKind", "tokens");
+
+{
+  const c = await (await rewardReq("/config", {}, TOKEN)).json();
+  check("both networks are listed once CPX is configured",
+    Array.isArray(c.networks) && c.networks.some((n: any) => n.id === "theoremreach") && c.networks.some((n: any) => n.id === "cpx"));
+
+  // Opening a specific network returns that network's link.
+  const cpxStart = await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "cpx" }) }, TOKEN)).json();
+  check("a CPX wall can be opened by name", cpxStart.network === "cpx" && cpxStart.url.includes("offers.cpx-research.com/index.php"));
+  check("...with the app id and the signed user hash",
+    cpxStart.url.includes(`app_id=${CPX_APP}`) && cpxStart.url.includes(`secure_hash=${md5(`${userId}-${CPX_SECRET}`)}`));
+  const cpxTxn = new URL(cpxStart.url).searchParams.get("subid_1")!;
+  check("...carrying our session id as subid_1", !!cpxTxn && userRepos.getRewardSessionUserId("cpx", cpxTxn) === userId);
+
+  // TheoremReach is still reachable while CPX is live.
+  const trStart = await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "theoremreach" }) }, TOKEN)).json();
+  check("TheoremReach is still openable alongside CPX", trStart.network === "theoremreach");
+
+  // Unknown / unconfigured network is refused rather than defaulting.
+  const bad = await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "nope" }) }, TOKEN);
+  check("an unknown network is refused", bad.status === 404, `got ${bad.status}`);
+
+  // The CPX postback: hash is md5(trans_id + "-" + secret), and the amount
+  // credited is amount_local (the user's reward), never amount_usd (the
+  // publisher's revenue, which is larger).
+  const tokensBefore = giftTokens();
+  const cpxSign = md5(`cpx_tx_1-${CPX_SECRET}`);
+  const cpxCb = `status=1&trans_id=cpx_tx_1&user_id=${userId}&amount_local=0.003&amount_usd=0.0045&offer_id=99&subid_1=${cpxTxn}&secure_hash=${cpxSign}`;
+  await app.request(`/api/rewards/callback/cpx?${cpxCb}`);
+  // 0.003 USD × 1000 units/$ = 3 units (the rate the test set above).
+  check("a CPX postback credits from amount_local, not amount_usd", giftTokens() - tokensBefore === 3, `delta ${giftTokens() - tokensBefore}`);
+
+  // Redelivery is idempotent.
+  await app.request(`/api/rewards/callback/cpx?${cpxCb}`);
+  check("...and a redelivery credits nothing more", giftTokens() - tokensBefore === 3);
+
+  // A forged hash credits nothing.
+  const before = giftTokens();
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_forged&user_id=${userId}&amount_local=1&subid_1=${cpxTxn}&secure_hash=${md5("x")}`);
+  check("a forged CPX callback credits nothing", giftTokens() === before);
+
+  // status=2 reverses a prior grant.
+  const cpxSign2 = md5(`cpx_tx_1-${CPX_SECRET}`);
+  await app.request(`/api/rewards/callback/cpx?status=2&trans_id=cpx_tx_1&user_id=${userId}&amount_local=0.003&subid_1=${cpxTxn}&secure_hash=${cpxSign2}`);
+  check("a CPX status=2 reverses the grant", giftTokens() === tokensBefore, `tokens ${giftTokens()}`);
+
+  // History tags each row with its network.
+  const hist = await (await rewardReq("/history", {}, TOKEN)).json();
+  check("history tags rows with their network",
+    hist.events.some((e: any) => e.provider === "cpx") && hist.events.some((e: any) => e.provider === "theoremreach"));
+}
 
 // ── done ────────────────────────────────────────────────────────────────────
 closeDb();

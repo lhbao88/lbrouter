@@ -3156,15 +3156,29 @@ async function renderRewards(target) {
     ? events.map((e) => `
         <tr>
           <td>${relTime(e.rewardedAt || e.createdAt)}</td>
+          <td>${providerLabel(e.provider)}</td>
           <td>${statusLabel[e.status] || esc(e.status)}</td>
           <td class="num">${e.status === "credited" || e.status === "reversed" ? (e.status === "reversed" ? "−" : "+") + fmt(e.rewardUnits) : "—"}</td>
           <td class="muted">${esc(e.detail || "")}</td>
         </tr>`).join("")
-    : `<tr><td colspan="4" class="muted" style="text-align:center;padding:2rem">No tasks yet. Open the wall to start earning.</td></tr>`;
+    : `<tr><td colspan="5" class="muted" style="text-align:center;padding:2rem">No tasks yet. Open a provider below to start earning.</td></tr>`;
 
   const capLine = cfg.dailyCap > 0
-    ? `<span>Daily limit · ${fmt(cfg.dailyCap)}</span>`
+    ? `<span>Daily limit · ${fmt(cfg.dailyCap)}${cfg.earnedToday != null ? ` · ${fmt(Math.max(0, cfg.dailyCap - cfg.earnedToday))} left today` : ""}</span>`
     : "";
+
+  // One card per live network: a user with several providers gets several places
+  // to find a task, which is the whole point of running more than one. Each opens
+  // its own wall; the button carries the network id so /start knows which.
+  const networks = cfg.networks || [];
+  const cards = networks.map((n) => `
+    <div class="task-provider">
+      <div class="task-provider-body">
+        <div class="task-provider-name">${esc(n.label)}</div>
+        <div class="task-provider-blurb">${esc(n.blurb || "")}</div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="openRewardWall('${esc(n.id)}')">Open</button>
+    </div>`).join("");
 
   target.innerHTML = `
     <div class="view-head"><h2>Earn free tokens</h2><p>Complete surveys and offers to earn ${isCredit ? "wallet credit" : `free-model ${unit}s`} — no payment needed.</p></div>
@@ -3174,28 +3188,40 @@ async function renderRewards(target) {
       <div class="hero-meta" style="margin-top:.4rem">
         <span>Each completed survey or offer pays into your ${isCredit ? "wallet" : "free-model allowance"}.</span>
         ${capLine}
-        <span class="hero-actions"><button class="btn btn-primary btn-sm" onclick="openRewardWall()">Open tasks</button></span>
       </div>
     </div>
 
     <div class="panel">
+      <div class="panel-title">Available providers</div>
+      <div class="task-providers">${cards || `<p class="muted">No providers are available right now.</p>`}</div>
+    </div>
+
+    <div class="panel">
       <div class="panel-title">Your task history</div>
-      <table class="tbl"><thead><tr><th>When</th><th>Status</th><th class="num">Earned</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table>
+      <table class="tbl"><thead><tr><th>When</th><th>Provider</th><th>Status</th><th class="num">Earned</th><th>Note</th></tr></thead><tbody>${rows}</tbody></table>
     </div>
   `;
 }
 
+/** The human name for a reward network id, for the history table. */
+function providerLabel(id) {
+  const n = (state.rewards?.networks || []).find((x) => x.id === id);
+  if (n) return esc(n.label);
+  return esc(id);
+}
+
 /**
- * Open a wall session and send the user to the network's survey wall.
+ * Open a wall session on one network and send the user to its survey wall.
  *
  * The tab is opened synchronously (inside the click) so a popup blocker lets it
  * through, then pointed at the signed link once the session comes back. If the
- * tab was blocked, the same tab navigates instead.
+ * tab was blocked, the same tab navigates instead. `network` picks which
+ * provider to open; the server refuses one that is not live.
  */
-window.openRewardWall = async function () {
+window.openRewardWall = async function (network) {
   const tab = window.open("", "_blank");
   try {
-    const res = await rewardsApi("POST", "/start", {});
+    const res = await rewardsApi("POST", "/start", network ? { network } : {});
     if (!res?.url) throw new Error("Could not open the tasks page.");
     if (tab) {
       try { tab.opener = null; } catch { /* some browsers refuse; harmless */ }
