@@ -184,7 +184,7 @@ rewards.get("/callback/:provider", async (c) => {
     return c.text(callbackAck(net.id));
   }
 
-  const cb = net.parse(query);
+  const cb = net.parse(query, getSettings());
   if (cb.test) {
     console.log(`[rewards] ${net.id}: test callback — acknowledged, nothing credited`);
     return c.text(callbackAck(net.id));

@@ -112,7 +112,9 @@ export interface RewardNetwork {
   /**
    * Reduce a verified callback to the shared shape. Kept separate from
    * `verify` so the signature check is always the gate and a parse bug can only
-   * mis-read a callback that already proved it holds the secret.
+   * mis-read a callback that already proved it holds the secret. `settings` is
+   * passed because a network's own unit may depend on the operator's choice (CPX
+   * reports either its configured currency or USD — see `cpxLocalUnit`).
    */
-  parse(query: Record<string, string>): NormalizedCallback;
+  parse(query: Record<string, string>, settings: Settings): NormalizedCallback;
 }

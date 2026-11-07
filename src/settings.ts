@@ -586,6 +586,18 @@ export const SETTING_DEFS: SettingDef[] = [
     secret: true,
     group: "Rewards",
   },
+  {
+    key: "cpxLocalUnit",
+    label: "CPX reward unit",
+    help: "What CPX puts in the callback's amount_local, which follows your CPX Reward Settings. 'CPX currency' (the usual choice): you set Currency Name = token and Currency Factor = your units per USD on CPX, so amount_local already IS tokens and is credited as-is. 'USD': you set CPX's currency to USD with factor 1, so amount_local is dollars and this server multiplies it by the exchange rate above. Getting this wrong is off by the factor — a million times too many or too few.",
+    type: "select",
+    default: "cpx",
+    options: [
+      { value: "cpx", label: "CPX currency (token/points from CPX)" },
+      { value: "usd", label: "US dollars (multiply by the rate above)" },
+    ],
+    group: "Rewards",
+  },
 
   // ── Email (SMTP) ────────────────────────────────────────────────────────────
   {
@@ -737,6 +749,7 @@ export interface Settings {
   theoremReachPartnerId: string;
   cpxAppId: string;
   cpxSecureHash: string;
+  cpxLocalUnit: string;
 }
 
 /**
@@ -896,6 +909,7 @@ export function getSettings(): Settings {
     theoremReachPartnerId: readString("theoremReachPartnerId", process.env.THEOREMREACH_PARTNER_ID),
     cpxAppId: readString("cpxAppId", process.env.CPX_APP_ID),
     cpxSecureHash: readString("cpxSecureHash", process.env.CPX_SECURE_HASH),
+    cpxLocalUnit: readSelect("cpxLocalUnit", process.env.CPX_LOCAL_UNIT === "usd" ? "usd" : "cpx"),
   };
 
   cache = { value, at: Date.now() };

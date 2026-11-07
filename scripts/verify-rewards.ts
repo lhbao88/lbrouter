@@ -232,14 +232,15 @@ settings.updateSetting("rewardKind", "tokens");
   // publisher's revenue, which is larger).
   const tokensBefore = giftTokens();
   const cpxSign = md5(`cpx_tx_1-${CPX_SECRET}`);
-  const cpxCb = `status=1&trans_id=cpx_tx_1&user_id=${userId}&amount_local=0.003&amount_usd=0.0045&offer_id=99&subid_1=${cpxTxn}&secure_hash=${cpxSign}`;
+  const cpxCb = `status=1&trans_id=cpx_tx_1&user_id=${userId}&amount_local=3000&amount_usd=0.0045&offer_id=99&subid_1=${cpxTxn}&secure_hash=${cpxSign}`;
   await app.request(`/api/rewards/callback/cpx?${cpxCb}`);
-  // 0.003 USD × 1000 units/$ = 3 units (the rate the test set above).
-  check("a CPX postback credits from amount_local, not amount_usd", giftTokens() - tokensBefore === 3, `delta ${giftTokens() - tokensBefore}`);
+  // In the default "CPX currency" mode amount_local IS the unit, so 0.003 → 3
+  // units and the rate is NOT applied on top.
+  check("a CPX postback credits from amount_local, not amount_usd", giftTokens() - tokensBefore === 3000, `delta ${giftTokens() - tokensBefore}`);
 
   // Redelivery is idempotent.
   await app.request(`/api/rewards/callback/cpx?${cpxCb}`);
-  check("...and a redelivery credits nothing more", giftTokens() - tokensBefore === 3);
+  check("...and a redelivery credits nothing more", giftTokens() - tokensBefore === 3000);
 
   // CPX's own postback template names the session parameter `sub_id` and the
   // signature `hash` (not `secure_hash`). A real callback in that shape must
@@ -247,8 +248,8 @@ settings.updateSetting("rewardKind", "tokens");
   const cpxTxn2 = new URL((await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "cpx" }) }, TOKEN)).json()).url).searchParams.get("subid_1")!;
   const before2 = giftTokens();
   const sign2 = md5(`cpx_tx_2-${CPX_SECRET}`);
-  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_2&user_id=${userId}&amount_local=0.005&sub_id=${cpxTxn2}&hash=${sign2}`);
-  check("a callback in CPX's own template shape (sub_id + hash) credits", giftTokens() - before2 === 5, `delta ${giftTokens() - before2}`);
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_2&user_id=${userId}&amount_local=5000&sub_id=${cpxTxn2}&hash=${sign2}`);
+  check("a callback in CPX's own template shape (sub_id + hash) credits", giftTokens() - before2 === 5000, `delta ${giftTokens() - before2}`);
 
   // The postback URL a real operator pasted used `sub_id={sub_id}`, which CPX
   // does not expand — so the callback carries the literal "{sub_id}" and the
@@ -256,8 +257,8 @@ settings.updateSetting("rewardKind", "tokens");
   // the network has (which is our own), rather than vanishing without a trace.
   const beforeLiteral = giftTokens();
   const signLit = md5(`cpx_tx_literal-${CPX_SECRET}`);
-  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_literal&user_id=${userId}&amount_local=0.002&sub_id={sub_id}&hash=${signLit}`);
-  check("an unexpanded {sub_id} placeholder still credits via the user id", giftTokens() - beforeLiteral === 2, `delta ${giftTokens() - beforeLiteral}`);
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_literal&user_id=${userId}&amount_local=2000&sub_id={sub_id}&hash=${signLit}`);
+  check("an unexpanded {sub_id} placeholder still credits via the user id", giftTokens() - beforeLiteral === 2000, `delta ${giftTokens() - beforeLiteral}`);
 
   // ...but a user id naming no real account is still refused.
   const beforeBogus = giftTokens();
@@ -271,11 +272,11 @@ settings.updateSetting("rewardKind", "tokens");
   check("a forged CPX callback credits nothing", giftTokens() === before);
 
   // status=2 reverses a prior grant: cpx_tx_1 granted 3 units, so reversing it
-  // takes exactly those 3 back off the current total.
+  // takes exactly those 3000 back off the current total.
   const beforeReversal = giftTokens();
   const cpxSign2 = md5(`cpx_tx_1-${CPX_SECRET}`);
-  await app.request(`/api/rewards/callback/cpx?status=2&trans_id=cpx_tx_1&user_id=${userId}&amount_local=0.003&subid_1=${cpxTxn}&secure_hash=${cpxSign2}`);
-  check("a CPX status=2 reverses the grant", giftTokens() === beforeReversal - 3, `tokens ${giftTokens()}`);
+  await app.request(`/api/rewards/callback/cpx?status=2&trans_id=cpx_tx_1&user_id=${userId}&amount_local=3000&subid_1=${cpxTxn}&secure_hash=${cpxSign2}`);
+  check("a CPX status=2 reverses the grant", giftTokens() === beforeReversal - 3000, `tokens ${giftTokens()}`);
 
   // History tags each row with its network.
   const hist = await (await rewardReq("/history", {}, TOKEN)).json();
@@ -294,17 +295,27 @@ settings.updateSetting("rewardKind", "tokens");
   const zeroRow = hist2.events.find((e: any) => e.provider === "cpx" && e.detail && /Currency Factor/i.test(e.detail));
   check("...and its note tells the operator to set the Currency Factor", !!zeroRow, zeroRow ? zeroRow.detail.slice(0, 60) : "no row");
 
-  // A profile currency that is not USD: amount_local is in that currency, so it
-  // dwarfs the publisher's USD revenue and would be scaled by the rate many times
-  // over. Warned about, not silently over-credited.
+  // A profile currency that is not USD, in the "USD" mode where the server is
+  // meant to multiply by the rate: amount_local dwarfs the publisher's own USD
+  // revenue, so multiplying it would over-pay many times over. Refused, not paid.
+  settings.updateSetting("cpxLocalUnit", "usd");
   const cpxTxn4 = new URL((await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "cpx" }) }, TOKEN)).json()).url).searchParams.get("subid_1")!;
   const sign4 = md5(`cpx_tx_nonusd-${CPX_SECRET}`);
   const beforeNonUsd = giftTokens();
   await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_nonusd&user_id=${userId}&amount_local=12000&amount_usd=0.4&sub_id=${cpxTxn4}&secure_hash=${sign4}`);
-  check("a non-USD amount_local credits nothing", giftTokens() === beforeNonUsd, `delta ${giftTokens() - beforeNonUsd}`);
+  check("a non-USD amount_local in USD mode credits nothing", giftTokens() === beforeNonUsd, `delta ${giftTokens() - beforeNonUsd}`);
   const hist3 = await (await rewardReq("/history", {}, TOKEN)).json();
-  const nonUsdRow = hist3.events.find((e: any) => /profile currency is probably not USD/i.test(e.detail || ""));
+  const nonUsdRow = hist3.events.find((e: any) => /not USD/i.test(e.detail || ""));
   check("...and says why on the row rather than scaling it silently", !!nonUsdRow, nonUsdRow ? "flagged" : "no warning");
+
+  // Back in USD mode, a genuine dollar amount IS multiplied by the rate.
+  settings.updateSetting("rewardExchangeRate", 1000);
+  const cpxTxn5 = new URL((await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "cpx" }) }, TOKEN)).json()).url).searchParams.get("subid_1")!;
+  const sign5 = md5(`cpx_tx_usd-${CPX_SECRET}`);
+  const beforeUsd = giftTokens();
+  await app.request(`/api/rewards/callback/cpx?status=1&trans_id=cpx_tx_usd&user_id=${userId}&amount_local=0.05&amount_usd=0.06&sub_id=${cpxTxn5}&secure_hash=${sign5}`);
+  check("in USD mode a dollar amount is multiplied by the rate (0.05 × 1000 = 50)", giftTokens() - beforeUsd === 50, `delta ${giftTokens() - beforeUsd}`);
+  settings.updateSetting("cpxLocalUnit", "cpx");
 }
 
 // ── done ────────────────────────────────────────────────────────────────────

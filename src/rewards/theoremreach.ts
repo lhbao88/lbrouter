@@ -97,7 +97,7 @@ export function createTheoremReach(): RewardNetwork {
       );
     },
 
-    parse(query): NormalizedCallback {
+    parse(query, _settings): NormalizedCallback {
       return {
         txId: query.tx_id || query.transaction_id || "",
         sessionId: query.transaction_id || null,

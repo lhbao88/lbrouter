@@ -53,9 +53,13 @@ for (const n of allRewardNetworks()) {
 }
 const payout = rewardPayout();
 console.log(`  payout: kind=${payout.kind} rate=${payout.exchangeRate} unit=${payout.currencyName} cap=${payout.dailyCap || "none"}`);
-if (wantedNetwork === "cpx" && payout.kind === "tokens") {
-  console.log(`\n  reminder: CPX's users see "+0.00" and credit 0 until the CPX dashboard's`);
-  console.log(`  Reward Settings → Currency Factor is set (e.g. "1 $ is" 1000).`);
+console.log(`  CPX reward unit: ${s.cpxLocalUnit === "usd" ? "USD (server multiplies by the rate)" : "CPX currency (amount_local credited as-is)"}`);
+if (wantedNetwork === "cpx") {
+  console.log(`\n  CPX setup checklist:`);
+  console.log(`    Reward Settings → Currency Name "token"/"tokens", Currency Factor = your units per USD.`);
+  console.log(`    This server's "CPX reward unit" = "CPX currency" — then CPX's amount_local IS tokens.`);
+  console.log(`    If instead CPX is set to USD (factor 1), set this server's unit to "US dollars".`);
+  console.log(`    Both must agree, or the reward is off by the factor.`);
 }
 
 // ── 2. The route answers at all ─────────────────────────────────────────────

@@ -93,7 +93,7 @@ export function createCpxResearch(): RewardNetwork {
       return candidates.some((c) => safeEqual(c, signature));
     },
 
-    parse(query): NormalizedCallback {
+    parse(query, settings): NormalizedCallback {
       // CPX sends `status=1` for a completed/credited task and `status=2` for a
       // chargeback (reversal). `trans_id` (their id for this payout) is the dedup
       // key; our own session id comes back in `sub_id` (their postback template
@@ -115,15 +115,15 @@ export function createCpxResearch(): RewardNetwork {
         // the row is worth keeping as evidence of the misconfiguration.
         warning =
           "CPX sent a completion with amount_local=0 — set Reward Settings → Currency Factor (e.g. Currency Name USD, \"1 $ is\" 1.00) in the CPX dashboard, or every task credits nothing.";
-      } else if (!reversal && amountUsd > 0 && currencyUsd > amountUsd * 1.5) {
-        // `amount_local` is in the publisher profile's currency, which may not be
-        // USD. A user reward dwarfing the publisher's own USD revenue means the
-        // profile currency is something larger (VND, Coins), and this server would
-        // multiply that figure by the exchange rate — paying out many times over.
-        // (In USD the user's share is always the smaller of the two.) A wrong
-        // payout is worse than no payout: record it, credit nothing, and say why.
+      } else if (!reversal && settings.cpxLocalUnit === "usd" && amountUsd > 0 && currencyUsd > amountUsd * 1.5) {
+        // Only meaningful when CPX is meant to send USD. `amount_local` dwarfing
+        // the publisher's own USD revenue means CPX is actually reporting its
+        // configured currency (winner: VND, Coins) and the rate below would
+        // multiply it many times over. A wrong payout is worse than none: record
+        // it, credit nothing. (In the "CPX currency" mode this ratio is expected —
+        // tokens are naturally larger than dollars — so it is not checked.)
         warning =
-          `CPX amount_local (${currencyUsd}) is far above amount_usd (${amountUsd}) — the CPX publisher profile currency is probably not USD, so the reward would be scaled wrong and has NOT been credited. Set the profile currency to USD.`;
+          `CPX amount_local (${currencyUsd}) is far above amount_usd (${amountUsd}) — the reward is in CPX's own currency, not USD, so it has NOT been credited. Either set CPX's reward currency to USD (factor 1), or set this server's "CPX reward unit" to "CPX currency".`;
         unpayable = true;
       }
       return {
@@ -135,10 +135,12 @@ export function createCpxResearch(): RewardNetwork {
         test: query.debug === "true" || query.test === "1",
         // The user's reward, not the publisher's revenue. See the file header.
         currencyUsd,
-        // Let the server apply the operator's own rate to the USD amount, so a
-        // dollar earned here is worth exactly what a dollar earned anywhere else
-        // is — CPX's virtual-currency figure is not our unit.
-        rawUnits: null,
+        // When CPX is configured to pay in our own unit (Currency Name = token,
+        // Currency Factor = units per USD), amount_local already IS tokens and
+        // must be credited as-is — multiplying by the rate again would be off by
+        // the factor. When it pays in USD, `currencyUsd` is dollars and the
+        // server applies the operator's rate (rawUnits null).
+        rawUnits: settings.cpxLocalUnit === "cpx" ? Math.round(currencyUsd) : null,
         detail: status ? `status ${status}` : "",
         warning,
         unpayable,
