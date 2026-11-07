@@ -67,6 +67,37 @@ console.log("\nCallback route:");
 const bare = await app.request("/api/rewards/callback/cpx?status=1&trans_id=probe&user_id=nobody");
 console.log(`  bare GET → HTTP ${bare.status} (a 404/500 here means the route is not mounted)`);
 
+// ── 2b. What CPX is actually paying for this app right now ──────────────────
+// The dashboard's own figures lag and its click count excludes the publisher's
+// own machine, so it is the wrong place to check "is CPX working for me". This
+// asks CPX directly, from this server, using only the app id (the same one the
+// wall link uses) — no secret needed for the public survey list.
+if (wantedNetwork === "cpx" && s.cpxAppId) {
+  console.log(`\nCPX live check (app_id=${s.cpxAppId}):`);
+  try {
+    const uid = `diag_${Date.now()}`;
+    const url = `https://live-api.cpx-research.com/api/get-surveys.php?app_id=${encodeURIComponent(s.cpxAppId)}&ext_user_id=${uid}&output_method=api&ip_user=8.8.8.8&user_agent=Mozilla/5.0&limit=3`;
+    const res = await fetch(url);
+    const body = (await res.json()) as any;
+    if (body.status !== "success") {
+      console.log(`  CPX replied "${body.status}" — the app id may be wrong or the app paused.`);
+    } else {
+      const surveys = (body.surveys ?? []) as any[];
+      const payouts = surveys.map((x) => Number(x.payout) || 0);
+      console.log(`  ${body.count_available_surveys ?? surveys.length} surveys available; payouts: ${payouts.join(", ") || "(none)"}`);
+      if (payouts.length && payouts.every((p) => p === 0)) {
+        console.log(`  ⚠️  every payout is 0 — set Reward Settings → Currency Factor in the CPX dashboard.`);
+      } else if (payouts.length) {
+        console.log(`  ✅ CPX is paying real amounts for this app — the wall will show them and rewards will credit.`);
+      }
+      console.log(`  Note: the dashboard's "Clicks" excludes your own device/IP, so a self-test`);
+      console.log(`  will not appear there, and its figures lag by hours. This check is the truth.`);
+    }
+  } catch (e: any) {
+    console.log(`  could not reach CPX (${e.message}) — the server may have no outbound network.`);
+  }
+}
+
 // ── 3. A correctly signed callback, replayed ────────────────────────────────
 async function tryNetwork(id: "cpx" | "theoremreach") {
   const tx = `diag_${Date.now()}`;
