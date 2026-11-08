@@ -538,15 +538,14 @@ export async function executeFallback(
             transformer(source, (u) => (streamUsage = u))
           );
 
-          const usage = streamUsage ?? {
-            promptTokens: assembled.usage?.prompt_tokens ?? 0,
-            completionTokens: assembled.usage?.completion_tokens ?? 0,
-            cacheReadTokens:
-              assembled.usage?.prompt_tokens_details?.cached_tokens ??
-              assembled.usage?.cache_read_input_tokens ??
-              0,
-            cacheWriteTokens: assembled.usage?.cache_creation_input_tokens ?? 0,
-          };
+          /**
+           * Usually the transformer already handed the counts to `streamUsage`.
+           * When it did not, read the assembled usage through the one parser
+           * every other path uses — this block used to spell the cache fields
+           * out itself, which meant a provider spelling added to `readUsage`
+           * (DeepSeek's `prompt_cache_hit_tokens`, say) was still missed here.
+           */
+          const usage = streamUsage ?? parseUsage({ usage: assembled.usage }, outboundFormat);
           if (!assembled.usage) {
             assembled.usage = {
               prompt_tokens: usage.promptTokens,

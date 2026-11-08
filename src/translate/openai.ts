@@ -255,8 +255,33 @@ export function readUsage(usage: any): TokenUsage {
     usage.input_tokens_details?.cached_tokens ??
     usage.cached_input_tokens ??
     usage.cache_read_input_tokens ??
-    usage.cached_tokens;
-  const cacheWrite = usage.cache_creation_input_tokens;
+    usage.cached_tokens ??
+    // DeepSeek's own spelling. It reports the cached prefix of the prompt as
+    // `prompt_cache_hit_tokens`, and the rest as `prompt_cache_miss_tokens` —
+    // flat, top-level fields, not a `*_details` object. Without this a DeepSeek
+    // reply parsed as fully-fresh input: every cached token was billed at the
+    // full input rate and the cache read/write columns stayed 0, which is the
+    // opposite of what its usage block says.
+    usage.prompt_cache_hit_tokens;
+
+  /**
+   * Cache writes.
+   *
+   * Anthropic's `cache_creation_input_tokens` is the explicit write-on-miss
+   * count. DeepSeek has no separate write event — its cache is implicit, so
+   * the `prompt_cache_miss_tokens` it reports *are* the tokens written into the
+   * cache on this request (they are new to the prefix, and are what a later
+   * turn will read from it). Mapping them to the write column is what keeps
+   * DeepSeek's cache accounting visible at all: an implicit cache has no
+   * "creation" field, and treating a miss as "no write" left the write column
+   * permanently 0 for every DeepSeek request.
+   *
+   * A miss is reported on the miss count, not on `cache_creation_input_tokens`,
+   * so only one of these applies to any one upstream.
+   */
+  const cacheWrite =
+    usage.cache_creation_input_tokens ??
+    usage.prompt_cache_miss_tokens;
 
   /**
    * `promptTokens` means *fresh* input, in every dialect.
@@ -275,6 +300,10 @@ export function readUsage(usage: any): TokenUsage {
    * excludes it. Clamped at 0 because an upstream that reports the halves
    * larger than the total is telling us something contradictory, and a
    * negative prompt count must never reach a usage row.
+   *
+   * `prompt_cache_hit_tokens` (DeepSeek) is another breakdown spelling: its
+   * `prompt_tokens` is hit + miss, so the hit is part of the total and has to
+   * come out here too, or the fresh count would double-bill the cached share.
    */
   const promptTotal = typeof prompt === "number" ? prompt : 0;
   const read = typeof cacheRead === "number" ? cacheRead : 0;
@@ -283,7 +312,8 @@ export function readUsage(usage: any): TokenUsage {
     usage.prompt_tokens_details?.cached_tokens !== undefined ||
     usage.input_tokens_details?.cached_tokens !== undefined ||
     usage.cached_input_tokens !== undefined ||
-    usage.cached_tokens !== undefined;
+    usage.cached_tokens !== undefined ||
+    usage.prompt_cache_hit_tokens !== undefined;
 
   return {
     promptTokens: Math.max(0, promptTotal - (breakDown ? Math.max(0, read) : 0)),

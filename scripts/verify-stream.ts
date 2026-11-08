@@ -352,6 +352,43 @@ check(
   `${(trailingWire.match(/event: message_stop/g) ?? []).length} message_stop`
 );
 
+/**
+ * DeepSeek over SSE: usage arrives in the final chunk in its own spelling
+ * (`prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`), which the stream
+ * sink must carry through just as it does for every other provider — the
+ * Usage tab's cache columns read from this sink, so a dropped count here is a
+ * column that stays 0 for all DeepSeek traffic.
+ */
+let deepseekStreamUsage: any = null;
+const deepseekWire = (
+  await collect(
+    transformOpenAIToClaudeStream(
+      sse(
+        'data: {"id":"chatcmpl_ds","model":"deepseek-chat","choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}\n\n' +
+        'data: {"id":"chatcmpl_ds","model":"deepseek-chat","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":7,"prompt_cache_hit_tokens":900,"prompt_cache_miss_tokens":100}}\n\n' +
+        'data: [DONE]\n\n'
+      ),
+      "deepseek-chat",
+      (u) => (deepseekStreamUsage = u)
+    )
+  )
+).join("");
+check(
+  "deepseek stream: cache hit/miss reach the usage sink",
+  deepseekStreamUsage?.cacheReadTokens === 900 && deepseekStreamUsage?.cacheWriteTokens === 100,
+  JSON.stringify(deepseekStreamUsage)
+);
+check(
+  "deepseek stream: fresh input is the miss share",
+  deepseekStreamUsage?.promptTokens === 100,
+  JSON.stringify(deepseekStreamUsage)
+);
+check(
+  "deepseek stream: the cache counts ride the final message_delta",
+  /"cache_read_input_tokens":900/.test(deepseekWire) && /"cache_creation_input_tokens":100/.test(deepseekWire),
+  deepseekWire.slice(deepseekWire.lastIndexOf("message_delta"))
+);
+
 let publicClaudeUsage: any = null;
 const publicClaude = await collect(transformOpenAIToClaudeStream(
   sse(

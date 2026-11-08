@@ -1112,10 +1112,78 @@ check(
   parseUsage({ usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, cachedContentTokenCount: 70 } }, "gemini")
     .promptTokens === 30
 );
+/**
+ * The Code Assist envelope behind `geminicli` serves Claude models too. If that
+ * backend reports their cache under Anthropic's names rather than
+ * `cachedContentTokenCount`, the Gemini parser must still see it — the same
+ * blind spot DeepSeek had, where cached tokens were billed as fresh input and
+ * the cache columns read 0.
+ */
+check(
+  "gemini usage: an Anthropic-shaped cache read is still read",
+  parseUsage(
+    { usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 5, cache_read_input_tokens: 900 } },
+    "gemini"
+  ).cacheReadTokens === 900
+);
+check(
+  "gemini usage: an Anthropic-shaped cache write is still read",
+  parseUsage(
+    { usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 5, cache_creation_input_tokens: 100 } },
+    "gemini"
+  ).cacheWriteTokens === 100
+);
+check(
+  "gemini usage: cachedContentTokenCount still wins over the alternatives",
+  (() => {
+    const u = parseUsage(
+      { usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 5, cachedContentTokenCount: 900, cache_read_input_tokens: 5 } },
+      "gemini"
+    );
+    return u.cacheReadTokens === 900 && u.promptTokens === 100;
+  })()
+);
 check(
   "responses usage: cached tokens are taken out of the prompt count",
   parseUsage({ usage: { input_tokens: 100, output_tokens: 5, input_tokens_details: { cached_tokens: 60 } } }, "openai-responses")
     .promptTokens === 40
+);
+
+/**
+ * DeepSeek's spelling: flat `prompt_cache_hit_tokens` (the cached prefix) and
+ * `prompt_cache_miss_tokens` (the fresh remainder), with `prompt_tokens` the
+ * sum of both. Its cache is implicit, so a miss is the write.
+ *
+ * This used to read as fully-fresh input with no cache at all — the cached
+ * share billed at the full input rate, and the write column 0 on every
+ * request even though DeepSeek reports the misses prominently.
+ */
+check(
+  "deepseek usage: prompt_cache_hit_tokens read as cache read",
+  parseUsage({ usage: { prompt_tokens: 1000, completion_tokens: 50, prompt_cache_hit_tokens: 900, prompt_cache_miss_tokens: 100 } }, "openai")
+    .cacheReadTokens === 900
+);
+check(
+  "deepseek usage: prompt_cache_miss_tokens read as cache write",
+  parseUsage({ usage: { prompt_tokens: 1000, completion_tokens: 50, prompt_cache_hit_tokens: 900, prompt_cache_miss_tokens: 100 } }, "openai")
+    .cacheWriteTokens === 100
+);
+check(
+  "deepseek usage: prompt count is the fresh (miss) share",
+  parseUsage({ usage: { prompt_tokens: 1000, completion_tokens: 50, prompt_cache_hit_tokens: 900, prompt_cache_miss_tokens: 100 } }, "openai")
+    .promptTokens === 100
+);
+check(
+  "deepseek usage: a fully-missed prompt has no cache read",
+  (() => {
+    const u = parseUsage({ usage: { prompt_tokens: 500, completion_tokens: 5, prompt_cache_hit_tokens: 0, prompt_cache_miss_tokens: 500 } }, "openai");
+    return u.cacheReadTokens === 0 && u.cacheWriteTokens === 500 && u.promptTokens === 500;
+  })()
+);
+check(
+  "anthropic cache_creation still wins over a missing miss count",
+  parseUsage({ usage: { prompt_tokens: 10, completion_tokens: 5, cache_read_input_tokens: 90, cache_creation_input_tokens: 40 } }, "openai")
+    .cacheWriteTokens === 40
 );
 
 /**

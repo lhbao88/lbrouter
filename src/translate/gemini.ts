@@ -779,15 +779,37 @@ export function parseGeminiUsage(response: any): {
   cacheWriteTokens: number;
 } {
   const promptTotal = response.usageMetadata?.promptTokenCount || 0;
-  const cached = response.usageMetadata?.cachedContentTokenCount || 0;
+  const meta = response.usageMetadata ?? {};
+
+  /**
+   * Gemini reports cached prefix tokens as `cachedContentTokenCount` and has no
+   * separate write count (an explicit cache is created out of band).
+   *
+   * The Code Assist backend behind `geminicli` serves **Claude** models too
+   * (`claude-sonnet-4-6`, `claude-opus-4-6-thinking`) under the same Gemini
+   * envelope. If that backend reports a Claude model's cache under Anthropic's
+   * own names rather than `cachedContentTokenCount`, this parser used to drop it
+   * entirely — the same blind spot DeepSeek had (cached tokens billed as fresh
+   * input, cache columns stuck at 0). The alternative spellings are read here
+   * only when the Gemini field is absent, so a normal Gemini reply is unchanged,
+   * and `promptTokenCount` is treated as total (both families' Gemini envelope
+   * counts the cached prefix inside the prompt) unless the reply says otherwise.
+   */
+  const cached = meta.cachedContentTokenCount ?? 0;
+  const altRead = meta.cache_read_input_tokens ?? meta.cached_tokens ?? 0;
+  const altWrite = meta.cache_creation_input_tokens ?? 0;
+  const read = cached || altRead;
+  const write = cached ? 0 : altWrite;
+  // `promptTokenCount` includes the cached prefix; an Anthropic-shaped
+  // `input_tokens`-style prompt would not, but under `usageMetadata` the Gemini
+  // field name is what is present, and it is a total.
+  const promptIncludesCache = meta.promptTokenCount !== undefined;
   return {
     // Fresh input only: `promptTokenCount` includes the cached prefix, and the
     // usage row must not bill those tokens at the full input rate.
-    promptTokens: Math.max(0, promptTotal - cached),
-    completionTokens: response.usageMetadata?.candidatesTokenCount || 0,
-    // Gemini reports cached prefix tokens as cachedContentTokenCount; it has no
-    // separate write count (an explicit cache is created out of band).
-    cacheReadTokens: cached,
-    cacheWriteTokens: 0,
+    promptTokens: Math.max(0, promptTotal - (promptIncludesCache ? read : 0)),
+    completionTokens: meta.candidatesTokenCount || 0,
+    cacheReadTokens: read,
+    cacheWriteTokens: write,
   };
 }
