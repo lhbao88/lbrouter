@@ -2033,9 +2033,16 @@ async function renderCatalog(target) {
 /**
  * A banner above the Models grid explaining the free-token budget.
  *
- * Names the cadence and shows remaining vs the cap, so a user reading the free
- * models knows they share one allowance rather than each being unlimited. Turns
- * to a warning once the budget is spent.
+ * The two parts of the allowance are shown apart, because they behave
+ * differently and a single merged number hides the difference:
+ *
+ *  - the operator's allowance, which resets on its own cadence;
+ *  - tokens the user earned from tasks, which do not reset but lapse after the
+ *    operator's configured number of days (never, when that is 0).
+ *
+ * A user reading "6M a day" cannot tell whether 1M of that is theirs to keep, so
+ * the split is the point of the card, not a detail. The bar still measures the
+ * total, since that is what actually gets spent against.
  */
 function freeBudgetBanner(ft, me) {
   const per = ft.period === "daily" ? "a day" : ft.period === "monthly" ? "a month" : "in total";
@@ -2044,6 +2051,38 @@ function freeBudgetBanner(ft, me) {
   const left = Math.max(0, limit - used);
   const spent = used >= limit;
   const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+
+  const base = ft.baseLimit ?? Math.max(0, limit - (ft.earnedTokens || 0));
+  const earned = ft.earnedTokens || 0;
+  const expiryDays = ft.earnedExpiryDays || 0;
+  // Split the spend the same way the server draws it: the operator's allowance
+  // first, then earned tokens. Without this the two lines would not add up to
+  // what the bar shows.
+  const baseUsed = Math.min(used, base);
+  const earnedUsed = Math.max(0, used - base);
+
+  const earnedPart = earned > 0
+    ? `<div class="free-part free-part-earned">
+          <span class="free-part-name">Earned from tasks</span>
+          <span class="free-part-value">${compactTokens(Math.max(0, earned - earnedUsed))} <em>left</em></span>
+          <span class="free-part-note">${
+            expiryDays > 0
+              ? `Unused ones expire after ${expiryDays} day${expiryDays === 1 ? "" : "s"} — they do not reset.`
+              : "Yours to keep — they do not expire."
+          }</span>
+        </div>`
+    : "";
+
+  const split = `
+      <div class="free-allowance-parts">
+        <div class="free-part">
+          <span class="free-part-name">Daily allowance</span>
+          <span class="free-part-value">${compactTokens(Math.max(0, base - baseUsed))} <em>of ${compactTokens(base)} left</em></span>
+          <span class="free-part-note">Resets ${per}${ft.period === "lifetime" ? "" : " — unused part does not carry over"}.</span>
+        </div>
+        ${earnedPart}
+      </div>`;
+
   return `
     <div class="free-budget ${spent ? "spent" : ""}">
       <div class="free-budget-head">
@@ -2051,15 +2090,12 @@ function freeBudgetBanner(ft, me) {
         <span class="free-budget-count">${compactTokens(used)} used · ${spent ? "budget used up" : `${compactTokens(left)} left`}</span>
       </div>
       <div class="free-budget-bar"><i style="width:${pct}%"></i></div>
+      ${split}
       <p class="free-budget-hint">${
         spent
           ? "You have used your free-token budget. Paid models still work if you have credit, or wait for it to reset."
           : "All free models draw from this same allowance. Paid models are billed to your credit instead."
-      }${ft.earnedTokens > 0
-        ? ` This includes ${compactTokens(ft.earnedTokens)} tokens you earned from tasks${
-            ft.earnedExpiryDays > 0 ? ` (unused ones lapse after ${ft.earnedExpiryDays} days)` : ""
-          }.`
-        : ""}</p>
+      }</p>
     </div>`;
 }
 

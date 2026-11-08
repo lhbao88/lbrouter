@@ -4509,12 +4509,19 @@ function freeTokenBlock(f) {
   const remaining = limit == null ? null : Math.max(0, limit - used);
   const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : null;
 
-  const sourceLine = [
-    cap != null ? `operator cap ${nfmt(cap)}` : "no operator cap",
-    earned > 0
-      ? `${nfmt(earned)} unspent earned${f.earnedExpiryDays > 0 ? ` (lapse after ${f.earnedExpiryDays}d)` : ""}`
-      : gift > 0 ? `${nfmt(gift)} gift lifetime total, all spent` : "no earned tokens",
-  ].join(" · ");
+  // The two halves are shown apart: the operator's cap resets on its cadence,
+  // earned tokens do not — they lapse after the configured days, or never. A
+  // single merged figure hides which part an operator can change.
+  const base = cap ?? 0;
+  const expiryDays = f.earnedExpiryDays || 0;
+  const baseUsed = Math.min(used, base);
+  const earnedUsed = Math.max(0, used - base);
+
+  const resetLabel =
+    f.period === "daily" ? "Resets daily — unused part does not carry over."
+      : f.period === "monthly" ? "Resets monthly — unused part does not carry over."
+        : f.period === "lifetime" ? "One-off allowance, never resets."
+          : "No window set.";
 
   const giftRows = (f.giftCodes || []).length
     ? `<table class="log ud-table ud-table-tight">
@@ -4543,7 +4550,30 @@ function freeTokenBlock(f) {
         ? `<div class="ud-meter" title="${pct}% of the ${periodLabel} allowance used"><i style="width:${pct}%"></i></div>`
         : ""
     }
-    <p class="ud-note">Source: ${Modal.escape(sourceLine)}. A gift code's tokens are added to the operator cap, so the enforced allowance is the running total shown above.</p>
+    <table class="log ud-table ud-table-tight" style="margin-top:.6rem">
+      <thead><tr><th>Allowance</th><th class="num">Left</th><th class="num">Total</th><th>Behaviour</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Daily allowance (operator)</td>
+          <td class="num">${nfmt(Math.max(0, base - baseUsed))}</td>
+          <td class="num">${cap == null ? "—" : nfmt(cap)}</td>
+          <td class="ud-faint">${Modal.escape(resetLabel)}</td>
+        </tr>
+        <tr>
+          <td>Earned from tasks</td>
+          <td class="num">${nfmt(Math.max(0, earned - earnedUsed))}</td>
+          <td class="num">${nfmt(earned)}</td>
+          <td class="ud-faint">${
+            earned === 0
+              ? "None unspent."
+              : expiryDays > 0
+                ? `Unused ones expire after ${expiryDays} day${expiryDays === 1 ? "" : "s"} — they do not reset.`
+                : "No expiry — never lost."
+          }</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="ud-note">The enforced ceiling is the daily allowance plus unspent earned tokens. Lifetime gift codes redeemed: ${nfmt(gift)}. A task's tokens are drawn only after the daily allowance is spent.</p>
     ${giftRows}`;
 }
 

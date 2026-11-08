@@ -1712,6 +1712,29 @@ a, .linklike {
 .free-budget-bar { height: 6px; border-radius: 999px; background: var(--ink-700); overflow: hidden; margin: 0.6rem 0 0.5rem; }
 .free-budget-bar i { display: block; height: 100%; border-radius: 999px; background: var(--signal-deep); transition: width 0.3s; }
 .free-budget.spent .free-budget-bar i { background: var(--rose); }
+/* The two halves of the allowance side by side: the operator's (resets on a
+   cadence) and what the user earned (lapses, or lasts forever). Violet marks the
+   earned half — the same accent the "earn tokens" promo uses — so the line a
+   user actually owns reads differently from the one that refills. */
+.free-allowance-parts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.75rem; margin: 0.85rem 0 0.7rem;
+}
+.free-part {
+  display: flex; flex-direction: column; gap: 0.15rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--ink-850);
+}
+.free-part-earned {
+  border-color: color-mix(in srgb, var(--violet) 40%, var(--line));
+  background: linear-gradient(140deg, color-mix(in srgb, var(--violet) 10%, var(--ink-850)), var(--ink-850));
+}
+.free-part-name { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-faint); }
+.free-part-earned .free-part-name { color: color-mix(in srgb, var(--violet) 70%, var(--text-faint)); }
+.free-part-value { font-size: 15px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.free-part-value em { font-style: normal; font-weight: 400; font-size: 12px; color: var(--text-dim); }
+.free-part-note { font-size: 11.5px; color: var(--text-faint); line-height: 1.35; }
 .free-budget-hint { margin: 0; font-size: 12px; color: var(--text-faint); }
 
 /* A token total with its billed split underneath, so a cached call reads as
