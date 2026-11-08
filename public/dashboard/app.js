@@ -4591,6 +4591,33 @@ function lifetimeBlock(l) {
     </div>`;
 }
 
+/**
+ * A money figure for the ledger, at the precision the number actually has.
+ *
+ * A cheap, cache-heavy request costs a few hundred micro-USD — `$0.000208` —
+ * and `toFixed(2)` rounded every one to `$0.00`. A column of `−$0.00` rows at a
+ * balance that looked pinned read as "nothing is being charged", which is the
+ * opposite of the truth, so sub-cent amounts print their leading digits (down
+ * to six places) and only a truly vanishing amount floors at "<$0.01".
+ */
+function moneyPrecise(micros, showCentsMovement = false) {
+  const v = Math.abs(Number(micros) || 0) / 1e6;
+  if (v === 0) return "$0.00";
+  // A running balance drops by sub-cent steps, so two decimals can show the
+  // same "$0.80" on every row while the wallet is in fact moving. When the
+  // caller asks for movement (`showCentsMovement`, used by the balance-after
+  // column) the cents are kept and the fractional remainder is shown too,
+  // capped at six places so a normal balance still reads as "$12.345678".
+  if (v >= 0.01 && !showCentsMovement) {
+    return `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  if (v >= 0.01) {
+    return `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+  }
+  const s = v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 });
+  return s === "0.00" ? "<$0.01" : `$${s}`;
+}
+
 /** The most recent wallet movements. */
 function ledgerTable(tx) {
   if (!tx.length) return `<p class="ud-note">No transactions yet.</p>`;
@@ -4599,13 +4626,12 @@ function ledgerTable(tx) {
       <thead><tr><th>When</th><th>Type</th><th class="num">Amount</th><th class="num">Balance after</th><th>Reference</th></tr></thead>
       <tbody>${tx
         .map((t) => {
-          const amt = (t.amountMicros || 0) / 1e6;
-          const sign = amt >= 0 ? "+" : "−";
+          const signed = (t.amountMicros || 0) < 0 ? "−" : "+";
           return `<tr>
             <td class="ud-faint">${new Date(t.createdAt).toLocaleDateString()}</td>
             <td>${Modal.escape(t.type)}</td>
-            <td class="num ${amt >= 0 ? "ud-pos" : "ud-neg"}">${sign}$${Math.abs(amt).toFixed(2)}</td>
-            <td class="num">$${((t.balanceAfterMicros || 0) / 1e6).toFixed(2)}</td>
+            <td class="num ${(t.amountMicros || 0) >= 0 ? "ud-pos" : "ud-neg"}">${signed}${moneyPrecise(t.amountMicros)}</td>
+            <td class="num">${moneyPrecise(t.balanceAfterMicros, true)}</td>
             <td class="ud-faint mono ud-ref" title="${Modal.escape(t.ref || "")}">${Modal.escape((t.ref || "").slice(0, 28)) || "—"}</td>
           </tr>`;
         })

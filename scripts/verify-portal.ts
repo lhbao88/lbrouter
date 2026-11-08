@@ -343,6 +343,78 @@ repos.logUsage({
 });
 check("free combo does not debit", userRepos.getWallet(userId).balanceMicros === before);
 
+/**
+ * A cheap, cache-heavy, many-request account still pays — the shape the ledger
+ * screenshot showed as a wall of `−$0.00` rows at a balance that never moved.
+ *
+ * A request whose whole cost is a few hundred micro-USD (`$0.0002`) rounds to
+ * `$0.00` on screen: it is a real debit, and the balance must visibly step down
+ * by that amount per request. This pins three things that screenshot put in
+ * doubt — that a sub-cent request is charged at all, that its charge is
+ * non-zero at the micro level, and that the balance is the running sum rather
+ * than a constant. A separate cheap combo is published so the price matches the
+ * case exactly (input $0.02/M, output $0.05/M, cache read $0.01/M).
+ */
+{
+  await adminReq("/combos", { method: "POST", body: JSON.stringify({ name: "cheapcombo", strategy: "fallback", models: ["openai/gpt-4o"] }) });
+  const cheapPub = await adminReq("/catalog/cheapcombo", {
+    method: "PUT",
+    body: JSON.stringify({
+      access: "paid", visibility: "public",
+      priceInputPerMTokensUsd: 0.02, priceOutputPerMTokensUsd: 0.05,
+      priceCacheReadPerMTokensUsd: 0.01, priceCacheWritePerMTokensUsd: 0.02,
+    }),
+  });
+  check("cheap combo publishes with its own cache price", cheapPub.status === 200);
+
+  const cheapUser = await userRepos.createUser({ email: `cheap-${Date.now()}@example.com`, displayName: "Cheap" });
+  userRepos.adjustWallet(cheapUser.id, 800_000, "topup", "seed $0.80");
+  const { apiKey: cheapKey } = repos.createApiKey("cheap key", { userId: cheapUser.id });
+
+  // One request at the screenshot's own averages: 1,784 fresh in, 447 out,
+  // 14,970 cache read over ~900 requests.
+  const one = () =>
+    repos.logUsage({
+      ts: new Date().toISOString(), combo: "cheapcombo", model: "x", provider: "x",
+      connectionId: "x", proxyId: null, apiKeyId: cheapKey.id, status: 200, latencyMs: 50,
+      promptTokens: 1_784, completionTokens: 447, cacheReadTokens: 14_970, cacheWriteTokens: 0, error: null,
+    });
+
+  const start = userRepos.getWallet(cheapUser.id).balanceMicros;
+  check("cheap seed balance is $0.80", start === 800_000, String(start));
+
+  one();
+  const afterOne = userRepos.getWallet(cheapUser.id).balanceMicros;
+  check("a sub-cent request does debit the wallet", afterOne < start, `${start} -> ${afterOne}`);
+  const firstDebit = userRepos.getTransactions(cheapUser.id, 5).find((t) => t.type === "debit");
+  check("its debit is a real, non-zero micro amount", (firstDebit?.amountMicros ?? 0) < 0, String(firstDebit?.amountMicros));
+  check(
+    "and it equals the priced cost of that request",
+    Math.abs(firstDebit!.amountMicros) === userRepos.costMicros("cheapcombo", 1_784, 447, 14_970, 0),
+    `${firstDebit?.amountMicros} vs ${userRepos.costMicros("cheapcombo", 1_784, 447, 14_970, 0)}`
+  );
+  check("the usage row records the same frozen cost", (repos.getUsageLogs(1)[0]?.costMicros ?? -1) === Math.abs(firstDebit!.amountMicros));
+
+  // Twelve more: the balance is a running sum, stepping down each time, never
+  // pinned — the exact behaviour the screenshot suggested was missing.
+  let prev = afterOne;
+  let stepped = true;
+  for (let i = 0; i < 12; i++) {
+    one();
+    const now = userRepos.getWallet(cheapUser.id).balanceMicros;
+    if (!(now < prev)) stepped = false;
+    prev = now;
+  }
+  check("each further request steps the balance down (never static)", stepped, `final ${prev}`);
+  check("balance after 13 requests is seed minus 13 charges", prev === start - 13 * Math.abs(firstDebit!.amountMicros), String(prev));
+
+  // The ledger's running balance after every debit must agree with the wallet —
+  // a row whose balanceAfterMicros does not move is the screenshot's symptom.
+  const debits = userRepos.getTransactions(cheapUser.id, 20).filter((t) => t.type === "debit");
+  const balances = new Set(debits.map((t) => t.balanceAfterMicros));
+  check("ledger balance-after moves across debits", balances.size > 1, `distinct balances: ${balances.size}`);
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 5b. Password change + reset, email tokens
 // ────────────────────────────────────────────────────────────────────────────────
