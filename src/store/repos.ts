@@ -1215,8 +1215,22 @@ export function setChargeUsageHook(hook: ChargeUsageHook | null): void {
   chargeUsageHook = hook;
 }
 
-/** A usage row plus the label of the key that made the request, for display. */
-export type UsageLogView = UsageLog & { keyLabel: string | null };
+/**
+ * A usage row plus the key that made the request and the portal user who owns
+ * that key, for display.
+ *
+ * The operator's Usage tab is the only place that sees every account's traffic
+ * at once, so `userId`/`userEmail`/`userName` are what let it answer "whose
+ * request is this" — the log's own `apiKeyId` names the credential, but not the
+ * account behind it. All three are null for an operator key (a key with no
+ * `userId`), and for rows whose key was since deleted.
+ */
+export type UsageLogView = UsageLog & {
+  keyLabel: string | null;
+  userId: string | null;
+  userEmail: string | null;
+  userName: string | null;
+};
 
 export function getUsageLogs(limit = 100): UsageLogView[] {
   const db = getDb();
@@ -1225,8 +1239,11 @@ export function getUsageLogs(limit = 100): UsageLogView[] {
   const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 100;
   return db
     .prepare(`
-      SELECT u.*, k.label AS keyLabel
-      FROM usage u LEFT JOIN api_keys k ON k.id = u.apiKeyId
+      SELECT u.*, k.label AS keyLabel, k.userId AS userId,
+             usr.email AS userEmail, usr.displayName AS userName
+      FROM usage u
+      LEFT JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN users usr ON usr.id = k.userId
       ORDER BY u.ts DESC LIMIT ?
     `)
     .all(safeLimit) as UsageLogView[];
@@ -1268,6 +1285,26 @@ export interface UsageSummary {
   byKey: Array<{
     apiKeyId: string | null;
     keyLabel: string | null;
+    requests: number;
+    failures: number;
+    promptTokens: number;
+    completionTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+  }>;
+  /**
+   * Spend per portal account.
+   *
+   * The log and the by-key grouping both resolve to a credential; on an
+   * operator dashboard that spans every account, "My key" is the same label on
+   * each of them, so this is the grouping that answers "which customer is
+   * generating this traffic". `userId` is null for operator keys, which are
+   * folded into one row rather than dropped so the totals still reconcile.
+   */
+  byUser: Array<{
+    userId: string | null;
+    userEmail: string | null;
+    userName: string | null;
     requests: number;
     failures: number;
     promptTokens: number;
@@ -1343,6 +1380,23 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
     `)
     .all(since) as any[];
 
+  const byUser = db
+    .prepare(`
+      SELECT k.userId AS userId, usr.email AS userEmail, usr.displayName AS userName,
+        COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
+        COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens
+      FROM usage u
+      LEFT JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN users usr ON usr.id = k.userId
+      WHERE u.ts >= ?
+      GROUP BY k.userId ORDER BY requests DESC LIMIT 20
+    `)
+    .all(since) as any[];
+
   const daily = db
     .prepare(`
       SELECT substr(ts, 1, 10) AS day,
@@ -1373,6 +1427,7 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
     byProvider: byProvider.map((r) => ({ ...r, avgLatencyMs: Math.round(r.avgLatencyMs) })),
     byModel,
     byKey,
+    byUser,
     daily,
   };
 }

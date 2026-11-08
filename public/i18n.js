@@ -879,6 +879,7 @@
     "By provider": "按供应商",
     "By model": "按模型",
     "By key": "按密钥",
+    "By user": "按用户",
     "(no key)": "（无密钥）",
     "No data yet": "暂无数据",
     "Once an app calls lbrouter, every request shows up here with its provider, latency and tokens.":
@@ -936,6 +937,7 @@
     "Could not send": "无法发送",
     "Role": "角色",
     "User": "用户",
+    "operator": "运营方",
     "Admin": "管理员",
     "User updated.": "用户已更新。",
     "Could not update user": "无法更新用户",
@@ -2091,6 +2093,7 @@
     "By provider": "Theo nhà cung cấp",
     "By model": "Theo mô hình",
     "By key": "Theo khóa",
+    "By user": "Theo người dùng",
     "(no key)": "(không khóa)",
     "No data yet": "Chưa có dữ liệu",
     "Once an app calls lbrouter, every request shows up here with its provider, latency and tokens.":
@@ -2148,6 +2151,7 @@
     "Could not send": "Không thể gửi",
     "Role": "Vai trò",
     "User": "Người dùng",
+    "operator": "nội bộ",
     "Admin": "Quản trị",
     "User updated.": "Đã cập nhật người dùng.",
     "Could not update user": "Không thể cập nhật người dùng",

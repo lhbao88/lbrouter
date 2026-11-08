@@ -3500,6 +3500,9 @@ async function loadUsage({ silent = false } = {}) {
       breakdownCard("By model", summary.byModel, (r) => r.model),
       // Answers "which of my apps is spending this", which the log alone cannot.
       breakdownCard("By key", summary.byKey, (r) => r.keyLabel || "(no key)"),
+      // The by-key card names a credential; on a dashboard that spans every
+      // account, "My key" repeats, so this is the card that names the account.
+      breakdownCard("By user", summary.byUser || [], (r) => r.userName || r.userEmail || "operator"),
       dailyCard(summary.daily),
     ].join("");
 
@@ -3517,7 +3520,7 @@ async function loadUsage({ silent = false } = {}) {
     host.innerHTML = `
       <div class="table-wrap"><table class="log">
         <thead><tr>
-          <th>Time</th><th>Model</th><th>Combo</th><th>Key</th><th>Status</th><th>Latency</th>
+          <th>Time</th><th>Model</th><th>Combo</th><th>Key</th><th>User</th><th>Status</th><th>Latency</th>
           <th title="Input tokens the upstream charged at the full rate (cache hits excluded)">In</th>
           <th title="Input tokens served from the upstream's prompt cache, and tokens written into it">Cache</th>
           <th title="Output tokens">Out</th>
@@ -3532,6 +3535,7 @@ async function loadUsage({ silent = false } = {}) {
               <td class="mono">${Modal.escape(log.model)}</td>
               <td>${log.combo ? `@${Modal.escape(log.combo)}` : "—"}</td>
               <td>${log.keyLabel ? Modal.escape(log.keyLabel) : log.apiKeyId ? "(deleted key)" : "—"}</td>
+              ${usageUserCell(log)}
               <td>${statusBadge(log.status)}</td>
               <td>${log.latencyMs}ms</td>
               <td class="num">${log.promptTokens ? log.promptTokens.toLocaleString() : "—"}</td>
@@ -3580,6 +3584,26 @@ async function loadUsage({ silent = false } = {}) {
  *
  * The tooltip names each count, so the row is readable without a legend.
  */
+/**
+ * The user column of one usage row: which portal account spent this request.
+ *
+ * The log records the API key, and a key belongs to a user — but on this tab an
+ * operator needs the account, not the credential, and a key label like "My key"
+ * is identical across every account. A name is shown when the account has one,
+ * otherwise the email, with both in the tooltip so the short form is still
+ * unambiguous. A key with no owner is an operator's own key, which is a real
+ * distinction here rather than missing data, so it is labelled as such instead
+ * of drawn as an em dash.
+ */
+function usageUserCell(log) {
+  if (!log.userEmail && !log.userName) {
+    return `<td class="muted" title="An operator key, not owned by a portal account">operator</td>`;
+  }
+  const short = log.userName || log.userEmail;
+  const title = [log.userName, log.userEmail].filter(Boolean).join(" · ");
+  return `<td title="${Modal.escape(title)}">${Modal.escape(short)}</td>`;
+}
+
 function tokenCacheCell(log) {
   const read = Number(log.cacheReadTokens) || 0;
   const written = Number(log.cacheWriteTokens) || 0;
