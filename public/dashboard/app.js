@@ -4055,6 +4055,13 @@ function visibleUsers() {
   });
 }
 
+/**
+ * The typed search term, normalised (trimmed, lowercased) for the match. It is
+ * never written back into the input while the operator is typing: the sync
+ * compares the box's normalised value to this, so "Ada " and "ada" count as
+ * equal and the caret is left where it is. `state.usersSearch` holds the
+ * normalised value purely for filtering; the box keeps exactly what was typed.
+ */
 function setUsersSearch(v) { state.usersSearch = String(v || "").trim().toLowerCase(); renderUsers(); }
 function setUsersFilter(v) { state.usersFilter = v; renderUsers(); }
 function setUsersSort(v) { state.usersSort = v; renderUsers(); }
@@ -4149,18 +4156,55 @@ function balanceCell(u) {
   }</td>`;
 }
 
+/**
+ * Keep the Users toolbar (search box, filters, sort) in sync with state.
+ *
+ * These controls live in the static page markup, not in `#usersList`, because
+ * they used to be rebound on every render: typing one character repainted the
+ * whole tab, which replaced the focused input, so the next keystroke went
+ * nowhere and the cursor vanished. Static markup means the search box keeps
+ * focus and the caret stays where it was; only the table below is redrawn.
+ * Programmatic changes (a filter cleared, a tab reopened) still update the
+ * controls' displayed values here.
+ */
+function syncUsersToolbar() {
+  const search = document.getElementById("usersSearch");
+  if (search && search.value.trim().toLowerCase() !== state.usersSearch) search.value = state.usersSearch;
+
+  const filter = document.getElementById("usersFilter");
+  if (filter) {
+    filter.value = state.usersFilter;
+    // The "All users" option doubles as a live count of every account.
+    const all = filter.querySelector('option[value="all"]');
+    if (all) all.textContent = `All users (${usersState.length})`;
+    const disabled = usersState.filter((u) => u.disabled).length;
+    const disposable = usersState.filter((u) => u.disposable).length;
+    const admins = usersState.filter((u) => u.role === "admin").length;
+    const withCount = (val, label, n) => {
+      const opt = filter.querySelector(`option[value="${val}"]`);
+      if (opt) opt.textContent = n ? `${label} (${n})` : label;
+    };
+    withCount("disabled", "Disabled", disabled);
+    withCount("disposable", "Disposable email", disposable);
+    withCount("admin", "Admins", admins);
+  }
+
+  const sort = document.getElementById("usersSort");
+  if (sort && sort.value !== state.usersSort) sort.value = state.usersSort;
+
+  const emailAll = document.getElementById("usersEmailAll");
+  if (emailAll) emailAll.disabled = !usersState.some((u) => u.email);
+}
+
 function renderUsers() {
+  syncUsersToolbar();
   const host = document.getElementById("usersList");
   if (!usersState.length) {
     host.innerHTML = `<div class="empty-state"><h3>No portal accounts yet</h3><p>Users appear here once they register at <span class="mono">/app</span>.</p></div>`;
     return;
   }
 
-  const withEmail = usersState.filter((u) => u.email).length;
   const visible = visibleUsers();
-  const admins = usersState.filter((u) => u.role === "admin").length;
-  const disabled = usersState.filter((u) => u.disabled).length;
-  const disposableCount = usersState.filter((u) => u.disposable).length;
   const selectedCount = state.usersSelected.size;
 
   // Bulk actions act on the ticked rows; "all matching" acts on the current
@@ -4180,33 +4224,9 @@ function renderUsers() {
       </div>
     </div>`;
 
-  const toolbar = `
-    <div class="users-toolbar">
-      <div class="users-toolbar-left">
-        <input type="search" id="usersSearch" class="provider-search" placeholder="Search name, email, id..."
-          aria-label="Search users" value="${Modal.escape(state.usersSearch)}" oninput="setUsersSearch(this.value)">
-        <select id="usersFilter" aria-label="Filter users" onchange="setUsersFilter(this.value)">
-          <option value="all"${state.usersFilter === "all" ? " selected" : ""}>All users (${usersState.length})</option>
-          <option value="active"${state.usersFilter === "active" ? " selected" : ""}>Active</option>
-          <option value="disabled"${state.usersFilter === "disabled" ? " selected" : ""}>Disabled${disabled ? ` (${disabled})` : ""}</option>
-          <option value="disposable"${state.usersFilter === "disposable" ? " selected" : ""}>Disposable email${disposableCount ? ` (${disposableCount})` : ""}</option>
-          <option value="admin"${state.usersFilter === "admin" ? " selected" : ""}>Admins${admins ? ` (${admins})` : ""}</option>
-          <option value="balance"${state.usersFilter === "balance" ? " selected" : ""}>Has balance</option>
-          <option value="noemail"${state.usersFilter === "noemail" ? " selected" : ""}>No email</option>
-        </select>
-        <select id="usersSort" aria-label="Sort users" onchange="setUsersSort(this.value)">
-          <option value="newest"${state.usersSort === "newest" ? " selected" : ""}>Sort: Newest first</option>
-          <option value="oldest"${state.usersSort === "oldest" ? " selected" : ""}>Sort: Oldest first</option>
-          <option value="balance"${state.usersSort === "balance" ? " selected" : ""}>Sort: Balance (high)</option>
-          <option value="name"${state.usersSort === "name" ? " selected" : ""}>Sort: Name (A–Z)</option>
-        </select>
-      </div>
-      <button class="btn btn-secondary" onclick="composeEmail()" ${withEmail ? "" : "disabled"}>Email all</button>
-    </div>${bulkBar}`;
-
   if (!visible.length) {
     const why = state.usersSearch || state.usersFilter !== "all";
-    host.innerHTML = toolbar + `<div class="empty">
+    host.innerHTML = bulkBar + `<div class="empty">
       <h3>No users match</h3>
       <p>${why ? "Try another search or filter." : "No portal accounts yet."}</p>
       ${why ? `<button class="btn btn-secondary btn-sm" onclick="clearUsersSearch()">Clear search</button>` : ""}
@@ -4223,19 +4243,23 @@ function renderUsers() {
       u.disposable ? '<span class="badge badge-err" title="Address is on the disposable/throwaway list">disposable</span>' : "",
     ].join("");
     const checked = state.usersSelected.has(u.id) ? "checked" : "";
+    // Opening the detail modal hangs off the name cell only: the row itself
+    // carries checkboxes and action buttons, and a click anywhere would fight
+    // them. Editing and top-up stay in their own buttons.
     return `
-      <tr${state.usersSelected.has(u.id) ? ' class="is-selected"' : ""}>
+      <tr${state.usersSelected.has(u.id) ? ' class="is-selected"' : ""} data-user-id="${Modal.escape(u.id)}">
         <td class="users-cell-check">
           <input type="checkbox" class="users-row-check" data-id="${Modal.escape(u.id)}" ${checked} onchange="toggleUserSelected(this.dataset.id, this.checked)">
         </td>
         <td class="users-cell-name">
-          <div class="users-name">
+          <button class="users-name users-name-btn" onclick="showUserDetail('${Modal.escape(u.id)}')" title="View this account's details"
+            aria-label="View ${Modal.escape(name)}">
             <span class="users-avatar" aria-hidden="true">${Modal.escape(initial)}</span>
-            <div>
-              <div class="users-name-main">${Modal.escape(name)} ${badges}</div>
-              <div class="users-name-mail">${Modal.escape(u.email || "no email (social login)")}</div>
-            </div>
-          </div>
+            <span class="users-name-text">
+              <span class="users-name-main">${Modal.escape(name)} ${badges}</span>
+              <span class="users-name-mail">${Modal.escape(u.email || "no email (social login)")}</span>
+            </span>
+          </button>
         </td>
         ${balanceCell(u)}
         <td class="mono users-joined">${new Date(u.createdAt).toLocaleDateString()}</td>
@@ -4248,7 +4272,7 @@ function renderUsers() {
   }).join("");
 
   host.innerHTML = `
-    ${toolbar}
+    ${bulkBar}
     <div class="table-wrap">
       <table class="log users-table">
         <thead><tr>
@@ -4361,6 +4385,232 @@ async function topUpUser(userId) {
   } catch (error) {
     Modal.alert("Could not adjust credit", error.message);
   }
+}
+
+/**
+ * Open an account's detail modal: who it is, what it holds, and where that came
+ * from. Read-only — every mutation the operator can make here is a footer
+ * button that opens the existing Add credit / Manage forms, so this view and
+ * those forms do not carry two copies of the same edit.
+ *
+ * It fetches `GET /users/:id` fresh rather than reusing `usersState`, because
+ * the list only carries the summary (balance by source, role, status); the
+ * modal needs the lifetime token totals, the per-key breakdown, and the gift
+ * details, which would be wasteful to load for every row.
+ */
+async function showUserDetail(userId) {
+  let detail;
+  try {
+    detail = await apiGet(`/users/${encodeURIComponent(userId)}`);
+  } catch (error) {
+    return Modal.alert("Could not load user", error.message);
+  }
+
+  const name = detail.displayName || detail.email || "User";
+  const initial = (name.trim()[0] || "?").toUpperCase();
+
+  const handle = Modal.custom({
+    title: name,
+    subtitle: detail.email || "no email (social login)",
+    wide: true,
+    buttons: [
+      { label: "Close", variant: "ghost", value: null },
+      ...(detail.email ? [{ label: "Email", variant: "secondary", value: "email" }] : []),
+      { label: "Add credit", variant: "secondary", value: "credit" },
+      { label: "Manage", variant: "primary", value: "manage" },
+    ],
+    onMount: (body) => {
+      body.innerHTML = `
+        <div class="ud-hero">
+          <span class="users-avatar users-avatar-lg" aria-hidden="true">${Modal.escape(initial)}</span>
+          <div class="ud-hero-text">
+            <div class="ud-hero-name">${Modal.escape(name)}</div>
+            <div class="ud-hero-mail">${Modal.escape(detail.email || "no email (social login)")}</div>
+            <div class="ud-hero-badges">
+              ${detail.role === "admin" ? '<span class="badge badge-info">admin</span>' : '<span class="badge">user</span>'}
+              ${detail.disabled ? '<span class="badge badge-warn">disabled</span>' : '<span class="badge badge-ok">active</span>'}
+              ${detail.disposable ? '<span class="badge badge-err" title="Address is on the disposable/throwaway list">disposable</span>' : ""}
+            </div>
+            <div class="ud-hero-meta">Joined ${new Date(detail.createdAt).toLocaleDateString()} · ID <span class="mono">${Modal.escape(detail.id)}</span>${detail.referred ? " · referred" : ""}</div>
+          </div>
+        </div>
+
+        <section class="ud-section">
+          <h4>Credit <span class="ud-total">$${(detail.balanceUsd || 0).toFixed(2)}</span></h4>
+          <p class="ud-note">Where the current balance came from — each source's share of what is left, of everything it has ever credited.</p>
+          ${creditSourceTable(detail.credit || {})}
+        </section>
+
+        <section class="ud-section">
+          <h4>Free tokens</h4>
+          ${freeTokenBlock(detail.freeTokens || {})}
+        </section>
+
+        <section class="ud-section">
+          <h4>API keys <span class="ud-total">${detail.keys?.length || 0}</span></h4>
+          ${keysTable(detail.keys || [])}
+        </section>
+
+        <section class="ud-section">
+          <h4>Lifetime usage</h4>
+          ${lifetimeBlock(detail.lifetime || {})}
+        </section>
+
+        <section class="ud-section">
+          <h4>Credit ledger <span class="ud-total">last ${detail.transactions?.length || 0}</span></h4>
+          ${ledgerTable(detail.transactions || [])}
+        </section>`;
+    },
+  });
+
+  const action = await handle;
+  if (action === "credit") await topUpUser(userId);
+  else if (action === "manage") await editUser(userId);
+  else if (action === "email") await composeEmail(userId);
+}
+
+/** The Credit section's three-row source table (signup / referral / funded). */
+function creditSourceTable(c) {
+  const rows = [
+    { label: "Signup grant", cls: "bal-signup", rem: c.signupRemainingUsd || 0, ever: c.signupEverUsd || 0 },
+    { label: "Referral rewards", cls: "bal-referral", rem: c.referralRemainingUsd || 0, ever: c.referralEverUsd || 0 },
+    { label: "Top-ups & adjustments", cls: "bal-funds", rem: c.addFundsRemainingUsd || 0, ever: c.addFundsEverUsd || 0 },
+  ];
+  const body = rows
+    .map(
+      (r) => `
+      <tr>
+        <td><span class="bal-part ${r.cls}">${r.label}</span></td>
+        <td class="num">$${r.rem.toFixed(2)}</td>
+        <td class="num ud-faint">$${r.ever.toFixed(2)}</td>
+      </tr>`
+    )
+    .join("");
+  return `
+    <table class="log ud-table">
+      <thead><tr><th>Source</th><th class="num">Remaining</th><th class="num">Ever credited</th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>`;
+}
+
+/** Free-token allowance, its source (cap vs gift codes), and usage. */
+function freeTokenBlock(f) {
+  const nfmt = (n) => (Number(n) || 0).toLocaleString();
+  const cap = f.cap;
+  const gift = f.gift || 0;
+  const limit = f.limit;
+  const used = f.used || 0;
+
+  const periodLabel =
+    f.period === "daily" ? "today" : f.period === "monthly" ? "this month" : "all time";
+  const remaining = limit == null ? null : Math.max(0, limit - used);
+  const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : null;
+
+  const sourceLine = [
+    cap != null ? `operator cap ${nfmt(cap)}` : "no operator cap",
+    gift > 0 ? `${nfmt(gift)} from gift codes` : "no gift tokens",
+  ].join(" · ");
+
+  const giftRows = (f.giftCodes || []).length
+    ? `<table class="log ud-table ud-table-tight">
+         <thead><tr><th>Code</th><th class="num">Tokens</th><th>Redeemed</th></tr></thead>
+         <tbody>${f.giftCodes
+           .map(
+             (g) => `<tr>
+               <td class="mono">${Modal.escape(g.code)}</td>
+               <td class="num">${nfmt(g.tokens)}</td>
+               <td class="ud-faint">${new Date(g.redeemedAt).toLocaleDateString()}</td>
+             </tr>`
+           )
+           .join("")}</tbody>
+       </table>`
+    : `<p class="ud-note">No gift codes redeemed.</p>`;
+
+  return `
+    <div class="ud-stats">
+      <div class="usage-stat"><b>${nfmt(used)}</b><span>used ${periodLabel}</span></div>
+      <div class="usage-stat"><b>${limit == null ? "Unlimited" : nfmt(limit)}</b><span>allowance</span></div>
+      <div class="usage-stat"><b>${remaining == null ? "—" : nfmt(remaining)}</b><span>remaining</span></div>
+      <div class="usage-stat"><b>${nfmt(f.usedLifetime || 0)}</b><span>used (lifetime)</span></div>
+    </div>
+    ${
+      pct != null
+        ? `<div class="ud-meter" title="${pct}% of the ${periodLabel} allowance used"><i style="width:${pct}%"></i></div>`
+        : ""
+    }
+    <p class="ud-note">Source: ${Modal.escape(sourceLine)}. A gift code's tokens are added to the operator cap, so the enforced allowance is the running total shown above.</p>
+    ${giftRows}`;
+}
+
+/** One row per API key: what it is called, whether it works, what it has done. */
+function keysTable(keys) {
+  if (!keys.length) return `<p class="ud-note">No API keys yet.</p>`;
+  return `
+    <table class="log ud-table">
+      <thead><tr><th>Key</th><th>Status</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Spend</th><th>Last used</th></tr></thead>
+      <tbody>${keys
+        .map(
+          (k) => `<tr>
+            <td>
+              <div class="ud-key-label">${Modal.escape(k.label)}</div>
+              <div class="ud-faint mono">${Modal.escape(k.keyPreview || "")}</div>
+            </td>
+            <td>${
+              k.enabled
+                ? `<span class="badge badge-ok">active</span>`
+                : `<span class="badge badge-warn">off</span>`
+            }</td>
+            <td class="num">${(Number(k.requestCount) || 0).toLocaleString()}</td>
+            <td class="num">${(Number(k.tokensUsed) || 0).toLocaleString()}</td>
+            <td class="num">$${(k.spendUsd || 0).toFixed(2)}</td>
+            <td class="ud-faint">${k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleDateString() : "never"}</td>
+          </tr>`
+        )
+        .join("")}</tbody>
+    </table>`;
+}
+
+/** Lifetime request/token totals from the frozen usage rows. */
+function lifetimeBlock(l) {
+  const nfmt = (n) => (Number(n) || 0).toLocaleString();
+  const out = l.completionTokens || 0;
+  const freshIn = l.promptTokens || 0;
+  const cacheRead = l.cacheReadTokens || 0;
+  const inputTotal = freshIn + cacheRead;
+  const hitRate = inputTotal > 0 ? Math.round((cacheRead / inputTotal) * 100) : 0;
+  return `
+    <div class="ud-stats">
+      <div class="usage-stat"><b>${nfmt(l.requests)}</b><span>requests</span></div>
+      <div class="usage-stat"><b>${nfmt(l.failures)}</b><span>failures</span></div>
+      <div class="usage-stat"><b>${nfmt(freshIn)}</b><span>input tokens</span></div>
+      <div class="usage-stat"><b>${nfmt(cacheRead)}</b><span>cache read</span></div>
+      <div class="usage-stat"><b>${nfmt(out)}</b><span>output tokens</span></div>
+      <div class="usage-stat"><b>${hitRate}%</b><span>cache hit rate</span></div>
+      <div class="usage-stat"><b>$${(l.spendUsd || 0).toFixed(2)}</b><span>spent</span></div>
+      <div class="usage-stat"><b>$${(l.cacheSavedUsd || 0).toFixed(2)}</b><span>cache saved</span></div>
+    </div>`;
+}
+
+/** The most recent wallet movements. */
+function ledgerTable(tx) {
+  if (!tx.length) return `<p class="ud-note">No transactions yet.</p>`;
+  return `
+    <table class="log ud-table ud-table-tight">
+      <thead><tr><th>When</th><th>Type</th><th class="num">Amount</th><th class="num">Balance after</th><th>Reference</th></tr></thead>
+      <tbody>${tx
+        .map((t) => {
+          const amt = (t.amountMicros || 0) / 1e6;
+          const sign = amt >= 0 ? "+" : "−";
+          return `<tr>
+            <td class="ud-faint">${new Date(t.createdAt).toLocaleDateString()}</td>
+            <td>${Modal.escape(t.type)}</td>
+            <td class="num ${amt >= 0 ? "ud-pos" : "ud-neg"}">${sign}$${Math.abs(amt).toFixed(2)}</td>
+            <td class="num">$${((t.balanceAfterMicros || 0) / 1e6).toFixed(2)}</td>
+            <td class="ud-faint mono ud-ref" title="${Modal.escape(t.ref || "")}">${Modal.escape((t.ref || "").slice(0, 28)) || "—"}</td>
+          </tr>`;
+        })
+        .join("")}</tbody>
+    </table>`;
 }
 
 async function editUser(userId) {

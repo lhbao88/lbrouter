@@ -10,6 +10,7 @@ import {
   deleteConnection,
   createApiKey,
   getAllApiKeys,
+  getApiKeysByUser,
   updateApiKey,
   rotateApiKey,
   deleteApiKey,
@@ -36,6 +37,8 @@ import {
   resolvedPublicUrl,
   updateSetting,
   validateSetting,
+  freeTokenBudget,
+  freeTokenWindowStart,
 } from "../settings.js";
 import { REGISTRY, getRegistryEntry, resolveProviderKey } from "../providers/index.js";
 import { resetRotation } from "../net/resolveProxy.js";
@@ -77,6 +80,10 @@ import {
   getAllPaymentOrders,
   getRecentPaymentEvents,
   getReferralStats,
+  getUserUsage,
+  getUserFreeTokensUsed,
+  getUserGiftTokens,
+  getUserGiftRedemptions,
   usdToMicros,
   microsToUsd,
   createGiftCode,
@@ -2033,10 +2040,54 @@ function userView(u: ReturnType<typeof getAllUsers>[number]) {
 
 admin.get("/users", (c) => c.json(getAllUsers().map(userView)));
 
+/**
+ * One account's full detail, for the Users tab's detail modal.
+ *
+ * Everything here is data the operator already holds and needs to support the
+ * account: where the money came from and where it went, how much of the free
+ * allowance was used and from which source it was granted, which keys exist,
+ * and lifetime request/token totals. No prompt or completion text appears —
+ * the gateway never stores it (see the privacy policy, §3) — so this view
+ * cannot leak anything beyond account and usage metadata the policy already
+ * lists as collected.
+ */
 admin.get("/users/:id", (c) => {
   const user = getUserById(c.req.param("id"));
   if (!user) return c.json({ error: "User not found" }, 404);
   const referral = getReferralStats(user.id);
+
+  /**
+   * Free-token allowance: used and granted, broken down by source.
+   *
+   * `gift` is the running total of tokens granted through gift codes; the
+   * `giftCodes` list shows the individual codes behind it so an operator can
+   * see which code granted what. The operator's cap comes from Settings, and
+   * the enforced limit is cap + gift (matching the gateway's check). `limit`
+   * is null when no cap is set and no gift tokens exist — i.e. unlimited.
+   */
+  const budget = freeTokenBudget();
+  const period = budget?.period ?? "lifetime";
+  const giftTokens = getUserGiftTokens(user.id);
+  const giftCodes = getUserGiftRedemptions(user.id, 50).filter((r) => r.kind === "tokens");
+  const freeLimit = budget ? budget.limit + giftTokens : giftTokens > 0 ? giftTokens : null;
+
+  const keys = getApiKeysByUser(user.id).map(({ keyHash, ...k }) => ({
+    id: k.id,
+    label: k.label,
+    keyPreview: k.keyPreview,
+    enabled: k.enabled,
+    requestCount: k.requestCount,
+    tokensUsed: k.tokensUsed,
+    spendUsd: microsToUsd(k.spendMicros ?? 0),
+    lastUsedAt: k.lastUsedAt,
+    createdAt: k.createdAt,
+    expiresAt: k.expiresAt,
+  }));
+
+  // Lifetime figures: the request count the row already knows, plus a token
+  // total summed from the frozen usage rows rather than re-pricing history.
+  const lifetime = getUserUsage(user.id, 24 * 365 * 20);
+
   return c.json({
     ...userView(user),
     transactions: getTransactions(user.id, 50),
@@ -2044,6 +2095,26 @@ admin.get("/users/:id", (c) => {
       code: referral.code,
       count: referral.count,
       earnedUsd: microsToUsd(referral.earnedMicros),
+    },
+    freeTokens: {
+      period,
+      cap: budget ? budget.limit : null,
+      gift: giftTokens,
+      limit: freeLimit,
+      used: getUserFreeTokensUsed(user.id, freeTokenWindowStart(period)),
+      usedLifetime: getUserFreeTokensUsed(user.id, null),
+      giftCodes,
+    },
+    keys,
+    lifetime: {
+      requests: lifetime.requests,
+      failures: lifetime.failures,
+      promptTokens: lifetime.promptTokens,
+      completionTokens: lifetime.completionTokens,
+      cacheReadTokens: lifetime.cacheReadTokens,
+      cacheWriteTokens: lifetime.cacheWriteTokens,
+      spendUsd: microsToUsd(lifetime.spendMicros),
+      cacheSavedUsd: microsToUsd(lifetime.cacheSavedMicros),
     },
   });
 });

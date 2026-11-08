@@ -141,8 +141,30 @@
       <div class="panel-head">
         <div>
           <h2>Users</h2>
-          <p class="panel-sub">Portal accounts. Top up a user's credit, change their role, or disable an account.</p>
+          <p class="panel-sub">Portal accounts. Click a user to see their balance, tokens and keys. Top up their credit, change their role, or disable an account.</p>
         </div>
+      </div>
+      <div class="users-toolbar">
+        <div class="users-toolbar-left">
+          <input type="search" id="usersSearch" class="provider-search" placeholder="Search name, email, id..."
+            aria-label="Search users" oninput="setUsersSearch(this.value)">
+          <select id="usersFilter" aria-label="Filter users" onchange="setUsersFilter(this.value)">
+            <option value="all">All users</option>
+            <option value="active">Active</option>
+            <option value="disabled">Disabled</option>
+            <option value="disposable">Disposable email</option>
+            <option value="admin">Admins</option>
+            <option value="balance">Has balance</option>
+            <option value="noemail">No email</option>
+          </select>
+          <select id="usersSort" aria-label="Sort users" onchange="setUsersSort(this.value)">
+            <option value="newest">Sort: Newest first</option>
+            <option value="oldest">Sort: Oldest first</option>
+            <option value="balance">Sort: Balance (high)</option>
+            <option value="name">Sort: Name (A–Z)</option>
+          </select>
+        </div>
+        <button class="btn btn-secondary" id="usersEmailAll" onclick="composeEmail()">Email all</button>
       </div>
       <div id="usersList" class="cards"></div>
     </section>

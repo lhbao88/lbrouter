@@ -897,6 +897,49 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
 .bal-funds { color: var(--text-faint); background: color-mix(in srgb, var(--text-faint) 12%, transparent); }
 
 .users-name { display: flex; align-items: center; gap: 10px; }
+/* The name cell is a button so a row opens the account's detail modal. It is
+   styled as plain text (no chrome until hover) because it sits inside a table
+   row where a raised control would read as a second, competing action. */
+.users-name-btn {
+  background: none; border: 0; padding: 4px; margin: -4px;
+  border-radius: 8px; font: inherit; text-align: left; cursor: pointer;
+  color: inherit;
+}
+.users-name-btn:hover, .users-name-btn:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.users-name-btn:focus-visible { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 40%, transparent); }
+.users-name-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+/* User detail modal (opened from the Users tab). The hero reuses the row
+   avatar at a larger size; the sections each hold a small table or a row of
+   the same .usage-stat tiles the Usage tab uses, so the numbers read the same
+   way in both places. */
+.users-avatar-lg { width: 46px; height: 46px; font-size: 18px; }
+.ud-hero { display: flex; gap: 14px; align-items: center; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 6px; }
+.ud-hero-text { min-width: 0; }
+.ud-hero-name { font-weight: 700; font-size: 16px; }
+.ud-hero-mail { color: var(--text-dim); font-size: 13px; }
+.ud-hero-badges { display: flex; gap: 6px; margin: 6px 0 4px; flex-wrap: wrap; }
+.ud-hero-meta { color: var(--text-faint); font-size: 12px; }
+.ud-section { margin-top: 20px; }
+.ud-section h4 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; color: var(--text-dim); }
+.ud-section h4 .ud-total { margin-left: auto; font-size: 15px; letter-spacing: -0.3px; text-transform: none; color: var(--text); }
+.ud-note { margin: 8px 0 10px; font-size: 12px; color: var(--text-faint); }
+.ud-faint { color: var(--text-faint); }
+.ud-table { width: 100%; }
+.ud-table.ud-table-tight td, .ud-table.ud-table-tight th { padding-top: 5px; padding-bottom: 5px; }
+.ud-key-label { font-weight: 600; }
+.ud-ref { max-width: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ud-pos { color: #2f855a; }
+.ud-neg { color: #c53030; }
+.ud-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+.ud-stats .usage-stat { padding: 10px 12px; }
+.ud-stats .usage-stat b { font-size: 16px; }
+.ud-stats .usage-stat span { font-size: 11px; }
+.ud-meter { height: 6px; border-radius: 4px; background: var(--border); overflow: hidden; margin: 10px 0 0; }
+.ud-meter i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
 .users-avatar {
   width: 30px; height: 30px; flex: none;
   display: grid; place-items: center;
