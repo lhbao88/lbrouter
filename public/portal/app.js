@@ -1451,14 +1451,32 @@ async function renderOverview(target) {
   const model = catalog[0]?.comboName ? catalog[0].comboName : "deepseek-v4.1-flash";
   const keyToken = firstKey ? firstKey.keyPreview : "br_…";
 
-  // Free-model token budget line, shown only when the operator set a cap. The
-  // used figure is for the current window, so the label names the reset cadence.
+  // Free-model token budget, split into its two halves: the operator's daily
+  // allowance (resets) and tokens earned from tasks (lapse, or never). A single
+  // merged "used / limit" hides which part the user keeps, so each line names
+  // its own cadence — and the earned line says when it expires.
   const ft = m.freeTokens;
   const resets = ft?.period === "daily" ? " / day" : ft?.period === "monthly" ? " / month" : "";
-  const freeLine = ft && ft.limit != null
-    ? `<span>Free models${resets} · <b>${num(ft.used)}${ft.limit > 0 ? ` / ${num(ft.limit)}` : ""} tokens</b>${
-        ft.limit > 0 && ft.used >= ft.limit ? " (budget used up)" : ""
-      }</span>`
+  const baseLimit = ft?.baseLimit ?? (ft?.limit != null ? Math.max(0, ft.limit - (ft.earnedTokens || 0)) : null);
+  const earnedTokens = ft?.earnedTokens || 0;
+  const expiryDays = ft?.earnedExpiryDays || 0;
+  // Split what was spent the way the server draws it — base first — so the two
+  // figures still add up to the total the user sees.
+  const baseUsed = ft ? Math.min(ft.used || 0, baseLimit ?? 0) : 0;
+  const earnedUsed = ft ? Math.max(0, (ft.used || 0) - (baseLimit ?? 0)) : 0;
+  const spentBase = baseLimit != null && baseUsed >= baseLimit;
+
+  const freeLines = ft && baseLimit != null && baseLimit > 0
+    ? [
+        `<span>Free models${resets} · <b>${num(Math.max(0, baseLimit - baseUsed))} of ${num(baseLimit)}</b> tokens left${
+          spentBase ? " (daily allowance used up)" : ""
+        }</span>`,
+        earnedTokens > 0
+          ? `<span class="hero-earned">Earned from tasks · <b>${num(Math.max(0, earnedTokens - earnedUsed))}</b> left · ${
+              expiryDays > 0 ? `expires after ${expiryDays} day${expiryDays === 1 ? "" : "s"}` : "no expiry"
+            }</span>`
+          : "",
+      ].join("")
     : "";
 
   const u = m.usage.last24;
@@ -1507,7 +1525,7 @@ async function renderOverview(target) {
         <span class="hero-status"><span class="dot ${dotClass}"></span>${statusText}</span>
         <span>Burn rate · <b>${m.usage.dailyBurnUsd > 0 ? `${usd(m.usage.dailyBurnUsd)}/day` : "—"}</b></span>
         <span>Runway · <b>${runway === null ? "—" : `~${runway} days`}</b></span>
-        ${freeLine}
+        ${freeLines}
         <span class="hero-actions">
           <button class="btn btn-primary btn-sm" onclick="switchView('wallet')">Add funds</button>
         </span>

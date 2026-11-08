@@ -1221,6 +1221,10 @@ a, .linklike {
 .hero-amount .cents { color: var(--text); opacity: 0.55; }
 .hero-meta { display: flex; flex-wrap: wrap; gap: 1.6rem; margin-top: 1.3rem; color: var(--text-dim); font-size: 14px; }
 .hero-meta b { color: var(--text); font-variant-numeric: tabular-nums; }
+/* The earned half of the free allowance, tinted violet like the earn-tokens
+   promo — it is the user's own balance, not the allowance that refills. */
+.hero-meta .hero-earned { color: color-mix(in srgb, var(--violet) 55%, var(--text-dim)); }
+.hero-meta .hero-earned b { color: color-mix(in srgb, var(--violet) 80%, var(--text)); }
 .hero-status { display: inline-flex; align-items: center; gap: 0.4rem; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); box-shadow: 0 0 0 3px var(--signal-glow); }
 .dot.low { background: var(--amber); box-shadow: 0 0 0 3px rgba(245,181,68,0.18); }
