@@ -28,6 +28,12 @@ import {
   forgetExhausted,
   isMemberSaturated,
 } from "./comboMemory.js";
+import {
+  applyParamRepair,
+  applyRememberedRepairs,
+  planParamRepair,
+  rememberParamRepair,
+} from "./paramRecovery.js";
 
 export interface FallbackResult {
   response: Response;
@@ -249,6 +255,37 @@ export async function executeFallback(
         }
       );
 
+      /**
+       * A parameter this endpoint refused on an earlier request is left out
+       * before the request goes, so a client that always sets it — every OpenAI
+       * SDK sets `temperature` by default — does not pay a 400 on every call to
+       * a model that will not take it. See `paramRecovery`.
+       *
+       * Applied to the *translated* body, which is what actually ships: the
+       * caller's field may have been renamed on the way (`stop_sequences` →
+       * `stop`), and only the outbound shape knows which spelling is present.
+       */
+      const endpoint = { provider: target.provider, baseUrl: connection.baseUrl || "" };
+      const pruned = applyRememberedRepairs(translatedBody, endpoint, target.model);
+
+      /**
+       * What the request had to give up to be served, when that happened.
+       *
+       * Two ways to get here: a verdict was earned on an earlier request and the
+       * field is dropped before sending (`pruned`), or the upstream refuses it on
+       * this one and the request is retried (set below). Either way it is written
+       * into the usage row, not only the console — on a remote deployment the
+       * dashboard's Usage tab *is* the log, and a parameter the caller set that
+       * the router silently sent without is exactly the kind of thing that takes
+       * an hour to explain otherwise.
+       */
+      let paramNote: string | null =
+        pruned.length > 0
+          ? `Note: left out ${pruned.map((f) => `'${f}'`).join(", ")} — this endpoint refused ${
+              pruned.length > 1 ? "them" : "it"
+            } before. The request was served without ${pruned.length > 1 ? "them" : "it"}.`
+          : null;
+
       let response = await paced(connection.id, pacing, () =>
         executor.execute(
           target.model,
@@ -259,6 +296,9 @@ export async function executeFallback(
           options.extraHeaders
         )
       );
+
+      /** The body of the last request actually sent — a retry replaces it. */
+      let shippedBody = translatedBody;
 
       // Some OpenAI-compatible models (notably TheHive's DeepSeek models)
       // reject non-streaming requests. Retry only that explicit contract error;
@@ -280,6 +320,8 @@ export async function executeFallback(
               carryReasoning: outboundFormat === "openai-responses",
             }
           );
+          applyRememberedRepairs(streamingBody, endpoint, target.model);
+          shippedBody = streamingBody;
           response = await paced(connection.id, pacing, () =>
             executor.execute(
               target.model,
@@ -291,6 +333,46 @@ export async function executeFallback(
             )
           );
           retriedWithStream = true;
+          responseError = response.ok ? null : await executor.parseError(response);
+        }
+      }
+
+      /**
+       * A 400 that names one parameter is worth one more try without it.
+       *
+       * This endpoint refused a field, not the request: "`temperature` is
+       * deprecated for this model", "response_format.type: Input should be
+       * 'json_schema'". Every other recovery the strategies own is wrong for
+       * this — `classifyError` deliberately stops a combo on a body-shaped 400,
+       * because marching a malformed request through every member is worse than
+       * failing once, and a cooldown would punish a connection that behaved
+       * exactly as configured. So the field is dropped (or rewritten) and the
+       * request is sent once more here, inside the same attempt.
+       *
+       * Retried exactly once per attempt, with no loop: the repair removes
+       * something, so a second refusal is about something else and belongs to
+       * the ordinary error path. The verdict is remembered per endpoint + model,
+       * so the *next* request leaves the field out before anything is sent and
+       * no round trip is wasted at all.
+       */
+      if (!response.ok && (response.status === 400 || response.status === 422) && responseError) {
+        const repair = planParamRepair(response.status, responseError, shippedBody);
+        if (repair) {
+          applyParamRepair(shippedBody, repair);
+          rememberParamRepair(endpoint, target.model, repair);
+          const how = repair.how === "json-schema" ? "in the json_schema form" : "without it";
+          paramNote = `Upstream refused '${repair.field}' (${response.status}); retried ${how}: ${repair.reason.slice(0, 140)}`;
+          console.warn(`[param-repair] ${targetLabel(target)} — ${paramNote}`);
+          response = await paced(connection.id, pacing, () =>
+            executor.execute(
+              target.model,
+              shippedBody,
+              connection.credentials,
+              proxyConfig,
+              connection.baseUrl,
+              options.extraHeaders
+            )
+          );
           responseError = response.ok ? null : await executor.parseError(response);
         }
       }
@@ -473,7 +555,7 @@ export async function executeFallback(
             };
           }
 
-          record(200, Date.now() - startTime, null, usage);
+          record(200, Date.now() - startTime, paramNote, usage);
 
           rememberAffine(affinityKey, target.connection.id, affinityTtl, settings.cacheAffinityMaxEntries);
 
@@ -567,7 +649,7 @@ export async function executeFallback(
           };
         }
 
-        record(200, latencyMs, null, usage);
+        record(200, latencyMs, paramNote, usage);
         // This conversation now lives on this account: its next turn should
         // come back here while the prefix is still cached.
         rememberAffine(affinityKey, target.connection.id, affinityTtl, settings.cacheAffinityMaxEntries);
@@ -597,7 +679,7 @@ export async function executeFallback(
               controller.enqueue(new TextEncoder().encode(chunk));
             }
             controller.close();
-            record(200, Date.now() - startTime, null, streamUsage);
+            record(200, Date.now() - startTime, paramNote, streamUsage);
             rememberAffine(affinityKey, target.connection.id, affinityTtl, settings.cacheAffinityMaxEntries);
                 logged = true;
           } catch (error: any) {

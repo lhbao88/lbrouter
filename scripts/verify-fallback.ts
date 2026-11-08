@@ -16,6 +16,13 @@ import {
 import { resolveDirectAll } from "../src/strategies/resolve.js";
 import { executeFallback } from "../src/strategies/fallback.js";
 import { resetExhausted } from "../src/strategies/comboMemory.js";
+import {
+  applyParamRepair,
+  applyRememberedRepairs,
+  planParamRepair,
+  rememberParamRepair,
+  resetParamRepairs,
+} from "../src/strategies/paramRecovery.js";
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
@@ -52,6 +59,44 @@ const server = createServer((req, res) => {
     if (payload.model === "model-token-cap") {
       res.writeHead(400, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "payload validation: max_completion_tokens is limited to 32768 for this model" } }));
+    }
+
+    /**
+     * A gateway that refuses one *parameter* rather than the request — the two
+     * shapes an Anthropic-shaped model on a Pydantic/FastAPI server produces.
+     *
+     * Modelled as a rule on the body, not a mode, because that is what makes
+     * the recovery testable end to end: the first attempt is refused, the
+     * retry (without the field) is answered, and the *next* request must
+     * already leave the field out.
+     */
+    if (payload.model === "model-temp-deprecated" && payload.temperature !== undefined) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "`temperature` is deprecated for this model." } }));
+    }
+    /**
+     * The same field, but the complaint is about the *value*. Note the wording
+     * deliberately contains "unsupported" as well as "must be between": a
+     * refusal-word match alone would repair this one, dropping the caller's
+     * value and quietly sampling at the endpoint's default instead. It must
+     * reach the caller.
+     */
+    if (payload.model === "model-temp-range" && (payload.temperature > 2 || payload.temperature < 0)) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "unsupported temperature value: temperature must be between 0 and 2" } }));
+    }
+    /**
+     * The same refusal, but as a 422 — Pydantic v2's `ValidationError`, which is
+     * what FastAPI (the usual host for an Anthropic-shaped model) answers a body
+     * validation failure with. Recovery must cover both statuses or it fixes
+     * half the deployments and silently not the other half.
+     */
+    if (
+      payload.model === "model-json-schema-only" &&
+      payload.response_format?.type === "json_object"
+    ) {
+      res.writeHead(422, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "response_format.type: Input should be 'json_schema'" } }));
     }
 
     // Rate-limit only the first attempt so the second key can answer.
@@ -738,6 +783,247 @@ try {
   check("a 200 with an error body is surfaced as a failure", result.response.status === 502, `status ${result.response.status}`);
   json = await result.response.json();
   check("and the upstream message is carried", /no available model provider/.test(json.error?.message ?? ""), JSON.stringify(json.error));
+
+  /**
+   * ── A 400 that refuses one *parameter* is retried once without it ─────────
+   *
+   * The reported failure: `400 temperature is deprecated for this model`, and
+   * `400 response_format.type: Input should be 'json_schema'`. Both are a
+   * capability statement about the endpoint, not the caller's mistake, so the
+   * field is dropped (or rewritten) and the request is sent once more — inside
+   * the same attempt, so a combo does not advance to an unrelated member.
+   *
+   * Two properties are asserted that the code could easily get wrong:
+   *  - a *range* complaint ("temperature must be between 0 and 2") is the
+   *    caller's bug and must NOT be papered over;
+   *  - the verdict is remembered, so the next request leaves the field out
+   *    before sending and pays no 400 at all.
+   */
+  {
+    resetParamRepairs();
+    // The refusal above is keyed on the model + the body, not on `mode`, so the
+    // fake must be answering normally once the field is gone.
+    mode = "ok";
+    const tempConn = createConnection({
+      provider: "groq", label: "temp-deprecated", authType: "apikey", credentials: { apiKey: "temp-key" },
+      priority: 0, models: [{ id: "model-temp-deprecated", name: "T" }],
+    });
+    made.push(tempConn.id);
+    const tempTargets = [
+      { provider: "groq", model: "model-temp-deprecated", connection: tempConn, proxy: null },
+    ];
+    const tempBody = {
+      model: "model-temp-deprecated",
+      messages: [{ role: "user", content: "hi" }],
+      temperature: 0.3,
+    };
+
+    askedModels.length = 0;
+    clearUsageLogs();
+    let r = await executeFallback(tempTargets, tempBody);
+    check("a refused parameter is retried, not failed", r.response.status === 200, `status=${r.response.status}`);
+    check("...and the retry answers", r.attempts === 1, `attempts=${r.attempts}`);
+
+    // Second request: the field is left out before it is sent, so the fake
+    // (which only refuses when `temperature` is present) is answered first try.
+    hits.length = 0;
+    askedModels.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(tempTargets, tempBody);
+    check("the next request omits it without a wasted 400", r.response.status === 200 && hits.length === 1, `status=${r.response.status} calls=${hits.length}`);
+
+    /**
+     * The operator is not assumed to have a console: on a remote deployment the
+     * Usage tab is the only log there is, so the row has to say that a
+     * parameter was dropped rather than read as a clean 200.
+     *
+     * This second request took the *remembered* path — the field was removed
+     * before sending, so no 400 was ever parsed and the note is the one built
+     * from the prune, not from an upstream refusal.
+     */
+    const repairedRow = getUsageLogs(1)[0];
+    check(
+      "a pruned parameter is named in the usage row",
+      /'temperature'/.test(repairedRow?.error ?? "") && /refused/.test(repairedRow?.error ?? ""),
+      String(repairedRow?.error)
+    );
+
+    /**
+     * A range error is the caller's mistake. Dropping the field would silently
+     * give them the endpoint's default instead of the value they asked for, so
+     * the 400 must come back to them — and must not be remembered as a repair.
+     */
+    const rangeConn = createConnection({
+      provider: "groq", label: "temp-range", authType: "apikey", credentials: { apiKey: "range-key" },
+      priority: 0, models: [{ id: "model-temp-range", name: "R" }],
+    });
+    made.push(rangeConn.id);
+    hits.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(
+      [{ provider: "groq", model: "model-temp-range", connection: rangeConn, proxy: null }],
+      { model: "model-temp-range", messages: [{ role: "user", content: "hi" }], temperature: 9 }
+    );
+    check("an out-of-range parameter is not papered over", r.response.status === 400, `status=${r.response.status}`);
+    check("...and it is not retried", hits.length === 1, `${hits.length} calls`);
+
+    // The same body with a legal temperature must still work — the poisoned
+    // verdict must not have been recorded for this model at all.
+    hits.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(
+      [{ provider: "groq", model: "model-temp-range", connection: rangeConn, proxy: null }],
+      { model: "model-temp-range", messages: [{ role: "user", content: "hi" }], temperature: 0.5 }
+    );
+    check("a valid value still reaches the model afterwards", r.response.status === 200, `status=${r.response.status}`);
+
+    /**
+     * `json_object` where the endpoint only accepts `json_schema` is a rewrite,
+     * not an omission: dropping it would lose the caller's request for JSON.
+     */
+    const jsonConn = createConnection({
+      provider: "groq", label: "json-schema-only", authType: "apikey", credentials: { apiKey: "json-key" },
+      priority: 0, models: [{ id: "model-json-schema-only", name: "J" }],
+    });
+    made.push(jsonConn.id);
+    const jsonTargets = [
+      { provider: "groq", model: "model-json-schema-only", connection: jsonConn, proxy: null },
+    ];
+    const jsonBody = {
+      model: "model-json-schema-only",
+      messages: [{ role: "user", content: "hi" }],
+      response_format: { type: "json_object" },
+    };
+
+    askedModels.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(jsonTargets, jsonBody);
+    check("a json_object refusal is recovered", r.response.status === 200, `status=${r.response.status}`);
+
+    hits.length = 0;
+    askedModels.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(jsonTargets, jsonBody);
+    check("...and the rewrite is remembered", r.response.status === 200 && hits.length === 1, `status=${r.response.status} calls=${hits.length}`);
+
+    /**
+     * ── The verdict belongs to one endpoint + model, and to nothing else ─────
+     *
+     * The memory is a prefix match over `JSON.stringify([provider, baseUrl,
+     * model])`, which is correct only because the closing quote of the model id
+     * is kept: `gpt-4` must not match `gpt-4o`. It is also keyed by the
+     * endpoint's own base URL, so two gateways that happen to serve the same
+     * model id do not inherit each other's refusal — they are different servers
+     * with different code.
+     */
+    const deprec = "`temperature` is deprecated for this model.";
+    rememberParamRepair({ provider: "custom", baseUrl: "https://a.example/v1" }, "gpt-4", {
+      field: "temperature", how: "drop", reason: deprec,
+    });
+
+    const sibling = { temperature: 0.2 };
+    applyRememberedRepairs(sibling, { provider: "custom", baseUrl: "https://a.example/v1" }, "gpt-4o");
+    check("a repair does not leak to a model whose id it prefixes", sibling.temperature === 0.2, JSON.stringify(sibling));
+
+    const otherBody = { temperature: 0.2 };
+    applyRememberedRepairs(otherBody, { provider: "custom", baseUrl: "https://b.example/v1" }, "gpt-4");
+    check("...nor to the same model id on another endpoint", otherBody.temperature === 0.2, JSON.stringify(otherBody));
+
+    const sameBody = { temperature: 0.2 };
+    const applied = applyRememberedRepairs(sameBody, { provider: "custom", baseUrl: "https://a.example/v1" }, "gpt-4");
+    check("...but does apply to the endpoint and model that earned it", applied.includes("temperature") && sameBody.temperature === undefined, JSON.stringify(sameBody));
+
+    /**
+     * A field the body never carried is never "repaired". Acting on it would
+     * turn an unrelated request into a different one — and, for `stop`, remove
+     * a stop sequence the caller did set under the other dialect's spelling.
+     */
+    const absent: any = { messages: [] };
+    check("a body without the field is left alone", applyRememberedRepairs(absent, { provider: "custom", baseUrl: "https://a.example/v1" }, "gpt-4").length === 0 && absent.temperature === undefined);
+
+    // A message that names the field but complains about its value is not a
+    // capability statement, whatever refusal words it also contains.
+    check(
+      "a value complaint is not planned as a repair",
+      planParamRepair(400, "unsupported temperature: must be between 0 and 2", { temperature: 5 }) === null
+    );
+    check(
+      "a type complaint is not planned either",
+      planParamRepair(422, "top_p: Input should be a valid number", { top_p: "0.9" }) === null
+    );
+    /**
+     * The mirror case, and the reason `must be` alone must not veto a repair:
+     * "must not be set" is a capability statement wearing value-shaped words.
+     * Treating it as a value error would leave this model unusable through the
+     * router, which is exactly the bug being fixed.
+     */
+    check(
+      "'must not be set' is repaired, not vetoed",
+      planParamRepair(400, "`temperature` must not be set for this model", { temperature: 0.2 })?.field === "temperature"
+    );
+    // And the field has to be on the body for anything to be planned at all.
+    check(
+      "a field absent from the body is not planned",
+      planParamRepair(400, "`temperature` is deprecated for this model.", { messages: [] }) === null
+    );
+    // Only 400 and 422 are validation verdicts here.
+    check(
+      "a 500 naming a parameter is not treated as validation",
+      planParamRepair(500, "`temperature` is deprecated for this model.", { temperature: 0.1 }) === null
+    );
+
+    // `stop` and `stop_sequences` are one idea; a drop clears whichever is on
+    // the body, so a verdict remembered from one dialect works on the other.
+    const stops = { stop_sequences: ["END"] };
+    applyParamRepair(stops, { field: "stop", how: "drop", reason: "" });
+    check("dropping 'stop' also clears 'stop_sequences'", stops.stop_sequences === undefined, JSON.stringify(stops));
+
+    /**
+     * The repair runs on the *translated* body, and the translators do not
+     * leave these knobs at the top level:
+     *
+     *  - Gemini nests them in `generationConfig` and renames them
+     *    (`topP`/`topK`/`stopSequences`), so `delete body.top_p` would report
+     *    success and change nothing;
+     *  - `/responses` has no `response_format` at all — `toResponses` folds it
+     *    into `text.format`.
+     *
+     * Both are exercised here, because a repair that only works on the OpenAI
+     * shape would look correct in the one test that matters least.
+     */
+    const gem = {
+      contents: [],
+      generationConfig: { temperature: 0.4, topP: 0.9, topK: 40, stopSequences: ["X"] },
+    };
+    applyParamRepair(gem, { field: "temperature", how: "drop", reason: "" });
+    check("a Gemini body loses generationConfig.temperature", gem.generationConfig.temperature === undefined && gem.generationConfig.topP === 0.9, JSON.stringify(gem.generationConfig));
+
+    applyParamRepair(gem, { field: "top_p", how: "drop", reason: "" });
+    check("...and its renamed topP", gem.generationConfig.topP === undefined, JSON.stringify(gem.generationConfig));
+
+    applyParamRepair(gem, { field: "stop", how: "drop", reason: "" });
+    check("...and its stopSequences", gem.generationConfig.stopSequences === undefined && gem.generationConfig.topK === 40, JSON.stringify(gem.generationConfig));
+
+    // Nothing is invented: a body with no generationConfig must not gain one.
+    const noGen: any = { contents: [] };
+    applyParamRepair(noGen, { field: "temperature", how: "drop", reason: "" });
+    check("no generationConfig is created to delete from", noGen.generationConfig === undefined, JSON.stringify(noGen));
+
+    // The rewrite follows the caller's json_object to wherever it was folded.
+    const responsesBody = { model: "m", input: [], text: { format: { type: "json_object" } } };
+    check(
+      "a json_object folded into text.format is recognised",
+      planParamRepair(400, "response_format.type: Input should be 'json_schema'", responsesBody)?.field === "response_format"
+    );
+    applyParamRepair(responsesBody, { field: "response_format", how: "json-schema", reason: "" });
+    check(
+      "and rewritten in place, not beside it",
+      (responsesBody.text as any).format.type === "json_schema" && (responsesBody as any).response_format === undefined,
+      JSON.stringify(responsesBody)
+    );
+
+    resetParamRepairs();
+  }
 } finally {
   for (const id of made) deleteConnection(id);
   clearUsageLogs();

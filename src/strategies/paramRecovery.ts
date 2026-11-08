@@ -1,0 +1,445 @@
+/**
+ * Repair a request the upstream rejected because of one *parameter*, and stop
+ * paying for the same rejection on every later request.
+ *
+ * The router forwards a caller's body essentially as written: `fromOpenAI` and
+ * `fromClaudeRequest` keep every field they do not themselves translate in
+ * `_passthrough`, and the outbound translator puts that bag back verbatim. That
+ * is what lets a field brouter has never heard of reach an endpoint that
+ * understands it. It is also what makes brouter forward a field the endpoint
+ * *refuses*, and the client gets a bare 400 for a request the upstream would
+ * have served had one key been left out.
+ *
+ * Two real cases, both from an Anthropic-shaped model behind a Pydantic
+ * (FastAPI) gateway:
+ *
+ *   - "`temperature` is deprecated for this model." — since the 2026-10-21
+ *     schema, every current Claude model answers a 400 for `temperature`,
+ *     `top_p` or `top_k`, even at their defaults. A client that sets one on
+ *     every call (most OpenAI SDKs do) could not use such a model at all
+ *     through this router.
+ *   - "response_format.type: Input should be 'json_schema'" — the gateway only
+ *     supports the schema form, and the caller asked for `json_object`.
+ *
+ * Neither is a broken credential, a dead model or a malformed request, so every
+ * other recovery the strategies have — cooldown, fallback, retirement — either
+ * does not apply or makes the situation worse (a 400 that is not model-shaped
+ * deliberately stops the chain; see `classifyError`). The only thing that helps
+ * is sending the request again without the offending field.
+ *
+ * So: on a 400 that names such a field, the field is removed and the request is
+ * retried *once*, and the verdict is remembered per endpoint + model so later
+ * requests do not pay another round trip. The memory expires and is bounded —
+ * a gateway that starts accepting the field again (a deploy, a new model id)
+ * recovers on its own.
+ */
+
+/**
+ * Fields safe to omit when the upstream refuses them.
+ *
+ * Every entry is a sampling or presentation knob whose absence leaves a valid,
+ * servable request — the endpoint then uses its own default. Deliberately not
+ * included:
+ *
+ *  - `model`, `messages`/`input`, `stream`: the request itself.
+ *  - `max_tokens`/`max_output_tokens`: dropping it changes how much of the
+ *    answer survives, and Anthropic requires it.
+ *  - `tools`/`tool_choice`: dropping them silently turns a tool-calling client
+ *    into a chat client, and the failure that follows is far harder to read
+ *    than the 400 it replaced.
+ *  - `n` (a request for several choices): dropping it returns one, which the
+ *    caller would read as the model having produced only one rather than as
+ *    the request having been changed under it.
+ *  - `response_format`: handled separately, because dropping it loses the
+ *    "answer in JSON" instruction the caller gave — see `planParamRepair`.
+ */
+const DROPPABLE = [
+  "temperature",
+  "top_p",
+  "top_k",
+  "presence_penalty",
+  "frequency_penalty",
+  "logit_bias",
+  "logprobs",
+  "top_logprobs",
+  "repetition_penalty",
+  "min_p",
+  "seed",
+  "stop",
+  "stop_sequences",
+  "user",
+  "service_tier",
+  "parallel_tool_calls",
+] as const;
+
+/**
+ * Where each droppable field lives once the body has been translated, per
+ * outbound dialect.
+ *
+ * The repair runs on the *translated* body — that is what ships — and the
+ * translators do not leave these fields at the top level:
+ *
+ *  - Gemini puts every sampling knob inside `generationConfig`, and renames
+ *    them (`topP`, `stopSequences`). A `delete body.temperature` there removes
+ *    nothing, so without this map the repair would look like it worked and the
+ *    request would fail identically.
+ *  - `/responses` has no `response_format`; `toResponses` folds it into
+ *    `text.format`.
+ *
+ * An OpenAI- or Claude-shaped body is its own shape, so those two have no entry:
+ * the field is at the top level and the default lookup finds it.
+ *
+ * `path` is a list of keys; the leaf is removed only if its parent object exists,
+ * which is why an absent `generationConfig` is not created just to delete from it.
+ */
+const FIELD_PATHS: Record<string, string[]> = {
+  temperature: ["generationConfig", "temperature"],
+  top_p: ["generationConfig", "topP"],
+  top_k: ["generationConfig", "topK"],
+  stop: ["generationConfig", "stopSequences"],
+  stop_sequences: ["generationConfig", "stopSequences"],
+  presence_penalty: ["generationConfig", "presencePenalty"],
+  frequency_penalty: ["generationConfig", "frequencyPenalty"],
+  seed: ["generationConfig", "seed"],
+  response_format: ["text", "format"],
+};
+
+/**
+ * Read the value at `field`'s location, without assuming the shape.
+ *
+ * The top-level name is tried first and the dialect-specific path second, so a
+ * body that happens to carry both spellings (Gemini's `generationConfig` beside
+ * a stray top-level `temperature`) is still recognised.
+ */
+function readField(body: any, field: string): { parent: any; key: string } | null {
+  if (body == null || typeof body !== "object") return null;
+
+  if (body[field] !== undefined) return { parent: body, key: field };
+
+  const path = FIELD_PATHS[field];
+  if (!path) return null;
+  let parent = body;
+  for (const step of path.slice(0, -1)) {
+    parent = parent?.[step];
+    if (parent == null || typeof parent !== "object") return null;
+  }
+  const key = path[path.length - 1];
+  return parent[key] !== undefined ? { parent, key } : null;
+}
+
+/** Whether `body` still carries `field`, in either spelling. */
+function hasField(body: any, field: string): boolean {
+  if (field === "stop" || field === "stop_sequences") {
+    return Boolean(readField(body, "stop") || readField(body, "stop_sequences"));
+  }
+  return readField(body, field) !== null;
+}
+
+/**
+ * Wording that means "this endpoint will not take this field", as distinct from
+ * "this value is out of range".
+ *
+ * The distinction is the whole safety property here. "temperature must be
+ * between 0 and 2" is the caller's mistake and dropping the field would hide it
+ * behind a default the caller never chose; "temperature is deprecated /
+ * not supported / not permitted / unknown" is a capability statement that will
+ * be true again on the next request, and omitting the field is the only way to
+ * serve the call at all.
+ */
+const REFUSAL =
+  /deprecat|not\s+support|unsupport|unrecogni[sz]|unknown|not\s+permitted|not\s+allowed|not\s+accepted|extra\s+(inputs|fields?)|does\s+not\s+accept|doesn'?t\s+accept|is\s+not\s+available|no\s+longer\s+accepted|must\s+not\s+be\s+(set|specified|provided|present|included|sent)/i;
+
+/**
+ * Wording that means "this *value* is wrong", which must never be repaired.
+ *
+ * `REFUSAL` and this can both match one message — "unsupported temperature:
+ * must be between 0 and 2" reads as a capability complaint to a word-match and
+ * is really the caller's mistake. Dropping the field there would return an
+ * answer sampled at the endpoint's default while the caller believes their own
+ * value was used, which is silent and wrong; a range error is loud and is the
+ * caller's to fix.
+ *
+ * Deliberately narrow. A bare `must be` is not enough: "`temperature` must not
+ * be set for this model" is a capability statement wearing the same words, and
+ * it *is* repairable. Every alternative here names a constraint on a value —
+ * a bound, a type, a range — which a capability message never does.
+ *
+ * Checked only where a *drop* is about to be decided, not for the
+ * `json_schema` rewrite: that message says "Input should be 'json_schema'",
+ * which is a value-shaped phrasing naming a capability, and it is handled
+ * before this test runs.
+ */
+const VALUE_ERROR =
+  /must\s+be\s+(between|less|greater|within|at\s+(most|least)|<=|>=|an?\s+(int|integer|float|number|string|boolean|list|array|object))|should\s+be\s+(between|less|greater|within|at\s+(most|least))|out\s+of\s+range|range\s+of|too\s+(large|small|high|low|many|few)|exceed|cannot\s+be\s+(negative|zero|empty|less|greater)|invalid\s+value/i;
+
+/** How a parameter is made acceptable. */
+export type ParamRepair = {
+  /** The outbound field to act on — `temperature`, `response_format`, ... */
+  field: string;
+  /**
+   * `drop` omits the field. `json-schema` rewrites a `json_object` request into
+   * the schema form the endpoint says it requires, because omitting it would
+   * drop the caller's request for JSON output.
+   */
+  how: "drop" | "json-schema";
+  /** The upstream's own words, kept so the log says why this happened. */
+  reason: string;
+};
+
+/** Whether `text` names `field` as a whole token, not as part of a longer word. */
+function names(text: string, field: string): boolean {
+  return new RegExp(`(^|[^\\w.])${field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w]|$)`).test(text);
+}
+
+/**
+ * Decide what to remove for a 400 the upstream answered with `errorText`.
+ *
+ * Only fields actually present in the body are considered — an error mentioning
+ * `top_k` on a request that never sent one is talking about something else, and
+ * reacting to it would change an unrelated request.
+ *
+ * `stop` and `stop_sequences` are the same idea in two dialects, so either
+ * spelling in the error selects whichever one this body carries.
+ */
+export function planParamRepair(status: number, errorText: string, body: any): ParamRepair | null {
+  /**
+   * 400 and 422 both mean "this body was rejected".
+   *
+   * 422 is not redundant here: the wording these repairs key on —
+   * `response_format.type: Input should be 'json_schema'` — is Pydantic v2's
+   * `ValidationError` text, and FastAPI (the usual way an Anthropic-shaped model
+   * is put on a public endpoint) answers validation failures with 422, not 400.
+   * Matching only 400 would fix half the deployments and silently not the other
+   * half, which is the worse of the two outcomes.
+   */
+  if ((status !== 400 && status !== 422) || !errorText || !body || typeof body !== "object") {
+    return null;
+  }
+  const text = errorText;
+
+  /**
+   * The structured-output form. Checked first because the message does not use
+   * any refusal wording — it only says which form it accepts — and because the
+   * repair is a rewrite rather than an omission.
+   *
+   * The caller's `json_object` may still be at `response_format` (an OpenAI or
+   * Claude upstream) or already folded into `text.format` (`/responses`); either
+   * is the same request for JSON, so either is rewritable.
+   */
+  const wireFormat = readField(body, "response_format");
+  if (
+    wireFormat &&
+    typeof wireFormat.parent[wireFormat.key] === "object" &&
+    wireFormat.parent[wireFormat.key]?.type === "json_object" &&
+    /response_?format|text\.format/i.test(text) &&
+    /json_schema/i.test(text)
+  ) {
+    return { field: "response_format", how: "json-schema", reason: text.slice(0, 300) };
+  }
+
+  if (!REFUSAL.test(text)) return null;
+  if (VALUE_ERROR.test(text)) return null;
+
+  for (const field of DROPPABLE) {
+    if (!hasField(body, field)) continue;
+    if (!names(text, field)) continue;
+    return { field, how: "drop", reason: text.slice(0, 300) };
+  }
+
+  return null;
+}
+
+/**
+ * Apply a repair to an outbound body in place.
+ *
+ * Removal goes through {@link readField}, so a Gemini body's
+ * `generationConfig.temperature` is what is deleted — a `delete
+ * body.temperature` would report success and change nothing.
+ *
+ * `stop`/`stop_sequences` remove whichever spelling is actually on the body, so
+ * the remembered field name from one dialect still works on the other.
+ */
+export function applyParamRepair(body: any, repair: ParamRepair): void {
+  if (repair.how === "drop") {
+    const names = repair.field === "stop" || repair.field === "stop_sequences"
+      ? ["stop", "stop_sequences"]
+      : [repair.field];
+    for (const name of names) {
+      const hit = readField(body, name);
+      if (hit) delete hit.parent[hit.key];
+    }
+    return;
+  }
+
+  /**
+   * A rewrite replaces the form wherever the caller's `json_object` actually
+   * sits, rather than adding a second, top-level `response_format` beside a
+   * `text.format` that is still the old one.
+   *
+   * A permissive object schema keeps the "reply with JSON" instruction the
+   * caller gave with `json_object`, which is all that type promises. It is not
+   * OpenAI's strict mode (no `additionalProperties: false`, no `required`), and
+   * it does not impose a shape — the endpoint's own validator only asked that
+   * the field be the schema form.
+   */
+  const wireFormat = readField(body, "response_format");
+  const replacement = {
+    type: "json_schema",
+    json_schema: {
+      name: "response",
+      schema: { type: "object", additionalProperties: true },
+    },
+  };
+  if (wireFormat) wireFormat.parent[wireFormat.key] = replacement;
+  else body.response_format = replacement;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Memory
+// ────────────────────────────────────────────────────────────────────────────────
+
+interface RepairEntry {
+  repair: ParamRepair;
+  at: number;
+}
+
+/**
+ * How long a refusal is believed.
+ *
+ * A model's parameter surface changes with a gateway deploy rather than with
+ * anything brouter can observe, so the verdict is kept for six hours and then
+ * re-earned — at the cost of at most one wasted 400 per model per six hours,
+ * which is cheaper than omitting a field the endpoint would now honour.
+ *
+ * **Deliberately in memory, unlike `replayStore`.** That table exists because a
+ * provider *requires* replayed state: losing it rejects the next turn of a
+ * conversation. Nothing requires this one. Losing it costs exactly one retried
+ * request, which the same code path re-earns on the spot — so a `systemctl
+ * restart` (the last step of every deploy here) is a non-event, and the DB stays
+ * free of a table that would only ever hold a cache.
+ */
+const REPAIR_TTL_MS = 6 * 3_600_000;
+
+/** Bounded like the affinity table; this is touched once per attempt. */
+const MAX_ENTRIES = 1024;
+
+/** `provider | baseUrl | model | field` → verdict. */
+const repairs = new Map<string, RepairEntry>();
+
+/**
+ * Verdicts already announced on the console.
+ *
+ * A remembered repair is silent on purpose — the request succeeds, and paying a
+ * 400 per call is exactly what this is for. But silence about *why* a parameter
+ * the operator configured never reaches the model would be a different kind of
+ * trap, so each verdict is said out loud once after it is first applied.
+ */
+const announced = new Set<string>();
+
+/**
+ * The identity a verdict belongs to.
+ *
+ * Keyed by the endpoint (provider + its own base URL) rather than by connection,
+ * so every key of one gateway shares one verdict instead of each paying its own
+ * first 400 — the refusal is a property of the model on that server, not of the
+ * credential in front of it.
+ */
+function endpointKey(endpoint: { provider: string; baseUrl: string }, model: string, field: string): string {
+  return JSON.stringify([endpoint.provider, endpoint.baseUrl || "", model, field]);
+}
+
+/** Record a refusal so the next request for this endpoint + model omits it. */
+export function rememberParamRepair(
+  endpoint: { provider: string; baseUrl: string },
+  model: string,
+  repair: ParamRepair
+): void {
+  const key = endpointKey(endpoint, model, repair.field);
+  repairs.delete(key);
+  repairs.set(key, { repair, at: Date.now() });
+  while (repairs.size > MAX_ENTRIES) {
+    const oldest = repairs.keys().next();
+    if (oldest.done) break;
+    repairs.delete(oldest.value);
+  }
+}
+
+/**
+ * Apply every verdict known for this endpoint + model to `body`.
+ *
+ * Returns the field names that were removed or rewritten, so the caller can say
+ * so in the log — a request silently missing a parameter the operator set is
+ * the kind of thing that takes an hour to explain otherwise.
+ */
+export function applyRememberedRepairs(
+  body: any,
+  endpoint: { provider: string; baseUrl: string },
+  model: string
+): string[] {
+  if (!body || typeof body !== "object" || repairs.size === 0) return [];
+
+  /**
+   * Expire first, and re-check the map is still non-empty: the entries touched
+   * here are the whole table, so a table that was entirely stale would
+   * otherwise be walked again for nothing.
+   */
+  const now = Date.now();
+  for (const [key, entry] of repairs) {
+    if (now - entry.at >= REPAIR_TTL_MS) repairs.delete(key);
+  }
+  if (repairs.size === 0) return [];
+
+  /**
+   * `["<provider>","<baseUrl>","<model>"` — every key for this endpoint.
+   *
+   * Dropping only the closing `]` keeps the closing quote of the model id, and
+   * that quote is what makes the match exact: `gpt-4` cannot match the key of
+   * `gpt-4o`, because the next character after `4` is `"` here and `o` there.
+   */
+  const prefix = JSON.stringify([endpoint.provider, endpoint.baseUrl || "", model]).slice(0, -1);
+  const applied: string[] = [];
+
+  for (const [key, entry] of repairs) {
+    if (!key.startsWith(prefix)) continue;
+    /**
+     * Only act when the field is still present, so a request that never carried
+     * it is not rewritten into a different one, and a body that already matches
+     * the repaired shape is not rewritten twice.
+     *
+     * Read through `readField` so a Gemini body — where the knob lives inside
+     * `generationConfig` under a different spelling — is recognised too; the
+     * top-level lookup alone would silently skip exactly the dialect whose
+     * translator moved it.
+     */
+    const present =
+      entry.repair.how === "json-schema"
+        ? (() => {
+            const wire = readField(body, "response_format");
+            return wire?.parent[wire.key]?.type === "json_object";
+          })()
+        : hasField(body, entry.repair.field);
+    if (!present) continue;
+
+    applyParamRepair(body, entry.repair);
+    applied.push(entry.repair.field);
+
+    if (!announced.has(key)) {
+      announced.add(key);
+      const what =
+        entry.repair.how === "json-schema"
+          ? `rewriting '${entry.repair.field}' into the json_schema form`
+          : `omitting '${entry.repair.field}'`;
+      console.warn(
+        `[param-repair] ${model} on ${endpoint.provider}: ${what} — this endpoint refused it: ${entry.repair.reason}`
+      );
+    }
+  }
+
+  return applied;
+}
+
+/** Drop every verdict. Exported for tests and for a settings reset. */
+export function resetParamRepairs(): void {
+  repairs.clear();
+  announced.clear();
+}
