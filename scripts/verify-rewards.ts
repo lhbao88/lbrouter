@@ -283,6 +283,81 @@ settings.updateSetting("rewardKind", "tokens");
   check("history tags rows with their network",
     hist.events.some((e: any) => e.provider === "cpx") && hist.events.some((e: any) => e.provider === "theoremreach"));
 
+  // ── Earned tokens are a dated balance, not a lifetime total ───────────────
+  // The model: the daily ceiling is the base allowance plus what the user still
+  // holds *unspent and unexpired*. Earning 1M and then spending 5.5M of a 6M day
+  // must leave 0.5M — not 1M (the lifetime total) and not 6M forever.
+  {
+    const u = userRepos.getUserById(userId)!;
+    const before = userRepos.getEarnedTokenBalance(userId);
+    check("earned balance exists after the task credits above", before > 0, `balance ${before}`);
+
+    // Spend 5.5M-style: draw more than the balance and the balance goes to 0,
+    // never negative.
+    const drawn = userRepos.spendEarnedTokens(userId, before + 1_000_000);
+    check("spending more than the balance draws only what is there", drawn === before, `drawn ${drawn} of ${before}`);
+    check("...and never drives the balance negative", userRepos.getEarnedTokenBalance(userId) === 0);
+
+    // A partial spend leaves the remainder — the C1 case the operator chose.
+    userRepos.addTokenGrant({ userId, source: "test", ref: "g1", amount: 1_000_000, ttlDays: 30 });
+    userRepos.spendEarnedTokens(userId, 500_000);
+    check("a partial spend leaves exactly the remainder", userRepos.getEarnedTokenBalance(userId) === 500_000,
+      `left ${userRepos.getEarnedTokenBalance(userId)}`);
+
+    // Grants are idempotent on source+ref — a redelivered callback adds nothing.
+    userRepos.addTokenGrant({ userId, source: "test", ref: "g1", amount: 1_000_000, ttlDays: 30 });
+    check("re-adding the same grant does not double it", userRepos.getEarnedTokenBalance(userId) === 500_000);
+
+    // Expiry: a grant whose window has passed no longer counts.
+    userRepos.addTokenGrant({ userId, source: "test", ref: "ancient", amount: 9_000_000, ttlDays: 1 });
+    const db2 = (await import("../src/store/db.js")).getDb();
+    db2.prepare("UPDATE reward_token_grants SET expiresAt = ? WHERE userId = ? AND ref = 'ancient'")
+      .run(new Date(Date.now() - 86_400_000).toISOString(), userId);
+    check("an expired grant stops counting toward the allowance", userRepos.getEarnedTokenBalance(userId) === 500_000,
+      `balance ${userRepos.getEarnedTokenBalance(userId)}`);
+
+    // TTL 0 means never expires.
+    userRepos.addTokenGrant({ userId, source: "test", ref: "forever", amount: 1000, ttlDays: 0 });
+    const forever = db2.prepare("SELECT expiresAt FROM reward_token_grants WHERE userId = ? AND ref = 'forever'").get(userId) as any;
+    check("ttlDays 0 records no expiry", forever?.expiresAt === null);
+
+    // Reversal takes back only what the grant still holds. Drain the account
+    // first so nothing but this grant can absorb the spend, then spend all of it.
+    userRepos.spendEarnedTokens(userId, userRepos.getEarnedTokenBalance(userId));
+    const granted = userRepos.addTokenGrant({ userId, source: "test", ref: "rev", amount: 2000, ttlDays: 30 });
+    check("a fresh grant starts at its full amount", userRepos.getEarnedTokenBalance(userId) === 2000);
+    userRepos.spendEarnedTokens(userId, 2000);
+    const revoked = userRepos.revokeTokenGrant(userId, "test", "rev", 2000);
+    check("reversing a fully spent grant takes back nothing", revoked === 0, `revoked ${revoked}`);
+    check("...and the grant id is real", !!granted.id);
+
+    // A partly spent grant gives back only the unspent part.
+    userRepos.addTokenGrant({ userId, source: "test", ref: "rev2", amount: 1000, ttlDays: 30 });
+    userRepos.spendEarnedTokens(userId, 400);
+    const revoked2 = userRepos.revokeTokenGrant(userId, "test", "rev2", 1000);
+    check("reversing a partly spent grant returns only the remainder", revoked2 === 600, `revoked ${revoked2}`);
+
+    // The operator's rule: the base allowance is spent first, so using only the
+    // base never touches the earned balance; only the excess draws it down.
+    userRepos.spendEarnedTokens(userId, userRepos.getEarnedTokenBalance(userId)); // start empty
+    userRepos.addTokenGrant({ userId, source: "test", ref: "basefirst", amount: 1_000_000, ttlDays: 30 });
+    // Base 5M, nothing used yet: a 4M call is entirely inside the base.
+    userRepos.spendEarnedTokens(userId, 4_000_000, new Date(), { limit: 5_000_000, alreadyUsed: 0 });
+    check("spending within the base allowance leaves earned tokens untouched",
+      userRepos.getEarnedTokenBalance(userId) === 1_000_000, `left ${userRepos.getEarnedTokenBalance(userId)}`);
+
+    // Base 5M, 4M already used → only 1M of base is left; a 1.5M call draws 0.5M.
+    userRepos.spendEarnedTokens(userId, 1_500_000, new Date(), { limit: 5_000_000, alreadyUsed: 4_000_000 });
+    check("only the part beyond the base draws on earned tokens",
+      userRepos.getEarnedTokenBalance(userId) === 500_000, `left ${userRepos.getEarnedTokenBalance(userId)}`);
+
+    // The portal reports base + earned so the UI can explain the ceiling.
+    const me = (await (await app.request("/api/portal/me", { headers: { Authorization: `Bearer ${TOKEN}` } })).json()) as any;
+    check("the portal reports earned tokens separately from the base allowance",
+      typeof me.freeTokens?.earnedTokens === "number" && "baseLimit" in me.freeTokens,
+      JSON.stringify(me.freeTokens));
+  }
+
   // The "Currency Factor = 0" misconfiguration: a completion arrives with a real
   // transaction but amount_local=0. The server must record a row whose note names
   // the fix, rather than silently paying nothing with no trace.

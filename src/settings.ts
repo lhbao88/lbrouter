@@ -255,6 +255,17 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
   {
+    key: "earnedTokenExpiryDays",
+    label: "Earned tokens expire after",
+    help: "How many days a token earned from a survey or gift code keeps raising the free-model allowance. Unused tokens lapse after this; 0 means they never expire. Tokens already spent are unaffected.",
+    type: "number",
+    default: 30,
+    min: 0,
+    max: 3650,
+    unit: "days",
+    group: "Rewards",
+  },
+  {
     key: "referralEnabled",
     label: "Referral program",
     help: "Give each user a referral link. When someone signs up with it, both can be rewarded with credit (amounts below). Turning this off hides referral UI and stops new rewards; existing balances are untouched.",
@@ -701,6 +712,7 @@ export interface Settings {
   blockedEmailDomains: string;
   freeTokenLimit: number;
   freeTokenPeriod: string;
+  earnedTokenExpiryDays: number;
   referralEnabled: boolean;
   referralRefereeRewardUsd: number;
   referralReferrerRewardUsd: number;
@@ -864,6 +876,7 @@ export function getSettings(): Settings {
     blockedEmailDomains: readString("blockedEmailDomains"),
     freeTokenLimit: readNumber("freeTokenLimit"),
     freeTokenPeriod: readSelect("freeTokenPeriod"),
+    earnedTokenExpiryDays: readNumber("earnedTokenExpiryDays"),
     referralEnabled: readBoolean("referralEnabled"),
     referralRefereeRewardUsd: readNumber("referralRefereeRewardUsd"),
     referralReferrerRewardUsd: readNumber("referralReferrerRewardUsd"),

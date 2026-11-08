@@ -1041,6 +1041,21 @@ export function costMicros(
 }
 
 /**
+ * How much of the operator's base free-token allowance this account has left in
+ * the current window, before the call being logged.
+ *
+ * Read through the deferred settings registry because settings.ts imports this
+ * module — a static import would be a cycle. Returns null when the operator set
+ * no cap, in which case there is no base to absorb anything and every free token
+ * comes out of earned tokens.
+ */
+function baseAllowanceBeforeThisCall(userId: string): { limit: number; alreadyUsed: number } | null {
+  const budget = deferredFreeTokenBudget();
+  if (!budget) return null;
+  return { limit: budget.limit, alreadyUsed: getUserFreeTokensUsed(userId, budget.windowStart) };
+}
+
+/**
  * Debit the owning user for one upstream call, if the key belongs to a user and
  * the combo is paid. Called from `logUsage` through the installed hook.
  */
@@ -1055,6 +1070,16 @@ export function chargeForUsage(
 ): { cost: number; uncachedCost: number } {
   const key = getApiKeyById(apiKeyId);
   if (!key || !key.userId) return { cost: 0, uncachedCost: 0 }; // operator key — no wallet
+
+  // Free-model traffic is not billed, but it *spends* the account's earned
+  // tokens. `spendEarnedTokens` is told how much of the operator's base
+  // allowance this account still had before the call, so the base absorbs the
+  // spend first and only the excess draws on earned tokens.
+  const tokensUsed = promptTokens + completionTokens + cacheReadTokens + cacheWriteTokens;
+  if (tokensUsed > 0 && (getCatalogEntry(comboName)?.access ?? "free") === "free") {
+    spendEarnedTokens(key.userId, tokensUsed, new Date(), baseAllowanceBeforeThisCall(key.userId));
+  }
+
   const cost = costMicros(comboName, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens);
   // The same traffic billed as all-fresh input, for the "cache saved" figure.
   const uncachedCost = costMicros(comboName, promptTokens + cacheReadTokens + cacheWriteTokens, completionTokens, 0, 0);
@@ -1073,9 +1098,23 @@ export function hasCredit(userId: string): boolean {
   return getWallet(userId).balanceMicros > 0;
 }
 
-/** Register the billing hook into the usage-logging path. Called once at startup. */
-export function installBilling(): void {
+/**
+ * The operator's free-token cap and window, registered at startup.
+ *
+ * A function rather than an import because settings.ts imports this module; the
+ * wiring lives in index.ts, which may import both.
+ */
+let freeTokenBudgetReader: (() => { limit: number; windowStart: string | null } | null) | null = null;
+
+/** The cap and window, or null when no cap is set or the gateway never registered one. */
+function deferredFreeTokenBudget(): { limit: number; windowStart: string | null } | null {
+  return freeTokenBudgetReader ? freeTokenBudgetReader() : null;
+}
+
+/** Register the billing hooks into the usage-logging path. Called once at startup. */
+export function installBilling(opts: { freeTokenBudget?: () => { limit: number; windowStart: string | null } | null } = {}): void {
   setChargeUsageHook(chargeForUsage);
+  freeTokenBudgetReader = opts.freeTokenBudget ?? null;
 }
 
 // Convenience for the API layer.
@@ -1222,6 +1261,153 @@ export function getUserGiftTokens(userId: string): number {
     .prepare("SELECT giftTokensGranted FROM users WHERE id = ?")
     .get(userId) as any;
   return Number(row?.giftTokensGranted ?? 0);
+}
+
+// ── Earned free-model tokens as dated grants ────────────────────────────────
+//
+// Each earning (a gift code or a completed task) is its own row with an amount,
+// how much is left, and when it expires. The daily allowance a user gets is the
+// operator's base plus the sum of unspent, unexpired grants — so an earned token
+// raises the ceiling while it lasts and stops raising it once spent or expired,
+// instead of adding to a lifetime counter that never comes down.
+//
+// Spending draws oldest-first (the ones expiring soonest first), which is the
+// only fair order: a newer grant should not be consumed while an older one
+// about to expire sits unused.
+
+/** How many unexpired earned tokens this account still has (not yet spent). */
+export function getEarnedTokenBalance(userId: string, at: Date = new Date()): number {
+  const row = getDb()
+    .prepare(`
+      SELECT COALESCE(SUM(remaining), 0) AS n
+        FROM reward_token_grants
+       WHERE userId = ? AND remaining > 0
+         AND (expiresAt IS NULL OR expiresAt > ?)
+    `)
+    .get(userId, at.toISOString()) as any;
+  return Number(row?.n ?? 0);
+}
+
+/** Whether this source+ref was already granted — the idempotency guard. */
+export function hasTokenGrant(userId: string, source: string, ref: string): boolean {
+  return !!getDb()
+    .prepare("SELECT 1 FROM reward_token_grants WHERE userId = ? AND source = ? AND ref = ? LIMIT 1")
+    .get(userId, source, ref);
+}
+
+/**
+ * Record a newly earned block of free-model tokens.
+ *
+ * `ttlDays` 0 (or null) means the grant never expires. `source` + `ref` is the
+ * idempotency key — a redelivered callback finds its row and grants nothing new.
+ */
+export function addTokenGrant(input: {
+  userId: string;
+  source: string;
+  ref?: string | null;
+  amount: number;
+  ttlDays: number;
+}): { id: string; created: boolean } {
+  const amount = Math.max(0, Math.round(input.amount));
+  if (amount === 0) return { id: "", created: false };
+  const db = getDb();
+  const ref = input.ref ?? null;
+  const existing = ref
+    ? db
+        .prepare("SELECT id FROM reward_token_grants WHERE userId = ? AND source = ? AND ref = ? LIMIT 1")
+        .get(input.userId, input.source, ref) as any
+    : null;
+  if (existing) return { id: existing.id, created: false };
+
+  const id = randomBytes(8).toString("hex");
+  const now = new Date();
+  const expiresAt =
+    input.ttlDays > 0 ? new Date(now.getTime() + input.ttlDays * 86_400_000).toISOString() : null;
+  db.prepare(`
+    INSERT INTO reward_token_grants (id, userId, source, ref, amount, remaining, expiresAt, createdAt)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, input.userId, input.source, ref, amount, amount, expiresAt, now.toISOString());
+  return { id, created: true };
+}
+
+/**
+ * Spend `tokens` from the account's unexpired earnings, oldest first.
+ *
+ * Called when free-model usage is recorded. Grants are drawn down so the daily
+ * ceiling reflects what is actually left: a user with 5M of allowance plus 1M
+ * earned who uses 5.5M has 0.5M left, not 1M. Older grants are consumed first
+ * because they expire sooner — spending the newest first would throw away the
+ * ones about to lapse.
+ *
+ * Returns how much was actually drawn (less than `tokens` when the balance ran
+ * out mid-way), so nothing silently over-deducts.
+ */
+/**
+ * USAGE → the granted-token draw-down done on every free request.
+ *
+ * The operator's chosen model: the base allowance is spent first, and earned
+ * tokens only fund what goes beyond it. So earning 1M and using 5.5M of a 6M day
+ * leaves 0.5M (not 1M, not 0), and tomorrow's ceiling is the base plus that 0.5M.
+ * That is why `baseAllowance` is passed in — the draw-down cannot know how much
+ * of this request the operator's own allowance already covered.
+ */
+export function spendEarnedTokens(
+  userId: string,
+  tokens: number,
+  at: Date = new Date(),
+  baseAllowance?: { limit: number; alreadyUsed: number } | null
+): number {
+  const db = getDb();
+  let toSpend = Math.max(0, Math.round(tokens));
+  if (toSpend === 0) return 0;
+
+  // How much of this request the operator's own allowance still covers: whatever
+  // is left of the base cap in the current window. Only the excess draws down
+  // earned tokens, so a user on base-only never touches their earned balance.
+  if (baseAllowance) {
+    const baseLeft = Math.max(0, baseAllowance.limit - baseAllowance.alreadyUsed);
+    toSpend = Math.max(0, toSpend - baseLeft);
+    if (toSpend === 0) return 0;
+  }
+
+  let remainingToSpend = toSpend;
+  let drawn = 0;
+  db.transaction(() => {
+    const grants = db
+      .prepare(`
+        SELECT id, remaining FROM reward_token_grants
+         WHERE userId = ? AND remaining > 0
+           AND (expiresAt IS NULL OR expiresAt > ?)
+         ORDER BY COALESCE(expiresAt, '9999') ASC, createdAt ASC
+      `)
+      .all(userId, at.toISOString()) as any[];
+    for (const g of grants) {
+      if (remainingToSpend <= 0) break;
+      const take = Math.min(g.remaining, remainingToSpend);
+      db.prepare("UPDATE reward_token_grants SET remaining = remaining - ? WHERE id = ?").run(take, g.id);
+      remainingToSpend -= take;
+      drawn += take;
+    }
+  })();
+  return drawn;
+}
+
+/**
+ * Take tokens back from a grant that is being reversed.
+ *
+ * Only what the grant still holds is debited — the rest was already spent and
+ * is not recoverable from this grant — and the caller reports the real figure.
+ */
+export function revokeTokenGrant(userId: string, source: string, ref: string, tokens: number): number {
+  const db = getDb();
+  const row = db
+    .prepare("SELECT id, remaining FROM reward_token_grants WHERE userId = ? AND source = ? AND ref = ? LIMIT 1")
+    .get(userId, source, ref) as any;
+  if (!row) return 0;
+  const take = Math.min(Number(row.remaining ?? 0), Math.max(0, Math.round(tokens)));
+  if (take <= 0) return 0;
+  db.prepare("UPDATE reward_token_grants SET remaining = remaining - ? WHERE id = ?").run(take, row.id);
+  return take;
 }
 
 /** A user's recent usage rows, for the portal Usage tab. */
@@ -2408,7 +2594,10 @@ export function redeemGiftCode(rawCode: string, userId: string): GiftRedeemResul
       // gift code so the trail shows where it came from.
       adjustWallet(userId, gift.creditMicros, "topup", `giftcode:${code}`);
     } else if (gift.kind === "tokens" && gift.tokens > 0) {
-      // Free-model tokens: extend the account's allowance, not the wallet.
+      // Free-model tokens: a dated grant that raises the allowance while unspent.
+      // A redeemed code is a deliberate gift, so it does not expire on the survey
+      // TTL — only earned tasks carry one.
+      addTokenGrant({ userId, source: "giftcode", ref: code, amount: gift.tokens, ttlDays: 0 });
       db.prepare("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
         .run(gift.tokens, now, userId);
     }
@@ -2554,6 +2743,8 @@ export interface RewardCreditInput {
   rewardUnits: number;
   currencyUsd: number;
   kind: "tokens" | "credit";
+  /** Days an earned token grant lasts; 0/undefined = never expires. */
+  tokenTtlDays?: number;
   /** A partial reward (screened out of a survey) is recorded but flagged. */
   screened?: boolean;
   detail?: string;
@@ -2627,6 +2818,16 @@ export function creditReward(input: RewardCreditInput): RewardOutcome {
       if (input.kind === "credit") {
         adjustWallet(userId, units, "topup", `reward:${input.provider}:${input.txId}`);
       } else {
+        // A dated grant, not the lifetime counter: what is earned raises the
+        // daily allowance only while unspent and unexpired, and is drawn down as
+        // the user spends. See the grants block above.
+        addTokenGrant({
+          userId,
+          source: `reward:${input.provider}`,
+          ref: input.txId,
+          amount: units,
+          ttlDays: input.tokenTtlDays ?? 0,
+        });
         db.prepare("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
           .run(units, now, userId);
       }
@@ -2650,16 +2851,18 @@ export function reverseReward(provider: string, txId: string, reason: string): {
     db.prepare("UPDATE reward_events SET status = 'reversed', detail = ? WHERE id = ?")
       .run(reason.slice(0, 300), ev.id);
     const units = ev.rewardUnits;
-    if (units > 0) {
-      // Tokens live as a running total; a credit reward was a wallet top-up. Take
-      // back what stands, clamped at zero, the same discipline every debit uses.
-      const user = getUserById(ev.userId);
-      if (user) {
-        const granted = Math.max(0, user.giftTokensGranted - units);
-        db.prepare("UPDATE users SET giftTokensGranted = ?, updatedAt = ? WHERE id = ?").run(granted, now, ev.userId);
-      }
-      adjustWallet(ev.userId, -units, "adjustment", `reward-reversal:${provider}:${txId}`);
+
+    // Take back from the grant this completion created, and only what it still
+    // holds — the part already spent is gone and must not be clawed back twice.
+    // `giftTokensGranted` tracks the same figure so the two never drift.
+    const revoked = revokeTokenGrant(ev.userId, `reward:${provider}`, txId, units);
+    if (revoked > 0) {
+      db.prepare("UPDATE users SET giftTokensGranted = MAX(0, COALESCE(giftTokensGranted,0) - ?), updatedAt = ? WHERE id = ?")
+        .run(revoked, now, ev.userId);
     }
+    // A credit-kind reward topped up the wallet, which is separate money with its
+    // own ledger row; the token grant above is a no-op for it.
+    adjustWallet(ev.userId, -units, "adjustment", `reward-reversal:${provider}:${txId}`);
     return { ok: true, userId: ev.userId, debited: units };
   })();
 }

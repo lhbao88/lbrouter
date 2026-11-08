@@ -4498,6 +4498,9 @@ function freeTokenBlock(f) {
   const nfmt = (n) => (Number(n) || 0).toLocaleString();
   const cap = f.cap;
   const gift = f.gift || 0;
+  // Earned tokens still unspent and unexpired — this, not the lifetime gift
+  // total, is what raises the ceiling the gateway enforces today.
+  const earned = f.earned || 0;
   const limit = f.limit;
   const used = f.used || 0;
 
@@ -4508,7 +4511,9 @@ function freeTokenBlock(f) {
 
   const sourceLine = [
     cap != null ? `operator cap ${nfmt(cap)}` : "no operator cap",
-    gift > 0 ? `${nfmt(gift)} from gift codes` : "no gift tokens",
+    earned > 0
+      ? `${nfmt(earned)} unspent earned${f.earnedExpiryDays > 0 ? ` (lapse after ${f.earnedExpiryDays}d)` : ""}`
+      : gift > 0 ? `${nfmt(gift)} gift lifetime total, all spent` : "no earned tokens",
   ].join(" · ");
 
   const giftRows = (f.giftCodes || []).length

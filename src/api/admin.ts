@@ -83,6 +83,7 @@ import {
   getUserUsage,
   getUserFreeTokensUsed,
   getUserGiftTokens,
+  getEarnedTokenBalance,
   getUserGiftRedemptions,
   usdToMicros,
   microsToUsd,
@@ -2068,8 +2069,10 @@ admin.get("/users/:id", (c) => {
   const budget = freeTokenBudget();
   const period = budget?.period ?? "lifetime";
   const giftTokens = getUserGiftTokens(user.id);
+  // What the gateway actually adds today: earned tokens still unspent and unexpired.
+  const earnedTokens = getEarnedTokenBalance(user.id);
   const giftCodes = getUserGiftRedemptions(user.id, 50).filter((r) => r.kind === "tokens");
-  const freeLimit = budget ? budget.limit + giftTokens : giftTokens > 0 ? giftTokens : null;
+  const freeLimit = budget ? budget.limit + earnedTokens : earnedTokens > 0 ? earnedTokens : null;
 
   const keys = getApiKeysByUser(user.id).map(({ keyHash, ...k }) => ({
     id: k.id,
@@ -2100,6 +2103,9 @@ admin.get("/users/:id", (c) => {
       period,
       cap: budget ? budget.limit : null,
       gift: giftTokens,
+      // Unspent, unexpired earned tokens — the figure the daily ceiling uses.
+      earned: earnedTokens,
+      earnedExpiryDays: getSettings().earnedTokenExpiryDays,
       limit: freeLimit,
       used: getUserFreeTokensUsed(user.id, freeTokenWindowStart(period)),
       usedLifetime: getUserFreeTokensUsed(user.id, null),

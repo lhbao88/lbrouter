@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { config, publicBaseUrl } from "./config.js";
 import { getDb, closeDb } from "./store/db.js";
 import { pruneUsageLogs } from "./store/repos.js";
-import { getSettings, resolvedPublicUrl } from "./settings.js";
+import { getSettings, resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart } from "./settings.js";
 import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
 import portal from "./api/portal.js";
@@ -300,8 +300,15 @@ export function start(): void {
 
   // Initialize database (runs migrations)
   getDb();
-  // Wire the wallet-debit hook into the usage-logging path.
-  installBilling();
+  // Wire the wallet-debit hook into the usage-logging path, and tell it how to
+  // read the operator's free-token cap — settings.ts imports userRepos, so the
+  // join has to happen here rather than by import.
+  installBilling({
+    freeTokenBudget: () => {
+      const budget = freeTokenBudget();
+      return budget ? { limit: budget.limit, windowStart: freeTokenWindowStart(budget.period) } : null;
+    },
+  });
   // Wire the low-balance alert email so a wallet dip can notify the user.
   setLowBalanceMailHook((to, balanceUsd, thresholdUsd, locale) =>
     sendLowBalance(to, balanceUsd, thresholdUsd, locale)

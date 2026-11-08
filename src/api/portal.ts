@@ -13,7 +13,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, topupRequestsEnabled, rewardsAvailable, maxKeysPerUser, maxSignupsPerIpPerDay, blockedEmailDomains } from "../settings.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, getSettings, topupRequestsEnabled, rewardsAvailable, maxKeysPerUser, maxSignupsPerIpPerDay, blockedEmailDomains } from "../settings.js";
 import { isDisposableEmail } from "../auth/disposableEmail.js";
 import { verifyTurnstile, turnstileRequired, turnstileSiteKey } from "../auth/turnstile.js";
 import { trustProxy } from "../config.js";
@@ -54,7 +54,7 @@ import {
   getUserSpendSeries,
   getUserWalletSummary,
   getUserFreeTokensUsed,
-  getUserGiftTokens,
+  getEarnedTokenBalance,
   getUserGiftRedemptions,
   redeemGiftCode,
   usageWindow,
@@ -239,14 +239,16 @@ function meView(user: User) {
     freeTokens: (() => {
       const budget = freeTokenBudget();
       const period = budget?.period ?? "lifetime";
-      const grant = getUserGiftTokens(user.id);
+      // Earned tokens that are still unspent and unexpired — what the gateway
+      // adds to the allowance today. Broken out so the UI can say how much of
+      // the ceiling came from tasks, and when it lapses.
+      const earned = getEarnedTokenBalance(user.id);
       return {
         used: getUserFreeTokensUsed(user.id, freeTokenWindowStart(period)),
-        // The operator's own cap plus any gift-code grant, which is what the
-        // gateway actually enforces. `giftTokens` is broken out so the UI can
-        // show "N of that came from gift codes".
-        limit: budget ? budget.limit + grant : null,
-        giftTokens: grant,
+        limit: budget ? budget.limit + earned : null,
+        baseLimit: budget?.limit ?? null,
+        earnedTokens: earned,
+        earnedExpiryDays: getSettings().earnedTokenExpiryDays,
         period,
       };
     })(),

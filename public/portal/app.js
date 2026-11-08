@@ -2055,7 +2055,11 @@ function freeBudgetBanner(ft, me) {
         spent
           ? "You have used your free-token budget. Paid models still work if you have credit, or wait for it to reset."
           : "All free models draw from this same allowance. Paid models are billed to your credit instead."
-      }${ft.giftTokens > 0 ? ` This includes ${compactTokens(ft.giftTokens)} tokens from gift codes.` : ""}</p>
+      }${ft.earnedTokens > 0
+        ? ` This includes ${compactTokens(ft.earnedTokens)} tokens you earned from tasks${
+            ft.earnedExpiryDays > 0 ? ` (unused ones lapse after ${ft.earnedExpiryDays} days)` : ""
+          }.`
+        : ""}</p>
     </div>`;
 }
 

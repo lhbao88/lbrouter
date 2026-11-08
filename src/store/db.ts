@@ -218,6 +218,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 32");
   }
 
+  if (version < 33) {
+    console.log("Running migration 033...");
+    migration033(db);
+    db.pragma("user_version = 33");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -802,6 +808,57 @@ function migration032(db: Database.Database) {
     );
     CREATE INDEX IF NOT EXISTS idx_signup_ips_ip ON signup_ips(ip, createdAt);
     CREATE INDEX IF NOT EXISTS idx_signup_ips_user ON signup_ips(userId);
+  `);
+}
+
+/**
+ * Earned free-model tokens as dated grants, not one running total.
+ *
+ * Until now every token a user earned — a gift code or a completed survey —
+ * bumped a single `users.giftTokensGranted` counter that the budget check added
+ * to the operator's allowance. That counter is a *lifetime total*: it never goes
+ * down as the user spends, so someone who earned 1M today had 6M of daily
+ * allowance today, tomorrow, and forever, and finishing the day at 5.5M of 6M
+ * did not reduce it at all. The operator's model is different: the daily
+ * allowance is the base plus whatever earned tokens are *left*, and unused ones
+ * expire after a configured number of days.
+ *
+ * So each earning becomes its own grant row with an amount and an expiry.
+ * Spending draws from the grants oldest-first (they expire soonest), and the
+ * daily ceiling is the base plus the unspent, unexpired remainder. `remaining`
+ * is stored rather than recomputed from usage so a reversal takes back exactly
+ * what the grant still holds — and a grant already partly spent cannot be taken
+ * back twice.
+ *
+ * Existing lifetime totals are carried over as one grant each, so nobody who
+ * earned before this migration loses what they had.
+ */
+function migration033(db: Database.Database) {
+  // (The carry-over below runs once, guarded by user_version, so a plain INSERT
+  // is right — a second run would double every balance.)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS reward_token_grants (
+      id TEXT PRIMARY KEY,
+      userId TEXT NOT NULL,
+      source TEXT NOT NULL,
+      ref TEXT,
+      amount INTEGER NOT NULL,
+      remaining INTEGER NOT NULL,
+      expiresAt TEXT,
+      createdAt TEXT NOT NULL,
+      UNIQUE(userId, source, ref)
+    );
+    CREATE INDEX IF NOT EXISTS idx_reward_grants_user ON reward_token_grants(userId, createdAt);
+  `);
+
+  // Carry over the old running totals as a single non-expiring grant each, so a
+  // user who earned tokens before this migration keeps them. `expiresAt` NULL
+  // means "never" — deliberately generous for balances earned under the old rule.
+  const now = new Date().toISOString();
+  db.exec(`
+    INSERT INTO reward_token_grants (id, userId, source, ref, amount, remaining, expiresAt, createdAt)
+      SELECT lower(hex(randomblob(8))), id, 'carryover', NULL, giftTokensGranted, giftTokensGranted, NULL, '${now}'
+        FROM users WHERE COALESCE(giftTokensGranted, 0) > 0;
   `);
 }
 

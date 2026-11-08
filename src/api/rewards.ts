@@ -250,6 +250,9 @@ rewards.get("/callback/:provider", async (c) => {
     rewardUnits: units,
     currencyUsd: cb.currencyUsd,
     kind: payout.kind,
+    // Earned tokens lapse after the operator's configured number of days, so the
+    // daily allowance does not grow forever from one busy month.
+    tokenTtlDays: getSettings().earnedTokenExpiryDays,
     screened: cb.screened,
     // The warning (a zero payout from a dashboard misconfiguration) outranks the
     // cosmetic notes: it is the one thing here an operator must act on, so it is

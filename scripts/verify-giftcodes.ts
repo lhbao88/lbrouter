@@ -141,9 +141,9 @@ const bobGift = userRepos.getUserGiftTokens(bob.id);
 check("the grant is recorded on the account", bobGift === 500000, String(bobGift));
 
 const meAfter = (await (await portalReq("/me", {}, bob.token)).json()).freeTokens;
-check("/me reports the gift tokens", meAfter.giftTokens === 500000, JSON.stringify(meAfter));
+check("/me reports the gift tokens", meAfter.earnedTokens === 500000, JSON.stringify(meAfter));
 // With no operator budget set, limit is null; the grant is still reported.
-check("/me bottles the grant separately from the operator cap", meBefore.giftTokens === 0 && meAfter.giftTokens === 500000);
+check("/me bottles the grant separately from the operator cap", meBefore.earnedTokens === 0 && meAfter.earnedTokens === 500000);
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 4. The grant raises the channel budget the gateway enforces

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
-import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed, getUserGiftTokens, tickTimeBudget } from "../store/userRepos.js";
+import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed, getEarnedTokenBalance, spendEarnedTokens, tickTimeBudget } from "../store/userRepos.js";
 import { resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart } from "../settings.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
@@ -319,14 +319,14 @@ export async function routeRequest(
       const budget = catalog?.access === "free" ? freeTokenBudget() : null;
       if (budget) {
         /**
-         * A gift-code grant extends the operator's allowance for this account:
-         * the effective ceiling is `limit + giftTokens`, so redeeming a "free
-         * tokens" code lets a user do that much more free traffic before the
-         * gate bites. Nothing about the budget's shape changes — it is still
-         * one number per window — the grant simply raises it for this user.
+         * Earned tokens (a gift code, a completed survey) raise this account's
+         * allowance by what is still *unspent and unexpired* — not by a lifetime
+         * total. So earning 1M and spending 5.5M of a 6M day leaves 0.5M, and
+         * tomorrow the allowance is the base plus that 0.5M, not 6M forever.
+         * Grants lapse after the operator's configured number of days.
          */
-        const grant = getUserGiftTokens(apiKey.userId);
-        const ceiling = budget.limit + grant;
+        const earned = getEarnedTokenBalance(apiKey.userId);
+        const ceiling = budget.limit + earned;
         if (getUserFreeTokensUsed(apiKey.userId, freeTokenWindowStart(budget.period)) >= ceiling) {
           return jsonError(
             {
