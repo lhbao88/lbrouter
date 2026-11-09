@@ -370,7 +370,12 @@ export async function executeFallback(
         if (repair) {
           applyParamRepair(shippedBody, repair);
           rememberParamRepair(endpoint, target.model, repair);
-          const how = repair.how === "json-schema" ? "in the json_schema form" : "without it";
+          const how =
+            repair.how === "json-schema"
+              ? "in the json_schema form"
+              : repair.how === "json-schema-detail"
+                ? "with the required schema members filled in"
+                : "without it";
           paramNote = `Upstream refused '${repair.field}' (${response.status}); retried ${how}: ${repair.reason.slice(0, 140)}`;
           console.warn(`[param-repair] ${targetLabel(target)} — ${paramNote}`);
           response = await paced(connection.id, pacing, () =>

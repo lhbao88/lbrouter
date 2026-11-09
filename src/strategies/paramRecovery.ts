@@ -179,9 +179,12 @@ export type ParamRepair = {
   /**
    * `drop` omits the field. `json-schema` rewrites a `json_object` request into
    * the schema form the endpoint says it requires, because omitting it would
-   * drop the caller's request for JSON output.
+   * drop the caller's request for JSON output. `json-schema-detail` keeps the
+   * caller's own schema and only supplies the members its validator insists on
+   * — a different failure with a different fix: the form was right, the detail
+   * was incomplete.
    */
-  how: "drop" | "json-schema";
+  how: "drop" | "json-schema" | "json-schema-detail";
   /** The upstream's own words, kept so the log says why this happened. */
   reason: string;
 };
@@ -189,6 +192,34 @@ export type ParamRepair = {
 /** Whether `text` names `field` as a whole token, not as part of a longer word. */
 function names(text: string, field: string): boolean {
   return new RegExp(`(^|[^\\w.])${field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w]|$)`).test(text);
+}
+
+/** The OpenAI-documented members a `json_schema` entry carries, and that validators commonly require. */
+type SchemaDetail = "strict" | "name" | "schema-description";
+
+/**
+ * Which members of a `json_schema` entry the validator says are missing.
+ *
+ * Deliberately narrow: only members brouter can supply without inventing
+ * anything about the caller's intent. `strict: false` is OpenAI's documented
+ * default and says "do not enforce" — the honest representation of a request
+ * that did not ask for strictness. `name` has to be some label and carries no
+ * semantics. But `schema` itself is never synthesized: if that is what is
+ * missing, the caller did not describe an output shape, and guessing one would
+ * be brouter inventing a contract on their behalf.
+ */
+function missingSchemaDetail(text: string, detail: any): SchemaDetail | null {
+  const entry = detail && typeof detail === "object" ? detail : {};
+  if (!("schema" in entry)) return null;
+
+  // "Field required" / "missing", naming the member — Pydantic's `loc` path
+  // usually lands in the text as `response_format.json_schema.strict`.
+  if (!("strict" in entry) && /\bstrict\b/i.test(text) && /required|missing/i.test(text)) return "strict";
+  if (!("name" in entry) && /\bname\b/i.test(text) && /required|missing/i.test(text)) return "name";
+  if (!("description" in entry) && /\bdescription\b/i.test(text) && /required|missing/i.test(text)) {
+    return "schema-description";
+  }
+  return null;
 }
 
 /**
@@ -218,19 +249,48 @@ export function planParamRepair(status: number, errorText: string, body: any): P
   const text = errorText;
 
   /**
-   * The structured-output form. Checked first because the message does not use
-   * any refusal wording — it only says which form it accepts — and because the
-   * repair is a rewrite rather than an omission.
+   * The structured-output block, in either form the caller may have sent.
    *
-   * The caller's `json_object` may still be at `response_format` (an OpenAI or
-   * Claude upstream) or already folded into `text.format` (`/responses`); either
-   * is the same request for JSON, so either is rewritable.
+   * Two failures live here and want opposite fixes, so the order matters: a
+   * body already in the schema form whose *detail* is incomplete takes the
+   * first branch and keeps the caller's schema; only a `json_object` request
+   * that the endpoint will not take is rewritten, and then only because there
+   * is no schema to preserve.
+   *
+   * The caller's format may still be at `response_format` (an OpenAI or Claude
+   * upstream) or already folded into `text.format` (`/responses`); either is
+   * the same request, so either is repairable.
    */
   const wireFormat = readField(body, "response_format");
+  const emitted = wireFormat ? wireFormat.parent[wireFormat.key] : undefined;
+  const isObjectForm = typeof emitted === "object" && emitted?.type === "json_object";
+  const isSchemaForm = typeof emitted === "object" && emitted?.type === "json_schema";
+
+  /**
+   * The schema form is right, its detail is incomplete.
+   *
+   * "response_format.json_schema.strict: Field required" is not a refusal of
+   * `json_object` — the caller already sent a schema, and more importantly a
+   * schema *they chose*. Replacing it with a permissive object schema would
+   * discard that shape and let the model answer anything, so the repair fills
+   * in only what the validator asked for and leaves the caller's schema intact.
+   * Checked before the `json_object` branch because the two are mutually
+   * exclusive but only this one can be triggered by a body that is already in
+   * the form the endpoint wants.
+   */
+  if (isSchemaForm && /json_schema|response_?format|text\.format/i.test(text)) {
+    const detail = missingSchemaDetail(text, emitted.json_schema);
+    if (detail) return { field: "response_format", how: "json-schema-detail", reason: text.slice(0, 300) };
+  }
+
+  /**
+   * The caller asked for `json_object` and the endpoint only speaks schemas.
+   *
+   * The rewrite is a last resort, kept for a body that carries no schema to
+   * preserve; a caller that supplied one takes the branch above instead.
+   */
   if (
-    wireFormat &&
-    typeof wireFormat.parent[wireFormat.key] === "object" &&
-    wireFormat.parent[wireFormat.key]?.type === "json_object" &&
+    isObjectForm &&
     /response_?format|text\.format/i.test(text) &&
     /json_schema/i.test(text)
   ) {
@@ -271,6 +331,31 @@ export function applyParamRepair(body: any, repair: ParamRepair): void {
     return;
   }
 
+  const wireFormat = readField(body, "response_format");
+  const emitted = wireFormat ? wireFormat.parent[wireFormat.key] : body.response_format;
+
+  /**
+   * The schema form was already right; fill in the one member the validator
+   * named and change nothing else.
+   *
+   * Everything the caller sent — their `name`, their `description`, above all
+   * their `schema` — is left exactly as it is. This is the difference between
+   * "make the request valid" and "make the request different", and only the
+   * first is ours to do.
+   */
+  if (repair.how === "json-schema-detail") {
+    const target = emitted && typeof emitted === "object" ? emitted : {};
+    const detail = target.json_schema && typeof target.json_schema === "object" ? target.json_schema : {};
+    const filled = missingSchemaDetail(repair.reason, detail);
+    if (filled === "strict") detail.strict = false;
+    else if (filled === "name") detail.name = "response";
+    else if (filled === "schema-description") detail.description = "Structured output requested by the client.";
+    target.json_schema = detail;
+    if (wireFormat) wireFormat.parent[wireFormat.key] = target;
+    else body.response_format = target;
+    return;
+  }
+
   /**
    * A rewrite replaces the form wherever the caller's `json_object` actually
    * sits, rather than adding a second, top-level `response_format` beside a
@@ -282,7 +367,6 @@ export function applyParamRepair(body: any, repair: ParamRepair): void {
    * it does not impose a shape — the endpoint's own validator only asked that
    * the field be the schema form.
    */
-  const wireFormat = readField(body, "response_format");
   const replacement = {
     type: "json_schema",
     json_schema: {
@@ -411,13 +495,19 @@ export function applyRememberedRepairs(
      * top-level lookup alone would silently skip exactly the dialect whose
      * translator moved it.
      */
-    const present =
-      entry.repair.how === "json-schema"
-        ? (() => {
-            const wire = readField(body, "response_format");
-            return wire?.parent[wire.key]?.type === "json_object";
-          })()
-        : hasField(body, entry.repair.field);
+    const present = (() => {
+      if (entry.repair.how === "drop") return hasField(body, entry.repair.field);
+      const wire = readField(body, "response_format");
+      const emitted = wire ? wire.parent[wire.key] : body.response_format;
+      if (entry.repair.how === "json-schema") return emitted?.type === "json_object";
+      /**
+       * `json-schema-detail` applies while the member is still absent. Once the
+       * caller starts sending `strict` themselves the repair is spent, and
+       * filling it again would overwrite their choice.
+       */
+      if (emitted?.type !== "json_schema") return false;
+      return missingSchemaDetail(entry.repair.reason, emitted.json_schema) !== null;
+    })();
     if (!present) continue;
 
     applyParamRepair(body, entry.repair);
@@ -428,7 +518,9 @@ export function applyRememberedRepairs(
       const what =
         entry.repair.how === "json-schema"
           ? `rewriting '${entry.repair.field}' into the json_schema form`
-          : `omitting '${entry.repair.field}'`;
+          : entry.repair.how === "json-schema-detail"
+            ? `completing '${entry.repair.field}.json_schema'`
+            : `omitting '${entry.repair.field}'`;
       console.warn(
         `[param-repair] ${model} on ${endpoint.provider}: ${what} — this endpoint refused it: ${entry.repair.reason}`
       );

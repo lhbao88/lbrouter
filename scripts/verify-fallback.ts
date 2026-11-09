@@ -99,6 +99,32 @@ const server = createServer((req, res) => {
       return res.end(JSON.stringify({ error: { message: "response_format.type: Input should be 'json_schema'" } }));
     }
 
+    /**
+     * A Pydantic model where `json_schema.strict` is a required member — the
+     * exact rejection "response_format.json_schema.strict: Field required".
+     *
+     * The caller here already sends a *schema of their own*, which is what makes
+     * this case different from the one above: the repair must fill in `strict`
+     * and leave their schema untouched, not replace it with a permissive one.
+     */
+    if (payload.model === "model-schema-strict-required") {
+      const js = payload.response_format?.json_schema;
+      if (payload.response_format?.type !== "json_schema" || !js || js.strict === undefined) {
+        res.writeHead(422, { "Content-Type": "application/json" });
+        return res.end(
+          JSON.stringify({
+            detail: [
+              {
+                type: "missing",
+                loc: ["body", "response_format", "json_schema", "strict"],
+                msg: "Field required",
+              },
+            ],
+          })
+        );
+      }
+    }
+
     // Rate-limit only the first attempt so the second key can answer.
     if (mode === "429-then-ok" && attempt === 1) {
       res.writeHead(429, { "Content-Type": "application/json", "retry-after": "1" });
@@ -1112,6 +1138,68 @@ try {
       "and rewritten in place, not beside it",
       (responsesBody.text as any).format.type === "json_schema" && (responsesBody as any).response_format === undefined,
       JSON.stringify(responsesBody)
+    );
+
+    /**
+     * ── A schema form whose detail is incomplete keeps the caller's schema ───
+     *
+     * "response_format.json_schema.strict: Field required" is a different
+     * failure from "Input should be 'json_schema'", and it deserves a different
+     * fix. The caller supplied a schema — their own output contract — so
+     * replacing it with a permissive object schema would silently widen what
+     * the model may answer. Only the missing member is supplied.
+     */
+    const ownSchema = { type: "object", properties: { title: { type: "string" } }, required: ["title"], additionalProperties: false };
+    const strictConn = createConnection({
+      provider: "groq", label: "schema-strict", authType: "apikey", credentials: { apiKey: "strict-key" },
+      priority: 0, models: [{ id: "model-schema-strict-required", name: "S" }],
+    });
+    made.push(strictConn.id);
+    const strictTargets = [
+      { provider: "groq", model: "model-schema-strict-required", connection: strictConn, proxy: null },
+    ];
+    const strictBody = {
+      model: "model-schema-strict-required",
+      messages: [{ role: "user", content: "hi" }],
+      response_format: { type: "json_schema", json_schema: { name: "out", schema: ownSchema } },
+    };
+
+    hits.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(strictTargets, strictBody);
+    check("an incomplete schema form is recovered", r.response.status === 200, `status=${r.response.status}`);
+
+    hits.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(strictTargets, strictBody);
+    check("...and the filled member is remembered", r.response.status === 200 && hits.length === 1, `status=${r.response.status} calls=${hits.length}`);
+
+    // The caller's own contract must come through untouched.
+    const wired: any = { response_format: { type: "json_schema", json_schema: { name: "out", schema: ownSchema } } };
+    applyParamRepair(wired, {
+      field: "response_format",
+      how: "json-schema-detail",
+      reason: "response_format.json_schema.strict: Field required",
+    });
+    check(
+      "the caller's schema is preserved, not replaced",
+      JSON.stringify(wired.response_format.json_schema.schema) === JSON.stringify(ownSchema),
+      JSON.stringify(wired.response_format.json_schema.schema)
+    );
+    check(
+      "and only the missing member is added",
+      wired.response_format.json_schema.strict === false &&
+        wired.response_format.json_schema.name === "out" &&
+        Object.keys(wired.response_format.json_schema).sort().join(",") === "name,schema,strict",
+      JSON.stringify(wired.response_format.json_schema)
+    );
+
+    // A schema member that is genuinely absent is never invented.
+    check(
+      "a missing schema is not synthesized",
+      planParamRepair(422, "response_format.json_schema.strict: Field required", {
+        response_format: { type: "json_schema", json_schema: { name: "x" } },
+      }) === null
     );
 
     resetParamRepairs();
