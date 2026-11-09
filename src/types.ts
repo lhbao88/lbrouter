@@ -863,6 +863,16 @@ export interface UsageLog {
    * predate the column and for internal calls with no client key.
    */
   apiKeyId: string | null;
+  /**
+   * The client IP the request arrived from, when one could be derived.
+   *
+   * Recorded so the Usage tab can show whether several accounts are the same
+   * person behind one machine — the question that motivated the column. Null on
+   * rows written before it existed, and whenever the deployment cannot see a
+   * peer address (a harness with no socket). Trustworthy exactly to the degree
+   * TRUST_PROXY is set correctly; see `clientIp()`.
+   */
+  clientIp?: string | null;
   status: number;
   latencyMs: number;
   promptTokens: number;

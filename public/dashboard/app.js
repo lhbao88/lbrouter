@@ -3503,6 +3503,7 @@ async function loadUsage({ silent = false } = {}) {
       // The by-key card names a credential; on a dashboard that spans every
       // account, "My key" repeats, so this is the card that names the account.
       breakdownCard("By user", summary.byUser || [], (r) => r.userName || r.userEmail || "operator"),
+      sharedIpCard(summary.sharedIps || []),
       dailyCard(summary.daily),
     ].join("");
 
@@ -3520,7 +3521,7 @@ async function loadUsage({ silent = false } = {}) {
     host.innerHTML = `
       <div class="table-wrap"><table class="log">
         <thead><tr>
-          <th>Time</th><th>Model</th><th>Combo</th><th>Key</th><th>User</th><th>Status</th><th>Latency</th>
+          <th>Time</th><th>Model</th><th>Combo</th><th>Key</th><th>User</th><th title="Client IP the request came from — the same value in two accounts' rows means one machine. Only trust it when TRUST_PROXY is set correctly on the server.">IP</th><th>Status</th><th>Latency</th>
           <th title="Input tokens the upstream charged at the full rate (cache hits excluded)">In</th>
           <th title="Input tokens served from the upstream's prompt cache, and tokens written into it">Cache</th>
           <th title="Output tokens">Out</th>
@@ -3536,6 +3537,7 @@ async function loadUsage({ silent = false } = {}) {
               <td>${log.combo ? `@${Modal.escape(log.combo)}` : "—"}</td>
               <td>${log.keyLabel ? Modal.escape(log.keyLabel) : log.apiKeyId ? "(deleted key)" : "—"}</td>
               ${usageUserCell(log)}
+              <td class="mono ud-ip">${log.clientIp ? Modal.escape(log.clientIp) : "—"}</td>
               <td>${statusBadge(log.status)}</td>
               <td>${log.latencyMs}ms</td>
               <td class="num">${log.promptTokens ? log.promptTokens.toLocaleString() : "—"}</td>
@@ -3696,6 +3698,35 @@ function breakdownCard(title, rows, labelOf, showCache = false) {
     .join("");
 
   return `<div class="breakdown"><h4>${title}</h4>${body}</div>`;
+}
+
+/**
+ * Client IPs that more than one account used in the window.
+ *
+ * The direct answer to "are two of these accounts the same person": each row is
+ * one address and how many distinct accounts came from it. Empty is the normal
+ * case and reads as such rather than as an error. Rows are drawn as plain text
+ * (not bars) because the interesting figure is the account count, not volume.
+ */
+function sharedIpCard(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return `<div class="breakdown"><h4>Shared IPs</h4><div class="breakdown-empty">No two accounts share an address in this window</div></div>`;
+  }
+  const body = rows
+    .slice(0, 8)
+    .map(
+      (r) => `
+      <div class="breakdown-row">
+        <div class="breakdown-head">
+          <span class="breakdown-name mono" title="${Modal.escape(r.ip)}">${Modal.escape(r.ip)}</span>
+          <span class="breakdown-num">${r.accounts} accounts · ${(r.requests || 0).toLocaleString()} req</span>
+        </div>
+      </div>`
+    )
+    .join("");
+  return `<div class="breakdown"><h4>Shared IPs</h4>
+    <p class="breakdown-cache warn" style="margin:0 0 8px">These addresses served more than one account. That can be a household, a shared office or VPN — or one person running several accounts.</p>
+    ${body}</div>`;
 }
 
 /** Requests per day over the selected window. */

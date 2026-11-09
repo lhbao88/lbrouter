@@ -1409,6 +1409,44 @@ check(
   `${negHours.totals.requests} requests`
 );
 
+// ── Client IP on usage rows + the shared-IP grouping ────────────────────────
+// The Usage tab shows the IP each request came from and which addresses more
+// than one account used — the "are these two accounts one machine" check.
+{
+  const userRepos = await import("../src/store/userRepos.js");
+  const alice = userRepos.createUser({ email: "ip-alice@example.com", displayName: "IP Alice", emailVerified: true });
+  const bob = userRepos.createUser({ email: "ip-bob@example.com", displayName: "IP Bob", emailVerified: true });
+  const aliceKey = repos.createApiKey("alice-ip", { userId: alice.id }).apiKey;
+  const bobKey = repos.createApiKey("bob-ip", { userId: bob.id }).apiKey;
+  const row = (apiKeyId: string, clientIp: string | null) => ({
+    ts: new Date().toISOString(), combo: null, model: "ip-test", provider: "custom",
+    connectionId: conn.id, proxyId: null, apiKeyId, status: 200, latencyMs: 10,
+    promptTokens: 10, completionTokens: 5, clientIp,
+  });
+  repos.logUsage(row(aliceKey.id, "203.0.113.7"));
+  repos.logUsage(row(bobKey.id, "203.0.113.7"));
+  repos.logUsage(row(bobKey.id, "198.51.100.9"));
+  repos.logUsage(row(bobKey.id, null as any));
+
+  const rows = await (await req("/api/usage?limit=10")).json();
+  const withIp = rows.find((r: any) => r.model === "ip-test" && r.clientIp === "203.0.113.7");
+  check("a usage row carries the client IP", Boolean(withIp), JSON.stringify(rows.find((r: any) => r.model === "ip-test")));
+  check(
+    "a row written with no IP keeps null rather than a made-up value",
+    rows.some((r: any) => r.model === "ip-test" && r.clientIp === null)
+  );
+
+  const summary = await (await req("/api/usage/summary?hours=24")).json();
+  const shared = (summary.sharedIps || []).find((s: any) => s.ip === "203.0.113.7");
+  check("summary flags an IP two accounts used", shared?.accounts === 2, JSON.stringify(summary.sharedIps));
+  check(
+    "an IP only one account used is not listed",
+    !(summary.sharedIps || []).some((s: any) => s.ip === "198.51.100.9")
+  );
+
+  for (const k of [aliceKey, bobKey]) repos.deleteApiKey(k.id);
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 6. Usage retention actually prunes
 // ────────────────────────────────────────────────────────────────────────────────

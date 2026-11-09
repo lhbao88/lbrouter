@@ -7,6 +7,7 @@ import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
 import { mustRedact, redactResponse } from "../strategies/redact.js";
+import { clientIp } from "../net/clientIp.js";
 import type { ApiKey } from "../types.js";
 import { toClaudeMessage } from "../translate/claude.js";
 import { toOpenAI } from "../translate/openai.js";
@@ -181,6 +182,12 @@ export async function routeRequest(
    * `/v1/messages` and `/v1/responses` do their own folding, because the plain
    * `error` chunk would be lost in a stream they parse rather than forward.
    */
+  /**
+   * The client IP, recorded on every usage row so the log can show whether
+   * several accounts are one machine. Passed in rather than read here because
+   * `routeRequest` takes a plain body and has no request context.
+   */
+  clientIp?: string | null,
   opts: { raw?: boolean } = {}
 ): Promise<Response> {
   try {
@@ -375,7 +382,7 @@ export async function routeRequest(
     // Direct model — plain fallback across every key of that provider
     if (resolved.type === "direct") {
       const { executeFallback } = await import("../strategies/fallback.js");
-      const result = await executeFallback(resolved.targets, body, inboundFormat, { apiKeyId, extraHeaders });
+      const result = await executeFallback(resolved.targets, body, inboundFormat, { apiKeyId, clientIp, extraHeaders });
       return shape(opts.raw ? result.response : fieldStreamFailure(result));
     }
 
@@ -401,6 +408,7 @@ export async function routeRequest(
         const result = await executeFallback(resolved.targets, body, inboundFormat, {
           combo: combo.name,
           apiKeyId,
+          clientIp,
           extraHeaders,
           // A combo's members are different models, so a missing one is worth
           // the next member's chance. Stated rather than inferred: the inferred
@@ -424,7 +432,7 @@ export async function routeRequest(
           body,
           combo.stickyLimit || 1,
           inboundFormat,
-          { apiKeyId, extraHeaders }
+          { apiKeyId, clientIp, extraHeaders }
         );
         return finishCombo(combo.name, comboStarted, result.response, shape);
       }
@@ -433,6 +441,7 @@ export async function routeRequest(
         const { executeWeighted } = await import("../strategies/weighted.js");
         const result = await executeWeighted(combo.name, resolved.targets, body, inboundFormat, {
           apiKeyId,
+          clientIp,
           extraHeaders,
         });
         return finishCombo(combo.name, comboStarted, result.response, shape);
@@ -442,6 +451,7 @@ export async function routeRequest(
         const { executeCheapest } = await import("../strategies/cheapest.js");
         const result = await executeCheapest(combo.name, resolved.targets, body, inboundFormat, {
           apiKeyId,
+          clientIp,
           extraHeaders,
           // The members are different models, so a member that can no longer
           // answer (a retired id, a too-long prompt) is worth the next-cheapest
@@ -484,7 +494,7 @@ export async function routeRequest(
           body,
           combo.tuning,
           inboundFormat,
-          { combo: combo.name, apiKeyId }
+          { combo: combo.name, apiKeyId, clientIp }
         );
         return finishCombo(combo.name, comboStarted, result.response, shape);
       }
@@ -597,7 +607,7 @@ async function readJson(c: any): Promise<{ body?: any; error?: Response }> {
 // POST /v1/chat/completions
 v1.post("/chat/completions", async (c) => {
   const parsed = await readJson(c);
-  return parsed.error ?? routeRequest(parsed.body, c.get("apiKey"), "openai", undefined, { raw: true });
+  return parsed.error ?? routeRequest(parsed.body, c.get("apiKey"), "openai", undefined, clientIp(c), { raw: true });
 });
 
 /** POST /v1/responses — OpenAI Responses API compatible surface. */
@@ -634,7 +644,7 @@ v1.post("/responses", async (c) => {
    * it is dropped here rather than carried into the strategies.
    */
   const identities = canonical.toolIdentities;
-  const routed = await routeRequest(request, c.get("apiKey"), "openai");
+  const routed = await routeRequest(request, c.get("apiKey"), "openai", undefined, clientIp(c));
   if (!routed.ok) return routed;
 
   if (!body.stream) {
@@ -719,7 +729,8 @@ v1.post("/messages", async (c) => {
     body,
     c.get("apiKey"),
     "claude",
-    beta ? { "anthropic-beta": beta } : undefined
+    beta ? { "anthropic-beta": beta } : undefined,
+    clientIp(c)
   );
   if (!routed.ok) return claudeError(routed);
 

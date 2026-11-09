@@ -356,6 +356,8 @@
     "No request through this key yet.": "该密钥尚无请求。",
     "Failures": "失败",
     "Latency": "延迟",
+    "Shared IPs": "共享 IP",
+    "No two accounts share an address in this window": "此窗口内没有两个账户共用同一地址",
     "Close": "关闭",
     "No models are published yet. Ask the admin to publish a combo.":
       "尚未发布任何模型。请让管理员发布一个组合。",
@@ -1594,6 +1596,8 @@
     "No request through this key yet.": "Chưa có yêu cầu nào qua khóa này.",
     "Failures": "Số lỗi",
     "Latency": "Độ trễ",
+    "Shared IPs": "IP dùng chung",
+    "No two accounts share an address in this window": "Không có hai tài khoản nào dùng chung địa chỉ trong khoảng này",
     "No models are published yet. Ask the admin to publish a combo.":
       "Chưa có mô hình nào được phát hành. Hãy nhờ quản trị viên phát hành một tổ hợp.",
     "No models are published yet.": "Chưa có mô hình nào được phát hành.",

@@ -224,6 +224,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 33");
   }
 
+  if (version < 34) {
+    console.log("Running migration 034...");
+    migration034(db);
+    db.pragma("user_version = 34");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -860,6 +866,26 @@ function migration033(db: Database.Database) {
       SELECT lower(hex(randomblob(8))), id, 'carryover', NULL, giftTokensGranted, giftTokensGranted, NULL, '${now}'
         FROM users WHERE COALESCE(giftTokensGranted, 0) > 0;
   `);
+}
+
+/**
+ * The client IP each request came from, so the Usage log can show whether two
+ * accounts are actually the same person behind one machine.
+ *
+ * Nullable and unbackfilled: rows written before this column existed keep NULL,
+ * because the address was never captured for them and inventing one would be
+ * worse than an honest blank. The value is whatever `clientIp()` derived at the
+ * edge — the socket peer, or the proxy-appended hop when TRUST_PROXY is on — so
+ * it is exactly as trustworthy as that setting, and forged only when the
+ * deployment exposes the port directly, where every IP-bearing feature is
+ * already subject to the same caveat.
+ *
+ * Indexed because the point is to group by it: "which accounts share an IP" is a
+ * GROUP BY over a window, and the Usage tab's own lookup filters on the column.
+ */
+function migration034(db: Database.Database) {
+  addColumn(db, "usage", "clientIp", "TEXT");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_usage_client_ip ON usage(clientIp, ts)");
 }
 
 /**

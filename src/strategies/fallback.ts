@@ -58,6 +58,12 @@ export interface FallbackOptions {
   /** Client API key recorded in usage logs, so spend is attributable. */
   apiKeyId?: string | null;
   /**
+   * Client IP recorded on the usage row, so the Usage log can show whether
+   * several accounts came from one machine. Absent in tests and any path with
+   * no derivable address; the row then keeps NULL.
+   */
+  clientIp?: string | null;
+  /**
    * Whether these targets are the same model behind several keys, or different
    * models sharing a combo. It decides how much of a 4xx is worth retrying —
    * see `FallbackScope`. Derived from the targets themselves when absent, so a
@@ -138,6 +144,7 @@ export async function executeFallback(
 
   const combo = options.combo ?? null;
   const apiKeyId = options.apiKeyId ?? null;
+  const clientIp = options.clientIp ?? null;
   const scope = options.scope ?? inferScope(targets);
   const errors: string[] = [];
   /**
@@ -215,6 +222,7 @@ export async function executeFallback(
         connectionId: target.connection.id,
         proxyId: target.proxy?.id || null,
         apiKeyId,
+        clientIp,
         status,
         latencyMs,
         promptTokens: usage?.promptTokens ?? 0,

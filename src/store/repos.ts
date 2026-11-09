@@ -1163,8 +1163,9 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     INSERT INTO usage (
       id, ts, combo, model, provider, connectionId, proxyId,
       status, latencyMs, promptTokens, completionTokens,
-      cacheReadTokens, cacheWriteTokens, costMicros, uncachedCostMicros, error, apiKeyId
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      cacheReadTokens, cacheWriteTokens, costMicros, uncachedCostMicros, error, apiKeyId,
+      clientIp
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     data.ts,
@@ -1182,7 +1183,8 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     costMicros,
     uncachedCostMicros,
     data.error ?? null,
-    data.apiKeyId ?? null
+    data.apiKeyId ?? null,
+    data.clientIp ?? null
   );
 
   // A combo makes several upstream calls per client request, so counting tokens
@@ -1312,6 +1314,11 @@ export interface UsageSummary {
     cacheReadTokens: number;
     cacheWriteTokens: number;
   }>;
+  /**
+   * Client IPs that more than one portal account used in the window, for the
+   * "same machine?" check. Empty when nobody shares an address.
+   */
+  sharedIps: Array<{ ip: string; accounts: number; requests: number; tokens: number }>;
   daily: Array<{ day: string; requests: number; failures: number }>;
 }
 
@@ -1397,6 +1404,29 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
     `)
     .all(since) as any[];
 
+  /**
+   * IPs that more than one account arrived from, in the window.
+   *
+   * The whole reason the column exists: "are two accounts the same person"
+   * is a GROUP BY on `clientIp` with a distinct-user count. Rows with no IP
+   * (pre-migration history, or a harness with no socket) are excluded rather
+   * than lumped into one giant "unknown" bucket. `accounts` is the count that
+   * matters — 2 or more means the same address served several logins.
+   */
+  const sharedIps = db
+    .prepare(`
+      SELECT u.clientIp AS ip,
+        COUNT(DISTINCT k.userId) AS accounts,
+        COUNT(*) AS requests,
+        COALESCE(SUM(u.promptTokens + u.completionTokens + u.cacheReadTokens + u.cacheWriteTokens), 0) AS tokens
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      WHERE u.ts >= ? AND u.clientIp IS NOT NULL AND k.userId IS NOT NULL
+      GROUP BY u.clientIp
+      HAVING COUNT(DISTINCT k.userId) > 1
+      ORDER BY accounts DESC, requests DESC LIMIT 50
+    `)
+    .all(since) as any[];
+
   const daily = db
     .prepare(`
       SELECT substr(ts, 1, 10) AS day,
@@ -1428,6 +1458,7 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
     byModel,
     byKey,
     byUser,
+    sharedIps,
     daily,
   };
 }
