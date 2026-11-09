@@ -326,8 +326,9 @@ export class BaseExecutor {
       streamTimeoutMs
     );
 
+    let response: Response;
     try {
-      const response = await proxyFetch(
+      response = await proxyFetch(
         url,
         {
           method: "POST",
@@ -337,13 +338,179 @@ export class BaseExecutor {
         },
         proxyConfig
       );
-
-      // Headers are in. The body may take as long as the model needs.
-      clearTimeout(deadline);
-      return response;
     } catch (error: any) {
+      // The deadline may have fired while headers were on their way back; it
+      // is this deadline's failure even if the transport reports something else
+      // (a socket closed under an abort often surfaces as a plain ECONNRESET).
+      if (controller.signal.aborted) {
+        clearTimeout(deadline);
+        throw this.transportError(controller.signal.reason, url, proxyConfig);
+      }
       clearTimeout(deadline);
       throw this.transportError(error, url, proxyConfig);
     }
+
+    // An HTTP error carries no model output, so its body is the strategy's to
+    // read; only a 2xx stream has a first byte worth waiting on.
+    if (!response.ok) {
+      clearTimeout(deadline);
+      return response;
+    }
+
+    /**
+     * The header deadline covers more than the headers on an SSE body.
+     *
+     * An upstream answers `200 text/event-stream` as soon as it decides to
+     * stream — before the model has produced anything — so "headers arrived"
+     * can be milliseconds into a turn that then sends nothing for minutes. The
+     * client sees a silent stream and hangs up, and the usage log records a
+     * client abort (499) that says nothing about the real cause: the upstream
+     * never started answering.
+     *
+     * So on an SSE response the deadline runs on to the first `data:` line, the
+     * point the model has actually begun. A turn that times out here is closed
+     * rather than handed over, and thrown as a `TimeoutError` — the only thing
+     * the strategy layer can fall back on, since by now the caller has no
+     * response at all.
+     */
+    if (response.body && isEventStream(response)) {
+      /**
+       * A fresh deadline, because headers blinked in ahead of the first one.
+       * Reusing the header timer would charge the model only what was left of
+       * the header wait, and a header that came in at 4.9s of a 5s deadline
+       * would leave 100ms for the reply. What the setting bounds on this path is
+       * the wait for the model to start — from now.
+       */
+      clearTimeout(deadline);
+      const firstByte = setTimeout(
+        () =>
+          controller.abort(
+            Object.assign(new Error(`No stream data within ${streamTimeoutMs}ms`), {
+              name: "TimeoutError",
+            })
+          ),
+        streamTimeoutMs
+      );
+      try {
+        response = await firstEventWithin(response, controller.signal, streamTimeoutMs);
+      } catch (error: any) {
+        response.body?.cancel().catch(() => {});
+        throw this.transportError(error, url, proxyConfig);
+      } finally {
+        clearTimeout(firstByte);
+      }
+    }
+
+    // The model is answering. It may take as long as it needs.
+    clearTimeout(deadline);
+    return response;
+  }
+}
+
+/** Whether this response is the SSE stream the first-byte wait applies to. */
+function isEventStream(response: Response): boolean {
+  return (response.headers.get("content-type") ?? "").toLowerCase().includes("text/event-stream");
+}
+
+/**
+ * Read `response` far enough to see its first event, then return a response
+ * carrying what was read plus whatever followed.
+ *
+ * A `Response` body cannot be "unread", so the bytes consumed while sniffing
+ * are put in front of the original stream — the strategy, and every client
+ * behind it, sees the stream exactly as the upstream sent it. A body that ends
+ * before any event is replayed in full, so a short, complete reply is not lost.
+ */
+async function firstEventWithin(
+  response: Response,
+  signal: AbortSignal,
+  withinMs: number
+): Promise<Response> {
+  const body = response.body!;
+  const reader = body.getReader();
+  const ReceivedEarlyEOF = Symbol("early-eof");
+  const readFirst = (async (): Promise<string | typeof ReceivedEarlyEOF> => {
+    const decoder = new TextDecoder();
+    let seen = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return ReceivedEarlyEOF;
+      seen += decoder.decode(value, { stream: true });
+      // Same framing rule `parseSSE` applies: a `data:` field is the event.
+      if (/(?:^|\n)data:/.test(seen)) return seen;
+    }
+  })();
+  // The reader stops at the timeout; nothing owns it after that, so drop it.
+  readFirst.catch(() => {});
+
+  /** The request deadline may also fire while an event is slow in arriving. */
+  const abortReason = () => (signal.reason instanceof Error ? signal.reason : new Error("Stream aborted"));
+
+  /** The one deadline both a reason and an outcome report as. */
+  const NotYet = Symbol("not-yet");
+  const timeoutReason = () => Object.assign(new Error(`No stream data within ${withinMs}ms`), { name: "TimeoutError" });
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<typeof NotYet>((resolve) => {
+    timer = setTimeout(() => resolve(NotYet), withinMs);
+  });
+  const aborted = new Promise<typeof NotYet>((resolve) => {
+    if (signal.aborted) return resolve(NotYet);
+    signal.addEventListener("abort", () => resolve(NotYet), { once: true });
+  });
+  /**
+   * The read failing is an outcome too — a socket reset mid-wait arrives as a
+   * rejection, and without this it bypassed the race entirely and took the slow
+   * path out through the proxy's fallback-to-direct retry.
+   */
+  const failed = new Promise<typeof NotYet>((resolve) => {
+    readFirst.then(
+      () => {},
+      () => resolve(NotYet)
+    );
+  });
+
+  try {
+    const outcome = await Promise.race([readFirst, expired, aborted, failed]).then((r) =>
+      r === NotYet ? null : r
+    );
+    if (outcome === null) {
+      // Whichever settled first. A transport that failed the read is replayed as
+      // itself — it is not a deadline, and must not be reported as one.
+      throw signal.aborted ? abortReason() : timeoutReason();
+    }
+    const prefix = outcome;
+    const encoder = new TextEncoder();
+    const replayed = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        if (prefix !== ReceivedEarlyEOF) controller.enqueue(encoder.encode(prefix));
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            controller.enqueue(value);
+          }
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        reader.cancel(reason).catch(() => {});
+      },
+    });
+    /**
+     * A brand-new Response, not a patched one: the original's internal body is
+     * already marked consumed by the read above, and `.text()`/`.json()` on it
+     * refuse with "Body has already been read" however its `body` looks. So the
+     * whole object is rebuilt, preserving status and headers.
+     */
+    return new Response(replayed, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }

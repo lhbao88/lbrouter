@@ -154,6 +154,129 @@ check(
 );
 silent.close();
 
+/**
+ * ── Headers are not the first byte ────────────────────────────────────────
+ *
+ * An upstream answers `200 text/event-stream` the moment it decides to stream,
+ * before the model has produced anything. If "headers arrived" clears the
+ * deadline, a turn that then sends nothing sits silent until the client gives
+ * up — the "client disconnected" 499 with a two-minute latency in the usage
+ * log. The deadline must run on to the first `data:` line, and a stream that
+ * never reaches it must be failed here, where the strategy can still fall back.
+ */
+const lateData = createServer((_req, res) => {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  res.flushHeaders?.();
+  setTimeout(() => {
+    res.write(`data: {"choices":[{"index":0,"delta":{"content":"late"},"finish_reason":"stop"}]}\n\n`);
+    res.write("data: [DONE]\n\n");
+    res.end();
+  }, STREAM_TIMEOUT_MS * 2);
+});
+await new Promise<void>((resolve) => lateData.listen(0, "127.0.0.1", resolve));
+const latePort = (lateData.address() as { port: number }).port;
+
+const lateAt = Date.now();
+let lateError: any = null;
+try {
+  await executor.execute(
+    "test-model",
+    { model: "test-model", stream: true, messages: [{ role: "user", content: "hi" }] },
+    { apiKey: "test" } as never,
+    null,
+    `http://127.0.0.1:${latePort}/v1/chat/completions`
+  );
+} catch (error) {
+  lateError = error;
+}
+const lateFor = Date.now() - lateAt;
+lateData.close();
+
+check("a stream with headers but no data is abandoned", lateError !== null);
+check("...at the deadline, not never", lateFor < STREAM_TIMEOUT_MS * 1.8, `${lateFor}ms`);
+check(
+  "as a TimeoutError, so the strategy can fall back",
+  lateError?.name === "TimeoutError",
+  `${lateError?.name}: ${lateError?.message}`
+);
+
+/**
+ * The other side of the same rule: an answer that *does* start is never
+ * touched. The healthy stream above already proves that, and a stream whose
+ * first event is a comment (a heartbeat) must not be mistaken for silence
+ * either — the sniff waits for `data:`, not for any bytes at all.
+ */
+const heartbeatFirst = createServer((_req, res) => {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  res.write(": ping\n\n");
+  setTimeout(() => {
+    res.write(`data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n`);
+    res.write("data: [DONE]\n\n");
+    res.end();
+  }, STREAM_TIMEOUT_MS * 1.4);
+});
+await new Promise<void>((resolve) => heartbeatFirst.listen(0, "127.0.0.1", resolve));
+const hbPort = (heartbeatFirst.address() as { port: number }).port;
+
+let hbBody = "";
+let hbError: any = null;
+try {
+  const response = await executor.execute(
+    "test-model",
+    { model: "test-model", stream: true, messages: [{ role: "user", content: "hi" }] },
+    { apiKey: "test" } as never,
+    null,
+    `http://127.0.0.1:${hbPort}/v1/chat/completions`
+  );
+  hbBody = await response.text();
+} catch (error) {
+  hbError = error;
+}
+heartbeatFirst.close();
+
+check(
+  "a heartbeat is not the first event — the wait continues past it",
+  hbError?.name === "TimeoutError",
+  hbError ? `${hbError.name}: ${hbError.message}` : "streamed"
+);
+
+/**
+ * And the far side of that: an upstream that sends nothing for *nearly* the
+ * deadline and then starts must be streamed whole, with the bytes consumed
+ * during the wait replayed first — the sniff must not eat the first event.
+ */
+const slowStart = createServer((_req, res) => {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  setTimeout(() => {
+    res.write(`data: {"choices":[{"index":0,"delta":{"content":"first"},"finish_reason":null}]}\n\n`);
+    res.write(`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n`);
+    res.write("data: [DONE]\n\n");
+    res.end();
+  }, STREAM_TIMEOUT_MS * 0.6);
+});
+await new Promise<void>((resolve) => slowStart.listen(0, "127.0.0.1", resolve));
+const slowPort = (slowStart.address() as { port: number }).port;
+
+let slowBody = "";
+let slowError: any = null;
+try {
+  const response = await executor.execute(
+    "test-model",
+    { model: "test-model", stream: true, messages: [{ role: "user", content: "hi" }] },
+    { apiKey: "test" } as never,
+    null,
+    `http://127.0.0.1:${slowPort}/v1/chat/completions`
+  );
+  slowBody = await response.text();
+} catch (error) {
+  slowError = error;
+}
+slowStart.close();
+
+check("a stream that starts late is streamed, not failed", slowError === null, slowError?.message);
+check("...with its first event intact", slowBody.includes('"content":"first"'), slowBody.slice(0, 120));
+check("...and its ending intact", slowBody.includes("data: [DONE]"));
+
 setSetting("streamTimeoutMs", previous);
 server.close();
 

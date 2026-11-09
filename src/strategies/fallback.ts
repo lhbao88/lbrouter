@@ -40,6 +40,16 @@ export interface FallbackResult {
   target: ResolvedTarget;
   attempts: number;
   errors: string[];
+  /**
+   * The stream's failure, for callers that forward it to their own client.
+   *
+   * `response` is fielded synchronously, but the body is read later inside the
+   * ReadableStream. That stream cannot advance the chain — fallback lives here —
+   * so it hands the error back through this box instead, and the caller decides
+   * whether to append it as an SSE error event before closing the body. Set
+   * before `controller.error`/`close`, so the reader always sees it.
+   */
+  streamFailure?: { message: string; status: number };
 }
 
 export interface FallbackOptions {
@@ -670,6 +680,17 @@ export async function executeFallback(
       let clientGone = false;
       // Filled in by the transformer as the final chunks arrive.
       let streamUsage: StreamUsage | undefined;
+      /**
+       * Why this stream ended, when it ended badly.
+       *
+       * Once a 200 and its headers are out, the chain cannot move to the next
+       * target — the client already has a response. What it can do is say so:
+       * filled in on a mid-stream upstream death and appended as an `error`
+       * chunk before the body closes (see the tail of `start`), so an agent
+       * that honours it can retry or fail loudly instead of reading a
+       * truncated turn as a finished one.
+       */
+      let streamFailure: { message: string; status: number } | undefined;
       const stream = new ReadableStream({
         async start(controller) {
           let logged = false;
@@ -680,7 +701,7 @@ export async function executeFallback(
             controller.close();
             record(200, Date.now() - startTime, paramNote, streamUsage);
             rememberAffine(affinityKey, target.connection.id, affinityTtl, settings.cacheAffinityMaxEntries);
-                logged = true;
+            logged = true;
           } catch (error: any) {
             // Enqueueing into a cancelled stream throws, so check for the
             // client-disconnect case before blaming the upstream.
@@ -694,10 +715,32 @@ export async function executeFallback(
               }
               return;
             }
-            controller.error(error);
+            /**
+             * The upstream died mid-stream — a dropped socket, a reset, a
+             * provider that answers 200 and then goes quiet. The client has a
+             * 200 and a half-written body already: the chain cannot fall back
+             * now, so the body is closed with an explicit error chunk rather
+             * than cut off silently (see `streamFailure` above). The client is
+             * told the same way for a plain socket error and an upstream
+             * `error` chunk, because to it they are the same event.
+             */
+            const detail = error?.message ?? "upstream stream ended unexpectedly";
+            console.warn(`[fallback] stream from ${targetLabel(target)} failed mid-response: ${detail}`);
+            streamFailure = { message: `Upstream stream failed: ${detail}`, status: 502 };
             forgetAffine(affinityKey, target.connection.id);
             if (!logged) {
-              record(0, Date.now() - startTime, `stream: ${error.message}`);
+              record(502, Date.now() - startTime, `stream: ${detail}`);
+              logged = true;
+            }
+            try {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ error: { message: streamFailure.message, type: "upstream_error", code: 502 } })}\n\n`
+                )
+              );
+              controller.close();
+            } catch {
+              // The consumer went away between the check and here.
             }
           }
         },
@@ -722,6 +765,7 @@ export async function executeFallback(
         target,
         attempts: i + 1,
         errors,
+        streamFailure,
       };
     } catch (error: any) {
       const latencyMs = Date.now() - startTime;

@@ -66,7 +66,7 @@ export const SETTING_DEFS: SettingDef[] = [
   {
     key: "streamTimeoutMs",
     label: "Stream start timeout",
-    help: "How long to wait for the first byte of a streaming reply. Long generations are unaffected — only the initial wait is capped.",
+    help: "How long to wait for a streaming reply to start: headers, then the first event. An upstream that answers 200 and then sends nothing for this long is abandoned and the next account or combo member is tried. Long generations are unaffected — only the initial wait is capped.",
     type: "number",
     default: 120_000,
     min: 5_000,

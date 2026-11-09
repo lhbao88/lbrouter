@@ -26,7 +26,7 @@ import {
 
 // ── fake upstream ──────────────────────────────────────────────────────────
 
-let mode: "ok" | "429" | "500" | "401" | "403" | "410" | "404" | "400-model" | "400-body" | "400-context" | "402-pass" | "429-then-ok" | "sse-mislabeled" | "empty-200" | "200-error" = "ok";
+let mode: "ok" | "429" | "500" | "401" | "403" | "410" | "404" | "400-model" | "400-body" | "400-context" | "402-pass" | "429-then-ok" | "sse-mislabeled" | "sse-truncated" | "sse-silent" | "empty-200" | "200-error" = "ok";
 const hits: string[] = [];
 /** Every model the fake upstream was asked for, in order. */
 const askedModels: string[] = [];
@@ -154,6 +154,25 @@ const server = createServer((req, res) => {
     if (mode === "400-context") {
       res.writeHead(400, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "This model's maximum context length is 270000 tokens. However, your request resulted in 630421 tokens. Please reduce the length of the messages." } }));
+    }
+
+    // Headers at once, then nothing: the "slow model" that shows up in the
+    // usage log as a client abort (499) minutes later, with the real cause —
+    // the upstream never started — nowhere in the row. Checked before the other
+    // stream modes, which all answer or die quickly.
+    if (mode === "sse-silent") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.flushHeaders();
+      return; // never writes a frame; dies with the connection
+    }
+
+    // A stream that dies after answering 200 and sending one delta — a provider
+    // that goes quiet, a reset socket, an over-long turn cut at the gateway.
+    // Checked before the healthy stream below, which answers every stream.
+    if (mode === "sse-truncated") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hel" } }] })}\n\n`);
+      return setTimeout(() => res.destroy(), 20);
     }
 
     if (payload.stream) {
@@ -339,11 +358,65 @@ try {
   await new Promise((r) => setTimeout(r, 50));
   check("stream logged usage", getUsageLogs(10).length >= 1, `${getUsageLogs(10).length} rows`);
 
+  /**
+   * ── An upstream that never starts falls back, instead of waiting to die ────
+   *
+   * The 499 rows in the usage log with a two-minute latency were mostly this:
+   * the first account answered `200 text/event-stream` and then sent nothing, so
+   * the caller waited until it gave up. The stream-start deadline now covers the
+   * first event, so the request moves to the next key instead.
+   */
+  {
+    const { setSetting } = await import("../src/store/repos.js");
+    const { getEffectiveSettings } = await import("../src/settings.js");
+    const previous = getEffectiveSettings().streamTimeoutMs;
+    // The minimum the setting allows; two silent keys then cost 10s.
+    setSetting("streamTimeoutMs", 5_000);
+    try {
+      hits.length = 0;
+      clearUsageLogs();
+      mode = "sse-silent";
+      reset(first.id, { cooldownUntil: null, lastError: null });
+      reset(second.id, { cooldownUntil: null, lastError: null });
+      const started = Date.now();
+      let silentError: any = null;
+      try {
+        await executeFallback(targets(), { ...body, stream: true });
+      } catch (error) {
+        silentError = error;
+      }
+      const took = Date.now() - started;
+      // Two keys, each abandoned at the deadline — not one wait of many minutes
+      // ending in a client abort.
+      check("a stream that never starts fails at the deadline", took < 14_000, `${took}ms`);
+      check(
+        "...on every target, rather than waiting out the caller",
+        /Request timed out/.test(silentError?.message ?? ""),
+        String(silentError?.message).replace(/\n/g, " | ")
+      );
+      check("...having tried the next key", hits.length === 2, `${hits.length} calls`);
+      const lastRow = getUsageLogs(1)[0];
+      check("...each attempt logged as a timeout, not a client abort", lastRow?.status === 0 && /timed out/i.test(lastRow?.error ?? ""), `${lastRow?.status} ${lastRow?.error}`);
+    } finally {
+      setSetting("streamTimeoutMs", previous);
+      mode = "ok";
+    }
+    // Let the failure writes from the case above settle before the next one
+    // reads a connection's health as its baseline.
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
   // ── a client that hangs up mid-stream must not be blamed on the upstream ──
   // Otherwise pressing stop in an IDE damps the connection's balancing weight.
   hits.length = 0;
   clearUsageLogs();
   reset(first.id, { cooldownUntil: null, lastError: null });
+  /**
+   * The silent-stream case above failed this key, and its success's own *success*
+   * clears the streak — so the baseline has to be read after the same success,
+   * not before it. One full streamed call to settle the count, then the abort.
+   */
+  await (await executeFallback(targets(), { ...body, stream: true })).response.text();
   const before = getConnectionById(first.id)!.stats.consecutiveFailures;
 
   const streamed = await executeFallback(targets(), { ...body, stream: true });
@@ -358,6 +431,25 @@ try {
   const abortRow = getUsageLogs(10)[0];
   check("client abort is logged as 499", abortRow?.status === 499, `status ${abortRow?.status}`);
   check("client abort names the cause", /client disconnected/.test(abortRow?.error ?? ""), String(abortRow?.error));
+
+  /**
+   * ── An upstream that dies after answering 200 must not end the body silently ──
+   *
+   * The response and its headers were already sent, so the chain cannot fall
+   * back — but a truncated turn that simply ends is read by an agent as a
+   * finished one. The body must carry an explicit `error` chunk instead, and the
+   * row must say the upstream failed, not that the client left.
+   */
+  hits.length = 0;
+  clearUsageLogs();
+  mode = "sse-truncated";
+  reset(first.id, { cooldownUntil: null, lastError: null });
+  result = await executeFallback(targets(), { ...body, stream: true });
+  const truncated = await result.response.text();
+  check("a truncated stream says so", /"error"/.test(truncated) && /Upstream stream failed/.test(truncated), truncated.slice(-200));
+  check("...and is not logged as a client abort", getUsageLogs(1)[0]?.status === 502, `status ${getUsageLogs(1)[0]?.status}`);
+  check("...with no fallback attempted mid-stream", hits.length === 1, `${hits.length} calls`);
+  mode = "ok";
 
   /**
    * ── A combo must move on when the first model is not there ────────────────

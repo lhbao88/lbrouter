@@ -173,7 +173,15 @@ export async function routeRequest(
    * body semantics (a one-hour cache TTL), so dropping it silently changed what
    * the caller asked for.
    */
-  extraHeaders?: Record<string, string>
+  extraHeaders?: Record<string, string>,
+  /**
+   * Hand the strategy's body back untouched instead of folding its
+   * `streamFailure` in here. `/v1/chat/completions` is already OpenAI-shaped —
+   * the strategy appended the error chunk itself — and the adapters for
+   * `/v1/messages` and `/v1/responses` do their own folding, because the plain
+   * `error` chunk would be lost in a stream they parse rather than forward.
+   */
+  opts: { raw?: boolean } = {}
 ): Promise<Response> {
   try {
     const modelStr = body.model;
@@ -368,7 +376,7 @@ export async function routeRequest(
     if (resolved.type === "direct") {
       const { executeFallback } = await import("../strategies/fallback.js");
       const result = await executeFallback(resolved.targets, body, inboundFormat, { apiKeyId, extraHeaders });
-      return shape(result.response);
+      return shape(opts.raw ? result.response : fieldStreamFailure(result));
     }
 
     const combo = getComboByName(resolved.comboName!);
@@ -400,7 +408,12 @@ export async function routeRequest(
           // exists and it should not depend on the members happening to differ.
           scope: "distinct-models",
         });
-        return finishCombo(combo.name, comboStarted, result.response, shape);
+        return finishCombo(
+          combo.name,
+          comboStarted,
+          opts.raw ? result.response : fieldStreamFailure(result),
+          shape
+        );
       }
 
       case "round-robin": {
@@ -500,6 +513,71 @@ export async function routeRequest(
   }
 }
 
+/**
+ * Fold a strategy's `streamFailure` into the body it belongs to.
+ *
+ * The strategy already appended the failure as an OpenAI `error` chunk to the
+ * stream it returned (see `executeFallback`), which is what an OpenAI-shaped
+ * caller — and the two adapters below — expect to find. `executeFallback`
+ * cannot append it itself because the response is fielded before the body is
+ * read, so the strategy hands the error over and the body is re-framed here to
+ * carry it, once, at the end.
+ */
+function fieldStreamFailure<
+  T extends { response: Response; streamFailure?: { message: string; status: number } }
+>(result: T): Response {
+  const failure = result.streamFailure;
+  if (
+    !failure ||
+    !result.response.body ||
+    !(result.response.headers.get("content-type") ?? "").includes("text/event-stream")
+  ) {
+    return result.response;
+  }
+  const source = result.response.body.getReader();
+  const preluded = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({ error: { message: failure.message, type: "upstream_error", code: failure.status } })}\n\n`
+        )
+      );
+    },
+    async pull(controller) {
+      const { done, value } = await source.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel(reason) {
+      source.cancel(reason).catch(() => {});
+    },
+  });
+  return new Response(preluded, { status: result.response.status, headers: result.response.headers });
+}
+
+/**
+ * The same failure rendered for each streaming surface that re-translates the
+ * OpenAI stream for its own client. Built lazily per request, after the call:
+ * `executeFallback` fills its `streamFailure` box only once the body is read,
+ * which is after these strings are made — so they are read then, not now.
+ */
+function streamFailureFrom(routed: any): { claude: string; responses: string } | undefined {
+  if (!routed?.streamFailure) return undefined;
+  const { message, status } = routed.streamFailure as { message: string; status: number };
+  return {
+    claude: `event: error\ndata: ${JSON.stringify({
+      type: "error",
+      error: { type: "api_error", message },
+    })}\n\n`,
+    responses: `event: error\ndata: ${JSON.stringify({
+      type: "error",
+      code: "server_error",
+      message,
+      sequence_number: 0,
+    })}\n\n`,
+  };
+}
+
 function jsonError(body: any, status: number): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
@@ -519,7 +597,7 @@ async function readJson(c: any): Promise<{ body?: any; error?: Response }> {
 // POST /v1/chat/completions
 v1.post("/chat/completions", async (c) => {
   const parsed = await readJson(c);
-  return parsed.error ?? routeRequest(parsed.body, c.get("apiKey"), "openai");
+  return parsed.error ?? routeRequest(parsed.body, c.get("apiKey"), "openai", undefined, { raw: true });
 });
 
 /** POST /v1/responses — OpenAI Responses API compatible surface. */
@@ -567,14 +645,29 @@ v1.post("/responses", async (c) => {
     });
   }
 
+  /**
+   * The strategy's mid-stream failure, read through this adapter as one more
+   * OpenAI `error` chunk — `transformOpenAIToResponsesStream` turns that into a
+   * Responses `error` event, so the client is told to retry instead of taking a
+   * truncated turn as complete.
+   */
+  const failure = streamFailureFrom(routed);
   const stream = new ReadableStream({
     async start(controller) {
       try {
         for await (const event of transformOpenAIToResponsesStream(routed, body.model, identities)) {
           controller.enqueue(new TextEncoder().encode(event));
         }
+        if (failure) controller.enqueue(new TextEncoder().encode(failure.responses));
         controller.close();
       } catch (error) {
+        if (failure) {
+          // The transformer itself threw — the same death the strategy already
+          // saw, reported here only when it did not get to append its own.
+          controller.enqueue(new TextEncoder().encode(failure.responses));
+          controller.close();
+          return;
+        }
         controller.error(error);
       }
     },
@@ -638,14 +731,27 @@ v1.post("/messages", async (c) => {
     });
   }
 
+  /**
+   * The strategy's mid-stream failure, read through this adapter as one more
+   * OpenAI `error` chunk — `transformOpenAIToClaudeStream` turns that into an
+   * Anthropic `error` event (the last event of a stream, by the protocol), so an
+   * agent retries or stops loudly rather than treating a truncated turn as done.
+   */
+  const failure = streamFailureFrom(routed);
   const stream = new ReadableStream({
     async start(controller) {
       try {
         for await (const chunk of transformOpenAIToClaudeStream(routed, body.model)) {
           controller.enqueue(new TextEncoder().encode(chunk));
         }
+        if (failure) controller.enqueue(new TextEncoder().encode(failure.claude));
         controller.close();
       } catch (error) {
+        if (failure) {
+          controller.enqueue(new TextEncoder().encode(failure.claude));
+          controller.close();
+          return;
+        }
         controller.error(error);
       }
     },

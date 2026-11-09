@@ -278,6 +278,14 @@ export function readUsage(usage: any): TokenUsage {
    *
    * A miss is reported on the miss count, not on `cache_creation_input_tokens`,
    * so only one of these applies to any one upstream.
+   *
+   * Coralbricks also sends `prompt_tokens_details.cache_write_tokens`, and it is
+   * deliberately **not** mapped to this column: its own docs define that figure
+   * as `prompt_tokens - cached_tokens`, i.e. the request's novel (fresh) input,
+   * which `promptTokens` already holds. Counted here as well it would be billed
+   * twice and reported as a write that never happened — Coralbricks charges no
+   * write under its Standard plan. `billable_cache_write_tokens` is the billed
+   * subset and is 0 under Standard for the same reason.
    */
   const cacheWrite =
     usage.cache_creation_input_tokens ??
