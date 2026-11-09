@@ -357,6 +357,8 @@
     "Failures": "失败",
     "Latency": "延迟",
     "Shared IPs": "共享 IP",
+    "Proxy / VPN IPs": "代理 / VPN IP",
+    "No two accounts share a real address in this window": "此窗口内没有两个账户共用同一真实地址",
     "No two accounts share an address in this window": "此窗口内没有两个账户共用同一地址",
     "Close": "关闭",
     "No models are published yet. Ask the admin to publish a combo.":
@@ -1597,6 +1599,8 @@
     "Failures": "Số lỗi",
     "Latency": "Độ trễ",
     "Shared IPs": "IP dùng chung",
+    "Proxy / VPN IPs": "IP proxy / VPN",
+    "No two accounts share a real address in this window": "Không có hai tài khoản nào dùng chung địa chỉ thật trong khoảng này",
     "No two accounts share an address in this window": "Không có hai tài khoản nào dùng chung địa chỉ trong khoảng này",
     "No models are published yet. Ask the admin to publish a combo.":
       "Chưa có mô hình nào được phát hành. Hãy nhờ quản trị viên phát hành một tổ hợp.",

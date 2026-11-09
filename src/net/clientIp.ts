@@ -1,6 +1,7 @@
 import type { Context } from "hono";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { trustProxy } from "../config.js";
+import { isCloudflareIp, normaliseIp } from "./cloudflareRanges.js";
 
 /**
  * The client's IP, for rate limiting, referral de-duplication, and the usage log.
@@ -24,23 +25,68 @@ import { trustProxy } from "../config.js";
  * Returns null when nothing can be derived (a test harness with no socket), and
  * every caller then simply skips.
  */
-export function clientIp(c: Context): string | null {
+export function clientIp(c: Context, peerOverride?: string | null): string | null {
+  // `peerOverride` is test-only: a unit test has no socket, so it passes the
+  // peer address the real adapter would have supplied. Production callers omit
+  // it and `socketAddress` reads `getConnInfo`.
+  const peer = peerOverride !== undefined ? normaliseIp(peerOverride) : socketAddress(c);
+
   if (trustProxy()) {
+    /**
+     * Cloudflare first, but only when the socket peer really is Cloudflare.
+     *
+     * Cloudflare always appends its edge to `X-Forwarded-For` even in "DNS
+     * only" mode, so the nearest hop there is a Cloudflare address — and that
+     * address rotates between edges (Tokyo, Hong Kong, Dhaka …) on every
+     * request. Reading it made one person look like a dozen different IPs.
+     * `CF-Connecting-IP` carries the address Cloudflare actually saw.
+     *
+     * The peer check is what makes this safe: a request that did not come
+     * through Cloudflare's edge is free to send any `CF-Connecting-IP` it
+     * likes, so the header is honoured only when the socket itself is a
+     * Cloudflare address. Direct-to-origin traffic keeps the normal rules.
+     */
+    if (isCloudflareIp(peer)) {
+      const cf = normaliseIp(c.req.header("cf-connecting-ip"));
+      if (cf) return cf;
+    }
+
     const xff = c.req.header("x-forwarded-for");
     if (xff) {
       const hops = xff.split(",").map((h) => h.trim()).filter(Boolean);
-      const nearest = hops[hops.length - 1];
-      if (nearest) return nearest;
+      /**
+       * Skip trailing Cloudflare hops.
+       *
+       * With our own single proxy the last hop is the client. But a Cloudflare
+       * edge in front of that proxy appends itself too, so the last hop is
+       * Cloudflare and the client is the one before it. Walking back past the
+       * Cloudflare addresses recovers the real client while still letting a
+       * spoofed left-hand entry be ignored — the first non-Cloudflare hop from
+       * the right is the nearest address that a trusted party recorded.
+       */
+      for (let i = hops.length - 1; i >= 0; i--) {
+        if (!isCloudflareIp(hops[i])) return normaliseIp(hops[i]) ?? hops[i];
+      }
+      // Every hop is Cloudflare: fall through to X-Real-IP / the socket.
     }
-    const real = c.req.header("x-real-ip");
-    if (real?.trim()) return real.trim();
+
+    const real = normaliseIp(c.req.header("x-real-ip"));
+    if (real) return real;
   }
 
-  // The real peer address, straight off the accepted socket. Absent under
-  // `app.request(...)` (tests) and any adapter without a Node request.
+  return peer;
+}
+
+/**
+ * The peer address off the accepted socket, or null.
+ *
+ * Absent under `app.request(...)` (tests) and any adapter without a Node
+ * request, which is why every caller treats null as "no IP available" rather
+ * than an error.
+ */
+function socketAddress(c: Context): string | null {
   try {
-    const address = getConnInfo(c).remote.address;
-    return address ?? null;
+    return normaliseIp(getConnInfo(c).remote.address);
   } catch {
     return null;
   }

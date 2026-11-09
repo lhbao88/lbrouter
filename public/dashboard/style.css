@@ -931,6 +931,11 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
 .ud-table { width: 100%; }
 .ud-table.ud-table-tight td, .ud-table.ud-table-tight th { padding-top: 5px; padding-bottom: 5px; }
 .ud-key-label { font-weight: 600; }
+/* Client IPs. A proxy/VPN address is visually demoted: it is not a stable
+   identity, so it should not read with the same weight as a real one. */
+table.log td.ud-ip { white-space: nowrap; font-size: 12px; }
+table.log td.ud-ip-proxy { color: var(--text-faint); font-style: italic; }
+.breakdown-name.ud-ip-proxy { color: var(--text-faint); font-style: italic; }
 .ud-ref { max-width: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ud-pos { color: #2f855a; }
 .ud-neg { color: #c53030; }

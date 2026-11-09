@@ -1,6 +1,7 @@
 import { getDb } from "./db.js";
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from "node:crypto";
 import { RateLimiter } from "../net/rateLimiter.js";
+import { isCloudflareIp } from "../net/cloudflareRanges.js";
 import { config } from "../config.js";
 import { DEFAULT_CONNECTION_STATS, DEFAULT_COMBO_STATS } from "../types.js";
 import type {
@@ -1317,8 +1318,20 @@ export interface UsageSummary {
   /**
    * Client IPs that more than one portal account used in the window, for the
    * "same machine?" check. Empty when nobody shares an address.
+   *
+   * `proxy` marks an address that belongs to proxy/VPN infrastructure (a
+   * Cloudflare edge or WARP egress) rather than a user's own connection. Two
+   * accounts behind the same Cloudflare WARP exit are not necessarily one
+   * person — and one person on WARP shows several such addresses — so the two
+   * kinds are reported apart rather than mixed into one "shared" list.
    */
-  sharedIps: Array<{ ip: string; accounts: number; requests: number; tokens: number }>;
+  sharedIps: Array<{
+    ip: string;
+    accounts: number;
+    requests: number;
+    tokens: number;
+    proxy: boolean;
+  }>;
   daily: Array<{ day: string; requests: number; failures: number }>;
 }
 
@@ -1413,7 +1426,7 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
    * than lumped into one giant "unknown" bucket. `accounts` is the count that
    * matters — 2 or more means the same address served several logins.
    */
-  const sharedIps = db
+  const sharedIps = (db
     .prepare(`
       SELECT u.clientIp AS ip,
         COUNT(DISTINCT k.userId) AS accounts,
@@ -1425,7 +1438,12 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
       HAVING COUNT(DISTINCT k.userId) > 1
       ORDER BY accounts DESC, requests DESC LIMIT 50
     `)
-    .all(since) as any[];
+    .all(since) as any[]).map((r) => ({
+    ...r,
+    // Classified server-side so the label cannot drift from the range list used
+    // to decide whether a hop was trustworthy in the first place.
+    proxy: isCloudflareIp(r.ip),
+  }));
 
   const daily = db
     .prepare(`

@@ -3537,7 +3537,7 @@ async function loadUsage({ silent = false } = {}) {
               <td>${log.combo ? `@${Modal.escape(log.combo)}` : "—"}</td>
               <td>${log.keyLabel ? Modal.escape(log.keyLabel) : log.apiKeyId ? "(deleted key)" : "—"}</td>
               ${usageUserCell(log)}
-              <td class="mono ud-ip">${log.clientIp ? Modal.escape(log.clientIp) : "—"}</td>
+              ${usageIpCell(log)}
               <td>${statusBadge(log.status)}</td>
               <td>${log.latencyMs}ms</td>
               <td class="num">${log.promptTokens ? log.promptTokens.toLocaleString() : "—"}</td>
@@ -3597,6 +3597,48 @@ async function loadUsage({ silent = false } = {}) {
  * distinction here rather than missing data, so it is labelled as such instead
  * of drawn as an em dash.
  */
+/**
+ * The IP column: the address, with a marker when it belongs to proxy/VPN
+ * infrastructure rather than a user's own connection.
+ *
+ * Without the marker a Cloudflare address reads like a home IP, and one person
+ * on WARP looks like a dozen different users across a session. The class is
+ * applied from the same range list the server uses to decide whether the
+ * address was trustworthy enough to unwrap, so the two cannot disagree.
+ */
+function usageIpCell(log) {
+  if (!log.clientIp) return `<td class="mono ud-ip ud-faint" title="No client IP was derived for this request">—</td>`;
+  const proxy = isProxyIp(log.clientIp);
+  return `<td class="mono ud-ip${proxy ? " ud-ip-proxy" : ""}" title="${
+    proxy
+      ? "Cloudflare or another proxy/VPN exit — rotates and is shared, not a stable identity"
+      : "Client IP from this request"
+  }">${Modal.escape(log.clientIp)}</td>`;
+}
+
+/**
+ * Whether an address is proxy/VPN infrastructure, mirroring the server's list.
+ *
+ * Kept inline (rather than fetched) because the check runs per rendered row and
+ * the range list is a constant; it is only used for the label, never to decide
+ * what is recorded, so a stale copy could only mis-colour a cell.
+ */
+function isProxyIp(ip) {
+  const v4 = [
+    ["173.245.48.0", 20], ["103.21.244.0", 22], ["103.22.200.0", 22], ["103.31.4.0", 22],
+    ["141.101.64.0", 18], ["108.162.192.0", 18], ["190.93.240.0", 20], ["188.114.96.0", 20],
+    ["197.234.240.0", 22], ["198.41.128.0", 17], ["162.158.0.0", 15], ["104.16.0.0", 13],
+    ["104.24.0.0", 14], ["172.64.0.0", 13], ["131.0.72.0", 22],
+  ];
+  const toInt = (s) => s.split(".").reduce((n, o) => (n << 8) + (Number(o) & 255), 0) >>> 0;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return ip.includes(":") && /^(?:2400:cb00|2606:4700|2803:f800|2405:b500|2405:8100|2a06:98c0|2c0f:f248)/i.test(ip);
+  const n = toInt(ip);
+  return v4.some(([net, bits]) => {
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return (n & mask) === (toInt(net) & mask);
+  });
+}
+
 function usageUserCell(log) {
   if (!log.userEmail && !log.userName) {
     return `<td class="muted" title="An operator key, not owned by a portal account">operator</td>`;
@@ -3701,32 +3743,52 @@ function breakdownCard(title, rows, labelOf, showCache = false) {
 }
 
 /**
- * Client IPs that more than one account used in the window.
+ * Client IPs that more than one account used in the window, split by whether the
+ * address is a real connection or proxy/VPN infrastructure.
  *
- * The direct answer to "are two of these accounts the same person": each row is
- * one address and how many distinct accounts came from it. Empty is the normal
- * case and reads as such rather than as an error. Rows are drawn as plain text
- * (not bars) because the interesting figure is the account count, not volume.
+ * The distinction is the whole point. A shared residential address is a weak
+ * signal — households and offices share one — but it is at least a stable
+ * identity. A Cloudflare address is not: Cloudflare's edge (and WARP, and any
+ * Worker a user runs) rotates the address every few minutes, so *one* person
+ * shows up under several of them while *two different* people can land on the
+ * same one. Mixing the two groups made the list unreadable.
+ *
+ * So: "Shared IPs" lists real addresses that served several accounts (the
+ * suspicious case worth a look), and "Proxy / VPN IPs" separately lists the
+ * infrastructure ones, with a note that they are not evidence of anything on
+ * their own. Both empty is the normal, quiet case.
  */
 function sharedIpCard(rows) {
-  if (!Array.isArray(rows) || rows.length === 0) {
-    return `<div class="breakdown"><h4>Shared IPs</h4><div class="breakdown-empty">No two accounts share an address in this window</div></div>`;
-  }
-  const body = rows
-    .slice(0, 8)
-    .map(
-      (r) => `
+  const all = Array.isArray(rows) ? rows : [];
+  const direct = all.filter((r) => !r.proxy);
+  const proxied = all.filter((r) => r.proxy);
+
+  const list = (items, cls) =>
+    items
+      .slice(0, 8)
+      .map(
+        (r) => `
       <div class="breakdown-row">
         <div class="breakdown-head">
-          <span class="breakdown-name mono" title="${Modal.escape(r.ip)}">${Modal.escape(r.ip)}</span>
+          <span class="breakdown-name mono ${cls}" title="${Modal.escape(r.ip)}">${Modal.escape(r.ip)}</span>
           <span class="breakdown-num">${r.accounts} accounts · ${(r.requests || 0).toLocaleString()} req</span>
         </div>
       </div>`
-    )
-    .join("");
-  return `<div class="breakdown"><h4>Shared IPs</h4>
-    <p class="breakdown-cache warn" style="margin:0 0 8px">These addresses served more than one account. That can be a household, a shared office or VPN — or one person running several accounts.</p>
-    ${body}</div>`;
+      )
+      .join("");
+
+  const directBody = direct.length
+    ? `<p class="breakdown-cache warn" style="margin:0 0 8px">These real addresses served more than one account. A household, a shared office or a VPN exit — or one person running several accounts.</p>${list(direct, "")}`
+    : `<div class="breakdown-empty">No two accounts share a real address in this window</div>`;
+
+  const proxyBody = proxied.length
+    ? `<p class="breakdown-cache muted" style="margin:0 0 8px">Cloudflare / proxy addresses that served more than one account. Not evidence on its own — proxy IPs rotate and are shared by many people.</p>${list(proxied, "ud-ip-proxy")}`
+    : "";
+
+  return (
+    `<div class="breakdown"><h4>Shared IPs</h4>${directBody}</div>` +
+    (proxyBody ? `<div class="breakdown"><h4>Proxy / VPN IPs</h4>${proxyBody}</div>` : "")
+  );
 }
 
 /** Requests per day over the selected window. */
