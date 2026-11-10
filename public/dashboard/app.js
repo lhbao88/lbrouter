@@ -3769,11 +3769,10 @@ function sharedIpCard(rows) {
       .map(
         (r) => `
       <div class="breakdown-row breakdown-row-click" data-ip="${Modal.escape(r.ip)}">
-        <div class="breakdown-head" onclick="toggleIpAccounts(this.closest('.breakdown-row'), '${Modal.escape(r.ip)}')" role="button" tabindex="0" title="Show the accounts behind this IP">
+        <div class="breakdown-head" onclick="showIpAccounts('${Modal.escape(r.ip)}')" role="button" tabindex="0" title="Show the accounts behind this IP">
           <span class="breakdown-name mono ${cls}">${Modal.escape(r.ip)} <span class="ip-expand" aria-hidden="true">▸</span></span>
           <span class="breakdown-num">${r.accounts} accounts · ${(r.requests || 0).toLocaleString()} req</span>
         </div>
-        <div class="ip-accounts" hidden></div>
       </div>`
       )
       .join("");
@@ -3793,61 +3792,97 @@ function sharedIpCard(rows) {
 }
 
 /**
- * Expand a Shared-IP row to list the accounts behind it, fetched on demand.
+ * Render one shared IP's accounts as HTML rows.
  *
- * The summary only knows *how many* accounts share an address; this loads
- * *which* ones, with each account's email, request count and state, plus a
- * per-row Disable button so the operator can act without leaving the panel. The
- * window matches the Usage tab's own selector, so the list lines up with the
- * counts above it.
+ * Kept separate from the modal so the same markup can be re-rendered in place
+ * after disabling an account, without reopening the dialog.
  */
-async function toggleIpAccounts(row, ip) {
-  const box = row.querySelector(".ip-accounts");
-  const arrow = row.querySelector(".ip-expand");
-  if (!box) return;
-  // Collapse if already open.
-  if (!box.hidden) {
-    box.hidden = true;
-    if (arrow) arrow.textContent = "▸";
-    return;
+function renderIpAccountsHtml(accounts) {
+  if (!accounts || !accounts.length) {
+    return `<div class="ip-accounts-empty">No accounts in this window.</div>`;
   }
-  box.hidden = false;
-  if (arrow) arrow.textContent = "▾";
-  if (box.dataset.loaded === "1") return;
-  box.innerHTML = `<div class="ip-accounts-empty">Loading…</div>`;
+  return accounts
+    .map((a) => {
+      const name = a.displayName || a.email || a.userId;
+      const badges = [
+        a.disabled ? '<span class="badge badge-warn">disabled</span>' : "",
+        a.disposable ? '<span class="badge badge-err" title="Disposable/throwaway address">disposable</span>' : "",
+      ].join(" ");
+      return `
+      <div class="ip-account-row">
+        <div class="ip-account-id">
+          <span class="ip-account-name">${Modal.escape(name)}</span> ${badges}
+          <div class="ip-account-mail">${Modal.escape(a.email || "no email")}</div>
+        </div>
+        <div class="ip-account-meta">${a.requests.toLocaleString()} req · ${a.keyCount} key${a.keyCount === 1 ? "" : "s"}</div>
+        ${
+          a.disabled
+            ? '<span class="ip-account-state">suspended</span>'
+            : `<button class="btn btn-sm btn-secondary" data-ip-disable="${Modal.escape(a.userId)}">Disable</button>`
+        }
+      </div>`;
+    })
+    .join("");
+}
+
+/**
+ * Show the accounts behind one shared IP in a modal.
+ *
+ * A modal, not an inline expansion: the Usage tab reloads on a 5s ticker (and
+ * a silent refresh re-renders the whole summary), which would close an inline
+ * list a few seconds after it opened. The dialog is detached from that DOM, so
+ * it stays put while the operator reviews and acts.
+ *
+ * The window matches the Usage tab's own selector so the list lines up with the
+ * counts in the panel. Disabling an account re-renders the list in place rather
+ * than closing, so several can be dealt with in one visit.
+ */
+async function showIpAccounts(ip) {
   const hours = document.getElementById("usageRange")?.value || "168";
-  try {
-    const { accounts } = await apiGet(`/usage/ip/${encodeURIComponent(ip)}?hours=${hours}`);
-    box.dataset.loaded = "1";
-    if (!accounts || !accounts.length) {
-      box.innerHTML = `<div class="ip-accounts-empty">No accounts in this window.</div>`;
-      return;
+  const body = document.createElement("div");
+  body.className = "ip-accounts-modal";
+  body.innerHTML = `<div class="ip-accounts-empty">Loading…</div>`;
+
+  // Load and paint into the live body; a failed fetch shows the error in place.
+  const load = async () => {
+    try {
+      const { accounts } = await apiGet(`/usage/ip/${encodeURIComponent(ip)}?hours=${hours}`);
+      body.innerHTML = renderIpAccountsHtml(accounts);
+    } catch (error) {
+      body.innerHTML = `<div class="ip-accounts-empty">Could not load: ${Modal.escape(error.message)}</div>`;
     }
-    box.innerHTML = accounts
-      .map((a) => {
-        const name = a.displayName || a.email || a.userId;
-        const badges = [
-          a.disabled ? '<span class="badge badge-warn">disabled</span>' : "",
-          a.disposable ? '<span class="badge badge-err" title="Disposable/throwaway address">disposable</span>' : "",
-        ].join(" ");
-        return `
-        <div class="ip-account-row">
-          <div class="ip-account-id">
-            <span class="ip-account-name">${Modal.escape(name)}</span> ${badges}
-            <div class="ip-account-mail">${Modal.escape(a.email || "no email")}</div>
-          </div>
-          <div class="ip-account-meta">${a.requests.toLocaleString()} req · ${a.keyCount} key${a.keyCount === 1 ? "" : "s"}</div>
-          ${
-            a.disabled
-              ? '<span class="ip-account-state">suspended</span>'
-              : `<button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();bulkDisableUsers(['${Modal.escape(a.userId)}'])">Disable</button>`
-          }
-        </div>`;
-      })
-      .join("");
-  } catch (error) {
-    box.innerHTML = `<div class="ip-accounts-empty">Could not load: ${Modal.escape(error.message)}</div>`;
-  }
+  };
+
+  // Event delegation: one handler for every per-row Disable, surviving re-renders.
+  body.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-ip-disable]");
+    if (!btn) return;
+    const userId = btn.dataset.ipDisable;
+    const ok = await Modal.confirm(
+      "Disable this account?",
+      "It will be signed out of the gateway, its keys stopped, and it cannot sign in. It is emailed a suspension notice and can appeal. Data is kept.",
+      { danger: true, confirmLabel: "Disable" }
+    );
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+      const res = await apiPost("/users/bulk-disable", { ids: [userId] });
+      Toast.ok(`Disabled${res.notified ? ` · ${res.notified} notified` : ""}.`);
+      await load(); // refresh the list in place, keep the modal open
+    } catch (error) {
+      btn.disabled = false;
+      Modal.alert("Could not disable account", error.message);
+    }
+  });
+
+  Modal.custom({
+    title: `Accounts on ${ip}`,
+    subtitle: "Across the selected window. This address served more than one account.",
+    body,
+    wide: true,
+    buttons: [{ label: "Close", variant: "ghost", value: true }],
+  });
+  load();
 }
 
 /** Requests per day over the selected window. */
