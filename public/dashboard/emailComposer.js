@@ -105,6 +105,43 @@ const EmailEditor = (() => {
         `<p style="${S.foot}">Bonus credit is applied automatically. One bonus per account during the campaign.</p>`,
     },
     {
+      // The promo change notice: one ended, three current. Written for existing
+      // users rather than sign-ups, and it states the survey limit plainly — a
+      // user who opens ten surveys and completes none must have been told why
+      // before they spent the time, or the next email they send is a complaint.
+      id: "promo-change",
+      name: "Thông báo thay đổi khuyến mãi",
+      subject: "Khuyến mãi mới tại {{brand}}",
+      html:
+        `<div style="${S.title}">Khuyến mãi tại {{brand}} vừa thay đổi</div>` +
+        `<div style="${S.lead}">Mỗi ngày vẫn có tokens miễn phí — nhưng cách nhận đã khác đi.</div>` +
+
+        `<div style="${S.callout}">` +
+          `<div style="font-weight:600;color:#eaeefb;margin-bottom:4px">Chương trình cũ đã kết thúc</div>` +
+          `<div>Ưu đãi <b>5.000.000 tokens miễn phí mỗi ngày</b> đã kết thúc. Phần tokens này không còn được cộng tự động nữa.</div>` +
+        `</div>` +
+
+        `<h2 style="${S.h}">Khuyến mãi đang áp dụng</h2>` +
+        `<table style="${S.table}">` +
+          `<tr><th style="${S.th}">1.000.000 tokens miễn phí mỗi ngày</th><td style="${S.td}">Tự động cộng vào hạn mức ngày của bạn. Không cần làm gì.</td></tr>` +
+          `<tr><th style="${S.th}">Cộng 100% khi nạp tiền</th><td style="${S.td}">Nạp $1 nhận $2 vào ví. Áp dụng cho mọi lần nạp.</td></tr>` +
+          `<tr><th style="${S.th}">Làm khảo sát — tới 10.000.000 tokens/ngày</th><td style="${S.td}">Mở menu <b>Earn tokens</b>, hoàn thành khảo sát và nhận tokens miễn phí.</td></tr>` +
+        `</table>` +
+
+        `<h2 style="${S.h}">Về khảo sát — vui lòng đọc</h2>` +
+        `<p style="${S.p}">Không phải tài khoản nào cũng hoàn thành được khảo sát. Mỗi bài khảo sát nhắm đến <b>một nhóm người dùng cụ thể</b> — độ tuổi, giới tính, nơi sống, thói quen, sản phẩm đang dùng.</p>` +
+        `<p style="${S.p}">Khi bạn mở một khảo sát, hệ thống sẽ hỏi vài thông tin để xác định bạn có thuộc nhóm đó không. Nếu <b>thông tin của bạn không phù hợp</b>, khảo sát sẽ kết thúc và bạn <b>không nhận được tokens</b> cho bài đó — kể cả khi đã dành thời gian trả lời.</p>` +
+        `<div style="${S.callout}">` +
+          `<div style="font-weight:600;color:#eaeefb;margin-bottom:6px">Điều này là bình thường, không phải lỗi</div>` +
+          `<div>Đây là cách hoạt động của mọi nền tảng khảo sát. Hãy thử bài khác — mỗi ngày đều có nhiều khảo sát mới với các nhóm người dùng khác nhau.</div>` +
+        `</div>` +
+        `<p style="${S.p}"><b>Mẹo:</b> ưu tiên khảo sát có thời lượng ngắn (1–3 phút) để tránh mất thời gian khi không phù hợp, và điền đúng thông tin cá nhân trong tài khoản để tăng khả năng được chọn.</p>` +
+
+        `<hr style="${S.hr}">` +
+        `<p style="margin:0 0 14px"><a href="{{portal}}" style="${S.btn}">Mở trang khuyến mãi</a></p>` +
+        `<p style="${S.foot}">Bạn nhận được email này vì có tài khoản tại {{brand}}. Nếu có thắc mắc, hãy trả lời email này.</p>`,
+    },
+    {
       id: "newsletter",
       name: "Monthly digest",
       subject: "What changed at {{brand}} this month",
