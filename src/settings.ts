@@ -231,6 +231,15 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "User portal",
   },
   {
+    key: "allowedEmailDomains",
+    label: "Allowed email domains (allow-list)",
+    help: "When set, sign-up accepts ONLY these email domains and refuses every other with an on-screen notice — e.g. \"gmail.com\" or \"gmail.com, outlook.com, proton.me\". Subdomains of a listed domain are allowed too. Leave blank to accept any domain (subject to the block list above). Applies to new sign-ups only; existing accounts are untouched. Social (Google/GitHub) sign-in is not affected.",
+    type: "string",
+    default: "",
+    placeholder: "gmail.com",
+    group: "User portal",
+  },
+  {
     key: "freeTokenLimit",
     label: "Free-model token budget per user",
     help: "Tokens (input + output + cache) each account may spend on free combos within the period below. Once reached, free models stop for that user until the period resets; paid models still work if they have credit. 0 means unlimited.",
@@ -710,6 +719,7 @@ export interface Settings {
   maxKeysPerUser: number;
   maxSignupsPerIpPerDay: number;
   blockedEmailDomains: string;
+  allowedEmailDomains: string;
   freeTokenLimit: number;
   freeTokenPeriod: string;
   earnedTokenExpiryDays: number;
@@ -874,6 +884,7 @@ export function getSettings(): Settings {
     maxKeysPerUser: readNumber("maxKeysPerUser"),
     maxSignupsPerIpPerDay: readNumber("maxSignupsPerIpPerDay"),
     blockedEmailDomains: readString("blockedEmailDomains"),
+    allowedEmailDomains: readString("allowedEmailDomains"),
     freeTokenLimit: readNumber("freeTokenLimit"),
     freeTokenPeriod: readSelect("freeTokenPeriod"),
     earnedTokenExpiryDays: readNumber("earnedTokenExpiryDays"),
@@ -1120,6 +1131,18 @@ export function blockedEmailDomains(): string[] {
   return String(getSettings().blockedEmailDomains || "")
     .split(/[,\s]+/)
     .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+/**
+ * The operator's allow-list of email domains. Empty means "no restriction" —
+ * any domain is accepted (subject to the block list). A non-empty list restricts
+ * sign-up to exactly those domains and their subdomains.
+ */
+export function allowedEmailDomains(): string[] {
+  return String(getSettings().allowedEmailDomains || "")
+    .split(/[,\s]+/)
+    .map((s) => s.trim().toLowerCase().replace(/^@/, ""))
     .filter(Boolean);
 }
 

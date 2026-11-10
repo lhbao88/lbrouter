@@ -179,6 +179,28 @@ export function isDisposableEmail(email: string, extraDomains: Iterable<string> 
 export function parseBlockedDomains(value: string | undefined | null): string[] {
   return String(value ?? "")
     .split(/[,\s]+/)
-    .map((s) => s.trim().toLowerCase())
+    .map((s) => s.trim().toLowerCase().replace(/^@/, ""))
     .filter(Boolean);
+}
+
+/**
+ * Whether `email`'s domain passes an allow-list. An empty list means "no
+ * restriction" (true for any valid address).
+ *
+ * A listed domain also covers its subdomains (`example.com` allows
+ * `mail.example.com`), which matches how a provider like Google hands out
+ * addresses under `google.com` while most people use `gmail.com`. A leading `@`
+ * on a listed entry is tolerated.
+ */
+export function emailDomainAllowed(email: string, allow: Iterable<string>): boolean {
+  const allowed = [...allow];
+  if (!allowed.length) return true;
+  const domain = domainOf(email);
+  if (!domain) return false;
+  for (const raw of allowed) {
+    const entry = String(raw).trim().toLowerCase().replace(/^@/, "");
+    if (!entry) continue;
+    if (domain === entry || domain.endsWith(`.${entry}`)) return true;
+  }
+  return false;
 }

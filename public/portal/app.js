@@ -524,6 +524,31 @@ function showRegistrationClosed() {
   });
 }
 
+/**
+ * Explain that sign-up is limited to a fixed set of email domains, naming them.
+ * The operator sets the allow-list in admin settings; this turns the server's
+ * refusal into a clear notice instead of a terse inline error.
+ */
+function showEmailDomainRestricted(domains) {
+  const list = Array.isArray(domains) ? domains.filter(Boolean) : [];
+  const chips = list.length
+    ? `<ul class="modal-domain-list">${list.map((d) => `<li><code>@${esc(d)}</code></li>`).join("")}</ul>`
+    : "";
+  modal({
+    title: "Use an accepted email address",
+    sub: "Sign-ups are limited to specific email providers. Please register with one of these:",
+    fields: chips || `<p class="modal-hint">Please use an accepted email provider.</p>`,
+    confirmLabel: "Got it",
+    info: true,
+    icon: ICON_ALERT,
+    tone: "warn",
+    onConfirm: async () => {
+      closeModal();
+      $("#authEmail")?.focus();
+    },
+  });
+}
+
 function showAuth(mode) {
   $("#landing")?.classList.add("hidden");
   $("#auth").classList.remove("hidden");
@@ -992,7 +1017,31 @@ function setAuthMode(mode) {
   // Turnstile is shown only on the register view, and only when the operator has
   // configured a site key. It renders lazily on first reveal.
   if (register) renderTurnstile(); else hideTurnstile();
+  // When sign-ups are limited to an allow-list, hint the accepted domains right
+  // under the email field so people pick a valid one before they even submit.
+  updateEmailDomainHint(register);
   $("#authError").textContent = "";
+}
+
+/**
+ * Show, on the register view only, which email domains are accepted. Reads the
+ * operator's allow-list from /meta; hidden when there is none.
+ */
+function updateEmailDomainHint(register) {
+  const field = $("#authEmail")?.closest(".field");
+  if (!field) return;
+  let hint = field.querySelector(".field-hint-domains");
+  const domains = Array.isArray(state.meta?.allowedEmailDomains) ? state.meta.allowedEmailDomains : [];
+  if (!register || !domains.length) {
+    if (hint) hint.remove();
+    return;
+  }
+  if (!hint) {
+    hint = document.createElement("small");
+    hint.className = "field-hint field-hint-domains";
+    field.appendChild(hint);
+  }
+  hint.textContent = `Use one of: ${domains.map((d) => `@${d}`).join(", ")}`;
 }
 
 // ── Turnstile (Cloudflare bot check on sign-up) ──────────────────────────────
@@ -1104,6 +1153,9 @@ $("#authForm").addEventListener("submit", async (e) => {
     // The server refused because sign-ups were closed after the page loaded:
     // explain with the modal instead of a bare inline error.
     if (err.registrationDisabled) { showRegistrationClosed(); return; }
+    // The operator restricts sign-up to an allow-list of email domains: say so
+    // in a modal naming the accepted domains, rather than a terse inline error.
+    if (err.emailDomainNotAllowed) { showEmailDomainRestricted(err.allowedEmailDomains || []); return; }
     // A rejected Turnstile token is single-use: reset so the user can retry.
     if (state.authMode === "register") resetTurnstile();
     $("#authError").textContent = err.message;

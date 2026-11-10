@@ -13,8 +13,8 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, getSettings, topupRequestsEnabled, rewardsAvailable, maxKeysPerUser, maxSignupsPerIpPerDay, blockedEmailDomains } from "../settings.js";
-import { isDisposableEmail } from "../auth/disposableEmail.js";
+import { resolvedPublicUrl, signupGrantUsd, requireEmailVerification, brandName, resolvedReferral, defaultUserRpmLimit, registrationEnabled, signupDisabledNotice, freeTokenBudget, freeTokenWindowStart, getSettings, topupRequestsEnabled, rewardsAvailable, maxKeysPerUser, maxSignupsPerIpPerDay, blockedEmailDomains, allowedEmailDomains } from "../settings.js";
+import { isDisposableEmail, emailDomainAllowed } from "../auth/disposableEmail.js";
 import { verifyTurnstile, turnstileRequired, turnstileSiteKey } from "../auth/turnstile.js";
 import { clientIp } from "../net/clientIp.js";
 import { RateLimiter, rateLimitEnabled } from "./rateLimit.js";
@@ -243,6 +243,8 @@ portal.get("/meta", (c) => {
     registrationDisabledMessage: signupDisabledNotice(),
     // Empty when Turnstile is off; the portal loads the widget only when set.
     turnstileSiteKey: turnstileSiteKey(),
+    // Empty when there is no allow-list; otherwise the domains a sign-up may use.
+    allowedEmailDomains: allowedEmailDomains(),
     // Whether the "Ask the operator for credit" path is offered. The portal hides
     // the link when this is false, and the routes below refuse it too.
     topupRequestsEnabled: topupRequestsEnabled(),
@@ -314,6 +316,20 @@ portal.post("/register", async (c) => {
 
   if (!EMAIL_RE.test(email)) return c.json({ error: "Enter a valid email address." }, 400);
   if (password.length < 8) return c.json({ error: "Password must be at least 8 characters." }, 400);
+  // Allow-list, when the operator set one: only these email domains may sign up.
+  // Refused with a flag and the list so the portal can show a clear modal rather
+  // than a bare error string.
+  const allowList = allowedEmailDomains();
+  if (!emailDomainAllowed(email, allowList)) {
+    return c.json(
+      {
+        error: `Sign-ups are limited to these email domains: ${allowList.join(", ")}. Please use one of them.`,
+        emailDomainNotAllowed: true,
+        allowedEmailDomains: allowList,
+      },
+      400
+    );
+  }
   // Disposable/throwaway domains are refused outright: the cheapest signup-farm
   // vector is a script pointed at a free-inbox API, and a real person rarely
   // needs one the built-in list (or the operator's) covers.

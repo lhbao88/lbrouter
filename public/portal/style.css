@@ -946,6 +946,9 @@ a, .linklike {
 .ref-share { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .ref-share input { flex: 1; min-width: 12rem; font-family: var(--font-mono); font-size: 13px; }
 .modal-hint { font-size: 13px; margin-top: 0.4rem; }
+.modal-domain-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.modal-domain-list code { background: var(--ink-800); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 4px 10px; font-size: 13px; font-family: ui-monospace, monospace; }
+.field-hint { color: var(--text-faint); font-size: 12px; margin-top: 0.3rem; display: block; }
 .stack { display: grid; gap: 1rem; }
 .stack .field { margin: 0; }
 

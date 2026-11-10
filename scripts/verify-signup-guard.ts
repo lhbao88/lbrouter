@@ -25,7 +25,7 @@ const { app } = await import("../src/index.js");
 const userRepos = await import("../src/store/userRepos.js");
 const repos = await import("../src/store/repos.js");
 const settings = await import("../src/settings.js");
-const { isDisposableEmail } = await import("../src/auth/disposableEmail.js");
+const { isDisposableEmail, emailDomainAllowed } = await import("../src/auth/disposableEmail.js");
 const { getDb, closeDb } = await import("../src/store/db.js");
 
 let pass = 0;
@@ -74,6 +74,31 @@ check("a new domain in the mailinator family is caught by keyword", isDisposable
 check("a normal address is not disposable", !isDisposableEmail("ada@example.com"));
 check("a normal address with a similar-looking name is not disposable", !isDisposableEmail("ada@mail.example.com"));
 check("an extra domain is honoured", isDisposableEmail("a@my-junk.com", ["my-junk.com"]));
+
+// Allow-list: only listed domains (and their subdomains) pass.
+check("empty allow-list lets any domain through", emailDomainAllowed("a@anything.com", []));
+check("an allow-listed domain passes", emailDomainAllowed("a@gmail.com", ["gmail.com"]));
+check("a non-listed domain is refused", !emailDomainAllowed("a@9k3r.com", ["gmail.com"]));
+check("a subdomain of a listed domain passes", emailDomainAllowed("a@mail.gmail.com", ["gmail.com"]));
+check("a look-alike domain is refused", !emailDomainAllowed("a@notgmail.com", ["gmail.com"]));
+check("a leading @ on an entry is tolerated", emailDomainAllowed("a@gmail.com", ["@gmail.com"]));
+
+// Allow-list enforced at /register with a flag the portal turns into a modal.
+{
+  await settings.updateSetting("allowedEmailDomains", "gmail.com");
+  const denied = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail("9k3r.com"), password }) });
+  const deniedBody = await denied.json();
+  check("register refuses a non-allow-listed domain (400)", denied.status === 400, `got ${denied.status}`);
+  check("...with the emailDomainNotAllowed flag", deniedBody.emailDomainNotAllowed === true, JSON.stringify(deniedBody));
+  check("...and the accepted domains for the modal", Array.isArray(deniedBody.allowedEmailDomains) && deniedBody.allowedEmailDomains.includes("gmail.com"), JSON.stringify(deniedBody.allowedEmailDomains));
+  const ok = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail("gmail.com"), password }) });
+  check("register accepts an allow-listed domain (201)", ok.status === 201, `got ${ok.status}`);
+  const meta = await (await portalReq("/meta")).json();
+  check("/meta exposes the allow-list", Array.isArray(meta.allowedEmailDomains) && meta.allowedEmailDomains.includes("gmail.com"));
+  await settings.updateSetting("allowedEmailDomains", "");
+  const reopened = await portalReq("/register", { method: "POST", body: JSON.stringify({ email: uniqEmail("example.com"), password }) });
+  check("clearing the allow-list re-opens all domains (201)", reopened.status === 201, `got ${reopened.status}`);
+}
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 2. Disposable email is refused at /register
