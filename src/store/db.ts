@@ -230,6 +230,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 34");
   }
 
+  if (version < 35) {
+    console.log("Running migration 035...");
+    migration035(db);
+    db.pragma("user_version = 35");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -886,6 +892,26 @@ function migration033(db: Database.Database) {
 function migration034(db: Database.Database) {
   addColumn(db, "usage", "clientIp", "TEXT");
   db.exec("CREATE INDEX IF NOT EXISTS idx_usage_client_ip ON usage(clientIp, ts)");
+}
+
+/**
+ * Per-combo request and token rate limits.
+ *
+ * A published combo is a shared model, and one heavy user could saturate the
+ * upstream accounts behind it for everyone. These are the ceilings that stop
+ * that, set per combo so a cheap bulk model and a scarce premium one can be
+ * governed differently.
+ *
+ * Both default to 0 = "no combo-specific limit", which means the platform's
+ * general default applies (the per-key RPM every self-service key is created
+ * with). A positive value overrides that for this combo. RPM is counted per
+ * combo per API key so two apps do not share one budget; TPM is counted per
+ * combo across all callers, because tokens are the shared upstream resource the
+ * limit exists to protect.
+ */
+function migration035(db: Database.Database) {
+  addColumn(db, "combo_catalog", "rpmLimit", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(db, "combo_catalog", "tpmLimit", "INTEGER NOT NULL DEFAULT 0");
 }
 
 /**

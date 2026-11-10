@@ -2013,6 +2013,7 @@ async function renderCatalog(target) {
         ${c.access === "paid" && (c.priceCacheReadPerMTokensUsd == null || c.priceCacheWritePerMTokensUsd == null)
           ? `<p class="price-footnote">* Billing default — the operator has not set this cache price.</p>`
           : ""}
+        ${rateLimitsHtml(c)}
 
         <!--
           The id appears only when it differs from the title, and only as a
@@ -3345,6 +3346,25 @@ function hasHiddenId(comboName) {
  * arithmetic mirrors `costMicros` in src/store/userRepos.ts — if that ratio ever
  * changes, this must change with it.
  */
+/**
+ * The combo's rate ceilings, when the operator set any.
+ *
+ * Both are null when unset (the gateway then applies the platform default, or
+ * no token cap at all), so a model with no limits draws nothing — an empty
+ * "Unlimited / Unlimited" line on every card would just be noise. When a cap is
+ * set it is worth saying plainly: a user who hits a 429 mid-session can see the
+ * number they crossed instead of guessing.
+ */
+function rateLimitsHtml(model) {
+  const rpm = Number(model.rpmLimit) || 0;
+  const tpm = Number(model.tpmLimit) || 0;
+  if (!rpm && !tpm) return "";
+  const parts = [];
+  if (rpm) parts.push(`<span title="Per API key">Requests <b>${num(rpm)}</b> / min</span>`);
+  if (tpm) parts.push(`<span title="Across all callers of this model">Tokens <b>${num(tpm)}</b> / min</span>`);
+  return `<div class="rate-limits">${parts.join("")}</div>`;
+}
+
 function cachePriceHtml(model) {
   const input = Number(model.priceInputPerMTokensUsd) || 0;
   const readSet = model.priceCacheReadPerMTokensUsd != null;

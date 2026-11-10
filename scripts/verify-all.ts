@@ -46,6 +46,7 @@ const SCRIPTS = [
   "verify-rewards",
   "verify-ratelimit",
   "verify-clientip",
+  "verify-promptdelta",
   "verify-redact",
   "verify-signup-guard",
 ];

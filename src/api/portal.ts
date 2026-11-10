@@ -826,6 +826,15 @@ portal.get("/catalog", (c) => {
         e.priceCacheReadPerMTokensMicros === null ? null : microsToUsd(e.priceCacheReadPerMTokensMicros),
       priceCacheWritePerMTokensUsd:
         e.priceCacheWritePerMTokensMicros === null ? null : microsToUsd(e.priceCacheWritePerMTokensMicros),
+      /**
+       * Rate ceilings, when the operator set any: requests/minute (per key) and
+       * tokens/minute (total). Both are 0 = "no combo-specific limit", so they
+       * are published as null and the card just omits the line. Shown to the
+       * user because a 429 mid-session is far less confusing when the cap was
+       * stated up front.
+       */
+      rpmLimit: e.rpmLimit > 0 ? e.rpmLimit : null,
+      tpmLimit: e.tpmLimit > 0 ? e.tpmLimit : null,
       status,
       /**
        * Active-time budget, when one is set: how much serving time the combo has

@@ -1,13 +1,14 @@
 import { Hono } from "hono";
 import { validateApiKey, getAllConnections, getAllCombos, getComboByName, recordComboResult } from "../store/repos.js";
 import type { ApiKeyRejection } from "../store/repos.js";
-import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed, getEarnedTokenBalance, spendEarnedTokens, tickTimeBudget } from "../store/userRepos.js";
-import { resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart } from "../settings.js";
+import { getCatalogEntry, getPublishedCatalog, hasCredit, getUserFreeTokensUsed, getEarnedTokenBalance, spendEarnedTokens, tickTimeBudget, checkComboLimits } from "../store/userRepos.js";
+import { resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart, defaultUserRpmLimit } from "../settings.js";
 import { getRegistryEntry, PROVIDER_MODELS } from "../providers/index.js";
 import { prefixFor } from "../providers/prefix.js";
 import { resolveTargets, ModelResolutionError } from "../strategies/resolve.js";
 import { mustRedact, redactResponse } from "../strategies/redact.js";
 import { clientIp } from "../net/clientIp.js";
+import { estimateNewTokens } from "../net/promptDelta.js";
 import type { ApiKey } from "../types.js";
 import { toClaudeMessage } from "../translate/claude.js";
 import { toOpenAI } from "../translate/openai.js";
@@ -237,6 +238,41 @@ export async function routeRequest(
         );
       }
       throw error;
+    }
+
+    /**
+     * Per-combo request/token ceilings, charged before anything is sent upstream.
+     *
+     * A published combo is shared: one heavy caller must not saturate the
+     * upstream accounts behind it for everyone. The combo's own RPM wins, else
+     * the platform default applies. TPM is charged with the request's *new*
+     * tokens — the part past the prefix it shares with this key's previous
+     * request — because a coding agent re-sends its whole history every turn and
+     * the upstream serves that from cache; see `estimateNewTokens`. Refused
+     * with a 429 and a Retry-After, the honest status for a rate limit.
+     */
+    if (resolved.type === "combo" && resolved.comboName) {
+      const catalogEntry = getCatalogEntry(resolved.comboName);
+      if (catalogEntry) {
+        const refusal = checkComboLimits(
+          catalogEntry,
+          apiKey.id,
+          estimateNewTokens(apiKey.id, body),
+          defaultUserRpmLimit()
+        );
+        if (refusal) {
+          // The OpenAI-shaped error is what every adapter downstream converts
+          // from (`/v1/messages` via `claudeError`), so one shape serves all
+          // three surfaces. Retry-After is set at construction — a header added
+          // to a Response after the fact does not survive the adapter — so a
+          // client backs off instead of retrying into the same closed window.
+          return jsonError(
+            { error: { message: refusal.message, type: "rate_limit_error" } },
+            429,
+            { "Retry-After": String(refusal.retryAfter) }
+          );
+        }
+      }
     }
 
     if (resolved.targets.length === 0) {
@@ -588,8 +624,11 @@ function streamFailureFrom(routed: any): { claude: string; responses: string } |
   };
 }
 
-function jsonError(body: any, status: number): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+function jsonError(body: any, status: number, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", ...extraHeaders },
+  });
 }
 
 async function readJson(c: any): Promise<{ body?: any; error?: Response }> {

@@ -178,6 +178,12 @@ check("catalogue prices are USD", catalog.some((c: any) => c.comboName === "paid
 check("catalogue carries a health status", catalog.every((c: any) => typeof c.status === "string"));
 check("a never-used combo reads as unused", catalog.find((c: any) => c.comboName === "paidcombo")?.status === "unused");
 check("an unlimited combo carries no budget", catalog.every((c: any) => c.budget === null));
+// A combo with no rate ceilings publishes null for both, so the card omits them.
+check(
+  "a combo with no rate ceilings publishes null rpm/tpm",
+  catalog.every((c: any) => c.rpmLimit === null && c.tpmLimit === null),
+  JSON.stringify(catalog.map((c: any) => [c.comboName, c.rpmLimit, c.tpmLimit]))
+);
 
 // ── Active-time budget: publish with a budget, then spend it ──────────────────
 {
@@ -209,6 +215,91 @@ check("an unlimited combo carries no budget", catalog.every((c: any) => c.budget
   check("a null budget clears back to unlimited", cleared.timeBudgetHours === null && cleared.budgetRemainingPct === null);
   await adminReq("/catalog/timedcombo", { method: "DELETE" });
   await adminReq("/combos/timedcombo", { method: "DELETE" });
+}
+
+// ── Per-combo rate ceilings (RPM / TPM) ──────────────────────────────────────
+{
+  await adminReq("/combos", { method: "POST", body: JSON.stringify({ name: "ratecombo", strategy: "fallback", models: ["openai/gpt-4o"] }) });
+  const published = await (await adminReq("/catalog/ratecombo", {
+    method: "PUT",
+    body: JSON.stringify({ access: "free", visibility: "public", rpmLimit: 2, tpmLimit: 100 }),
+  })).json();
+  check("a combo's RPM ceiling is stored", published.rpmLimit === 2, String(published.rpmLimit));
+  check("a combo's TPM ceiling is stored", published.tpmLimit === 100, String(published.tpmLimit));
+
+  // The portal catalogue carries them too, so a user sees the caps before
+  // hitting one.
+  const portalCatalog = await (await portalReq("/catalog", {}, userToken)).json();
+  const rateEntry = portalCatalog.find((c: any) => c.comboName === "ratecombo");
+  check(
+    "the user-facing catalogue exposes the combo's rate ceilings",
+    rateEntry?.rpmLimit === 2 && rateEntry?.tpmLimit === 100,
+    JSON.stringify(rateEntry && { rpm: rateEntry.rpmLimit, tpm: rateEntry.tpmLimit })
+  );
+
+  const entry = userRepos.getCatalogEntry("ratecombo")!;
+  userRepos.resetComboLimitCounters();
+
+  // RPM: the third call in the window is refused; two pass.
+  const ok = (k: string) => userRepos.checkComboLimits(entry, k, 1, null);
+  check("a combo's first two requests in a window pass", ok("keyA") === null && ok("keyA") === null);
+  const third = ok("keyA");
+  check("the third is refused by the combo's RPM ceiling", third?.kind === "rpm", JSON.stringify(third));
+  check("...and carries a Retry-After", (third?.retryAfter ?? 0) > 0, String(third?.retryAfter));
+  // RPM is per key: a different key has its own budget.
+  check("a different key is not refused by another key's RPM use", ok("keyB") === null);
+
+  // TPM: charged by token count, shared across keys.
+  userRepos.resetComboLimitCounters();
+  check("a small request fits the token budget", userRepos.checkComboLimits(entry, "keyA", 60, null) === null);
+  const overTokens = userRepos.checkComboLimits(entry, "keyB", 60, null);
+  check("a request that exceeds the token budget is refused", overTokens?.kind === "tpm", JSON.stringify(overTokens));
+
+  // 0 = no combo-specific RPM, so the platform default applies; a null default
+  // means unlimited.
+  const zero = userRepos.getCatalogEntry("ratecombo")!;
+  zero.rpmLimit = 0;
+  userRepos.resetComboLimitCounters();
+  let unlimited = true;
+  for (let i = 0; i < 20; i++) if (userRepos.checkComboLimits(zero, "keyC", 0, null) !== null) unlimited = false;
+  check("a 0 RPM ceiling with no platform default is unlimited", unlimited);
+  userRepos.resetComboLimitCounters();
+  const withDefault = userRepos.checkComboLimits({ ...zero, tpmLimit: 0 }, "keyD", 0, 3);
+  check("a 0 RPM ceiling falls back to the platform default", withDefault === null);
+  userRepos.checkComboLimits({ ...zero, tpmLimit: 0 }, "keyD", 0, 3);
+  userRepos.checkComboLimits({ ...zero, tpmLimit: 0 }, "keyD", 0, 3);
+  check("the platform default still refuses past its limit", userRepos.checkComboLimits({ ...zero, tpmLimit: 0 }, "keyD", 0, 3)?.kind === "rpm");
+
+  // Clearing the ceilings back to 0.
+  const cleared = await (await adminReq("/catalog/ratecombo", { method: "PUT", body: JSON.stringify({ rpmLimit: 0, tpmLimit: 0 }) })).json();
+  check("clearing the ceilings stores 0", cleared.rpmLimit === 0 && cleared.tpmLimit === 0);
+
+  // Through the real gateway: the ceiling is charged before the upstream, so it
+  // refuses even when the combo has no healthy connection (the 503 a test env
+  // without a real provider gives). That ordering is the point — placed after
+  // resolution, the limit was bypassed whenever resolution failed first.
+  await adminReq("/catalog/ratecombo", { method: "PUT", body: JSON.stringify({ rpmLimit: 1 }) });
+  userRepos.resetComboLimitCounters();
+  const gatewayKey: string = (await (await portalReq(
+    "/keys",
+    { method: "POST", body: JSON.stringify({ label: "rl-gw", allowedCombos: ["ratecombo"] }) },
+    userToken
+  )).json()).key;
+  const callGateway = () =>
+    app.request("/v1/chat/completions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${gatewayKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "@ratecombo", messages: [{ role: "user", content: "hi" }] }),
+    });
+  const first = await callGateway();
+  const second = await callGateway();
+  check("the first request passes the combo's RPM ceiling", first.status !== 429, `got ${first.status}`);
+  check("the next is a 429 from the combo's RPM ceiling", second.status === 429, `got ${second.status}`);
+  check("...and carries a Retry-After", Boolean(second.headers.get("Retry-After")), String(second.headers.get("Retry-After")));
+
+  userRepos.resetComboLimitCounters();
+  await adminReq("/catalog/ratecombo", { method: "DELETE" });
+  await adminReq("/combos/ratecombo", { method: "DELETE" });
 }
 
 // An empty scope on a portal key means "all public models" (NOT all models).

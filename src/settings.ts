@@ -191,7 +191,7 @@ export const SETTING_DEFS: SettingDef[] = [
   {
     key: "defaultUserRpmLimit",
     label: "Default requests per minute",
-    help: "Per-minute request cap applied automatically to API keys users create themselves, so one user cannot flood the shared upstream accounts. 0 means no default limit. Admins can still set a different cap on any individual key.",
+    help: "Per-minute request cap applied automatically to API keys users create themselves, so one user cannot flood the shared upstream accounts. 0 means no default limit. Admins can still set a different cap on any individual key, and a published combo with no RPM limit of its own falls back to this value.",
     type: "number",
     default: 60,
     min: 0,

@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { getDb } from "./db.js";
 import { getApiKeyById, setChargeUsageHook, addApiKeySpend } from "./repos.js";
+import { RateLimiter } from "../net/rateLimiter.js";
 import { resolvedReferral, getSettings } from "../settings.js";
 import type {
   User,
@@ -771,6 +772,10 @@ function rowToCatalog(row: any): CatalogEntry {
     idleTimeoutSecs: row.idleTimeoutSecs ?? 60,
     activeTimeSecs: row.activeTimeSecs ?? 0,
     lastBudgetTickAt: row.lastBudgetTickAt ?? null,
+    // 0 (the column default) is "no combo-specific limit": the platform default
+    // applies. Never null — a missing ceiling is a number, not an absence.
+    rpmLimit: Number(row.rpmLimit) || 0,
+    tpmLimit: Number(row.tpmLimit) || 0,
     enabled: row.enabled === 1,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -792,6 +797,79 @@ export function getPublishedCatalog(): CatalogEntry[] {
   return getAllCatalog().filter((e) => e.enabled && e.visibility === "public");
 }
 
+// ────────────────────────────────────────────────────────────────────────────────
+// Per-combo rate ceilings
+// ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Per-combo rate counters, fixed 60s windows.
+ *
+ * RPM is keyed by `<combo>|<apiKeyId>`: the ceiling protects the combo from one
+ * app without letting that app's burst starve another, so each key gets its own
+ * bucket within the combo. TPM is keyed by combo alone — tokens are the shared
+ * upstream resource the limit exists to protect, so it is one budget for every
+ * caller.
+ *
+ * Separate from a key's own RPM limiter so the two independent policies never
+ * consume each other's budget.
+ */
+const comboRpmLimiter = new RateLimiter({ max: 1, windowMs: 60_000, enabled: true });
+const comboTpmLimiter = new RateLimiter({ max: 1, windowMs: 60_000, enabled: true });
+
+/**
+ * Charge one request against a combo's ceilings, before it is sent upstream.
+ *
+ * Returns null to proceed, or a refusal the gateway turns into a 429. The combo's
+ * own RPM wins; otherwise `rpmFallback` (the platform default a self-service key
+ * is created with) applies, so a combo that sets 0 is still governed by the
+ * default. TPM has no fallback — it is a per-combo opt-in.
+ *
+ * RPM is charged per request. TPM is charged with `estimatedTokens` (the request
+ * body is the only size known before the response), which refuses a large prompt
+ * early instead of after it has spent the upstream quota.
+ */
+export function checkComboLimits(
+  combo: CatalogEntry,
+  apiKeyId: string | null,
+  estimatedTokens: number,
+  rpmFallback: number | null
+): { kind: "rpm" | "tpm"; message: string; retryAfter: number } | null {
+  const rpm = combo.rpmLimit > 0 ? combo.rpmLimit : rpmFallback;
+  if (rpm && rpm > 0) {
+    const bucket = comboRpmLimiter.checkWithLimit(`${combo.comboName}|${apiKeyId ?? "anon"}`, rpm);
+    if (!bucket.allowed) {
+      return {
+        kind: "rpm",
+        message:
+          `Too many requests to @${combo.comboName}: its limit is ${rpm}/min. ` +
+          `Slow down and retry in ${bucket.retryAfter}s.`,
+        retryAfter: bucket.retryAfter,
+      };
+    }
+  }
+
+  if (combo.tpmLimit > 0) {
+    const bucket = comboTpmLimiter.checkWeighted(combo.comboName, combo.tpmLimit, Math.max(0, estimatedTokens));
+    if (!bucket.allowed) {
+      return {
+        kind: "tpm",
+        message:
+          `Token rate limit reached for @${combo.comboName}: its limit is ` +
+          `${combo.tpmLimit.toLocaleString()} tokens/min. Retry in ${bucket.retryAfter}s.`,
+        retryAfter: bucket.retryAfter,
+      };
+    }
+  }
+
+  return null;
+}
+
+/** Reset every per-combo counter (tests only). */
+export function resetComboLimitCounters(): void {
+  comboRpmLimiter.reset();
+  comboTpmLimiter.reset();
+}
+
 export interface CatalogInput {
   title?: string;
   description?: string;
@@ -809,12 +887,29 @@ export interface CatalogInput {
   timeBudgetSecs?: number | null;
   /** Idle-tail window per request, seconds. `undefined` keeps the stored value. */
   idleTimeoutSecs?: number;
+  /**
+   * Per-combo RPM / TPM ceilings. `undefined` keeps the stored value; 0 means
+   * "use the platform default" (unlimited for TPM, the default key RPM for RPM).
+   */
+  rpmLimit?: number;
+  tpmLimit?: number;
   enabled?: boolean;
 }
 
 function clampMicros(value: unknown): number {
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.round(num);
+}
+
+/**
+ * A per-combo rate ceiling: a whole non-negative number, where 0 means "no
+ * combo-specific limit" (the platform default applies). Anything unparseable or
+ * negative collapses to 0 rather than to a limit that would block everything.
+ */
+function rateCeiling(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
   return Math.round(num);
 }
 
@@ -872,6 +967,11 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
     // carried over untouched.
     activeTimeSecs: existing?.activeTimeSecs ?? 0,
     lastBudgetTickAt: existing?.lastBudgetTickAt ?? null,
+    // A rate ceiling is a whole positive count; 0 or a non-number falls back to
+    // "no combo-specific limit" rather than a limit of zero (which would block
+    // every request).
+    rpmLimit: rateCeiling(input.rpmLimit ?? existing?.rpmLimit ?? 0),
+    tpmLimit: rateCeiling(input.tpmLimit ?? existing?.tpmLimit ?? 0),
     enabled: input.enabled ?? existing?.enabled ?? true,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -883,8 +983,9 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
       priceInputPerMTokensMicros, priceOutputPerMTokensMicros,
       priceCacheReadPerMTokensMicros, priceCacheWritePerMTokensMicros,
       timeBudgetSecs, idleTimeoutSecs, activeTimeSecs, lastBudgetTickAt,
+      rpmLimit, tpmLimit,
       enabled, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(comboName) DO UPDATE SET
       title = excluded.title,
       description = excluded.description,
@@ -898,6 +999,8 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
       idleTimeoutSecs = excluded.idleTimeoutSecs,
       activeTimeSecs = excluded.activeTimeSecs,
       lastBudgetTickAt = excluded.lastBudgetTickAt,
+      rpmLimit = excluded.rpmLimit,
+      tpmLimit = excluded.tpmLimit,
       enabled = excluded.enabled,
       updatedAt = excluded.updatedAt
   `).run(
@@ -914,6 +1017,8 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
     entry.idleTimeoutSecs,
     entry.activeTimeSecs,
     entry.lastBudgetTickAt,
+    entry.rpmLimit,
+    entry.tpmLimit,
     entry.enabled ? 1 : 0,
     entry.createdAt,
     entry.updatedAt

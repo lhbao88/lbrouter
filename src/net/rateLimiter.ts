@@ -87,6 +87,44 @@ export class RateLimiter {
     return { allowed: true, retryAfter: 0 };
   }
 
+  /**
+   * Like {@link checkWithLimit}, but each call may charge more than one unit —
+   * a token-per-minute cap charges a request's token count, not "1".
+   *
+   * `cost` is refused when it would push the window past `max`, but the charge
+   * itself is applied *before* the check on the first call of a window (a single
+   * oversized request is admitted and then closes the window), and the window's
+   * count is advanced by `cost` on every admitted request. A request larger than
+   * `max` on its own is therefore admitted once and refused for the rest of the
+   * window, which is the intended "one big request is fine, a stream of them is
+   * not" behaviour rather than an always-refuse deadlock.
+   */
+  checkWeighted(key: string, max: number, cost: number, now = Date.now()): RateLimitResult {
+    if (this.opts.enabled === false) return { allowed: true, retryAfter: 0 };
+    const weight = Math.max(0, Math.round(cost));
+
+    if (now - this.lastSweep > this.opts.windowMs) {
+      this.lastSweep = now;
+      for (const [k, w] of this.windows) {
+        if (now - w.start >= this.opts.windowMs) this.windows.delete(k);
+      }
+    }
+
+    const current = this.windows.get(key);
+    if (!current || now - current.start >= this.opts.windowMs) {
+      this.windows.set(key, { start: now, count: weight });
+      return { allowed: true, retryAfter: 0 };
+    }
+
+    if (current.count + weight > max) {
+      const retryAfter = Math.max(1, Math.ceil((current.start + this.opts.windowMs - now) / 1000));
+      return { allowed: false, retryAfter };
+    }
+
+    current.count += weight;
+    return { allowed: true, retryAfter: 0 };
+  }
+
   /** Test helper: forget all state. */
   reset(): void {
     this.windows.clear();

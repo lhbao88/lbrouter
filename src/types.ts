@@ -841,6 +841,18 @@ export interface CatalogEntry {
   activeTimeSecs: number;
   /** ISO timestamp of the last accrual tick, or null if none has run yet. */
   lastBudgetTickAt: string | null;
+  /**
+   * Requests-per-minute ceiling for this combo, or 0 for "use the platform
+   * default". A positive value limits each API key to that many requests to
+   * *this combo* per minute, independent of the key's own RPM cap.
+   */
+  rpmLimit: number;
+  /**
+   * Tokens-per-minute ceiling for this combo across all callers, or 0 for none.
+   * Tokens are the shared upstream resource, so this one is global to the combo
+   * rather than per key.
+   */
+  tpmLimit: number;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;

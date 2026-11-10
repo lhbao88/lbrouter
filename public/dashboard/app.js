@@ -3893,6 +3893,7 @@ function renderCatalog() {
         </div>
         ${e.description ? `<p class="muted">${Modal.escape(e.description)}</p>` : ""}
         <div class="muted" style="margin-top:.5rem">${price}</div>
+        ${catalogLimitLine(e)}
         ${catalogBudgetLine(e)}
       </div>`;
     })
@@ -3918,6 +3919,24 @@ function catalogBudgetLine(e) {
       <div class="catalog-budget-bar"><i style="width:${pct}%"></i></div>
       <div class="muted" style="font-size:12px;margin-top:.3rem">${label}</div>
     </div>`;
+}
+
+/**
+ * The rate ceilings of one published combo, as a short caption.
+ *
+ * 0 is not worth a line of its own — it means "no combo-specific limit", which
+ * is the default for every combo — so the caption is only drawn when at least
+ * one ceiling is set. A ceiling left at 0 while the other is set is named so the
+ * operator can see which is which at a glance.
+ */
+function catalogLimitLine(e) {
+  const rpm = e.rpmLimit || 0;
+  const tpm = e.tpmLimit || 0;
+  if (!rpm && !tpm) return "";
+  const parts = [];
+  if (rpm) parts.push(`${rpm.toLocaleString()} req/min per key`);
+  if (tpm) parts.push(`${tpm.toLocaleString()} tokens/min total`);
+  return `<div class="muted" style="margin-top:.4rem;font-size:12px">Rate limits: ${parts.join(" · ")}</div>`;
 }
 
 async function resetBudget(comboName) {
@@ -4017,6 +4036,23 @@ function catalogFields({ comboOptions, entry }) {
       label: "Request idle window (minutes)",
       value: entry && entry.idleTimeoutMins !== undefined ? entry.idleTimeoutMins : 1,
       min: 0, step: "0.5", placeholder: "default: 1",
+    },
+    // Per-combo rate ceilings. 0 is the default and means "no combo-specific
+    // limit": RPM then falls back to the platform's default requests/minute,
+    // and TPM is unlimited. A positive number overrides for this combo alone.
+    {
+      type: "number", name: "rpmLimit",
+      label: "Requests per minute (this combo)",
+      value: entry && entry.rpmLimit ? entry.rpmLimit : 0,
+      min: 0, step: "1", placeholder: "0: use the default RPM",
+      hint: "Per API key. 0 means no combo-specific cap — the platform's default requests-per-minute (Settings → User portal) applies.",
+    },
+    {
+      type: "number", name: "tpmLimit",
+      label: "Tokens per minute (this combo)",
+      value: entry && entry.tpmLimit ? entry.tpmLimit : 0,
+      min: 0, step: "1", placeholder: "0: unlimited",
+      hint: "Across all callers of this combo. 0 means unlimited. Counted from the request's estimated prompt size.",
     }
   );
   return fields;
@@ -4076,6 +4112,10 @@ async function saveCatalog(comboName, values) {
         values.idleTimeoutMins === "" || values.idleTimeoutMins === undefined
           ? undefined
           : Number(values.idleTimeoutMins) || 1,
+      // A blank or 0 ceiling is "no combo-specific limit" — sent as 0 so the
+      // server stores it as such rather than keeping a stale value.
+      rpmLimit: Number(values.rpmLimit) || 0,
+      tpmLimit: Number(values.tpmLimit) || 0,
     });
     Toast.ok(`@${comboName} published.`);
     await loadCatalog();

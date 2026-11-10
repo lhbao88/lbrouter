@@ -1902,6 +1902,10 @@ function catalogView(e: ReturnType<typeof getAllCatalog>[number]) {
     timeBudgetHours:
       e.timeBudgetSecs === null || e.timeBudgetSecs <= 0 ? null : Math.round((e.timeBudgetSecs / 3600) * 100) / 100,
     idleTimeoutMins: Math.round((e.idleTimeoutSecs / 60) * 100) / 100,
+    // 0 means "no combo-specific limit" (the platform default applies). Shown
+    // as-is so the form can round-trip the exact stored value.
+    rpmLimit: e.rpmLimit,
+    tpmLimit: e.tpmLimit,
     activeTimeSecs: e.activeTimeSecs,
     budgetRemainingPct:
       e.timeBudgetSecs && e.timeBudgetSecs > 0
@@ -1970,6 +1974,10 @@ admin.put("/catalog/:combo", async (c) => {
           : undefined,
     idleTimeoutSecs:
       data.idleTimeoutMins !== undefined ? Math.max(1, Math.round(Number(data.idleTimeoutMins) * 60)) : undefined,
+    // Per-combo rate ceilings. 0 (or a blank field) means "no combo-specific
+    // limit" — the platform default applies; a positive whole number caps it.
+    rpmLimit: data.rpmLimit !== undefined ? Math.max(0, Math.round(Number(data.rpmLimit) || 0)) : undefined,
+    tpmLimit: data.tpmLimit !== undefined ? Math.max(0, Math.round(Number(data.tpmLimit) || 0)) : undefined,
   });
   return c.json(catalogView(entry));
 });
