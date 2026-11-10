@@ -105,10 +105,46 @@ const EmailEditor = (() => {
         `<p style="${S.foot}">Bonus credit is applied automatically. One bonus per account during the campaign.</p>`,
     },
     {
-      // The promo change notice: one ended, three current. Written for existing
-      // users rather than sign-ups, and it states the survey limit plainly — a
-      // user who opens ten surveys and completes none must have been told why
-      // before they spent the time, or the next email they send is a complaint.
+      // The promo change notice, English. Most users are not Vietnamese speakers,
+      // so this is the default one an admin reaches for; the Vietnamese copy sits
+      // beside it for the local audience. One ended, three current — and it states
+      // the survey limit plainly: a user who opens ten surveys and completes none
+      // must have been told why before they spent the time, or the next email
+      // they send is a complaint.
+      id: "promo-change-en",
+      name: "Promo change notice (English)",
+      subject: "Your {{brand}} free tokens are changing",
+      html:
+        `<div style="${S.title}">A change to your free tokens</div>` +
+        `<div style="${S.lead}">You still get free tokens every day — but how you earn them has changed.</div>` +
+
+        `<div style="${S.callout}">` +
+          `<div style="font-weight:600;color:#eaeefb;margin-bottom:4px">The old offer has ended</div>` +
+          `<div>The <b>5,000,000 free tokens per day</b> promotion has ended. That allowance is no longer added to your account automatically.</div>` +
+        `</div>` +
+
+        `<h2 style="${S.h}">What is available now</h2>` +
+        `<table style="${S.table}">` +
+          `<tr><th style="${S.th}">1,000,000 free tokens every day</th><td style="${S.td}">Added to your daily allowance automatically. Nothing to do.</td></tr>` +
+          `<tr><th style="${S.th}">100% bonus on every top-up</th><td style="${S.td}">Pay $1 and get $2 of credit. Applies to every top-up.</td></tr>` +
+          `<tr><th style="${S.th}">Earn by completing surveys — up to 10,000,000 tokens a day</th><td style="${S.td}">Open the <b>Earn tokens</b> menu, complete a survey, and the tokens are credited automatically.</td></tr>` +
+        `</table>` +
+
+        `<h2 style="${S.h}">About surveys — please read</h2>` +
+        `<p style="${S.p}">Not every account can complete every survey. Each survey targets <b>a specific audience</b> — age, gender, region, habits, or the products you already use.</p>` +
+        `<p style="${S.p}">When you open a survey, you will be asked a few questions to check whether you fit that audience. If <b>your details do not match</b>, the survey ends and you <b>receive no tokens</b> for that task — even if you have already spent time answering.</p>` +
+        `<div style="${S.callout}">` +
+          `<div style="font-weight:600;color:#eaeefb;margin-bottom:6px">This is normal, not a fault</div>` +
+          `<div>It is how every survey platform works. Try another one — new surveys for different audiences appear every day.</div>` +
+        `</div>` +
+        `<p style="${S.p}"><b>Tips:</b> start with short surveys (1–3 minutes) so a mismatch costs you little time, and keep your account details accurate to improve your chances of qualifying.</p>` +
+
+        `<hr style="${S.hr}">` +
+        `<p style="margin:0 0 14px"><a href="{{portal}}" style="${S.btn}">Open the rewards page</a></p>` +
+        `<p style="${S.foot}">You are receiving this because you have a {{brand}} account. Questions? Just reply to this email.</p>`,
+    },
+    {
+      // Vietnamese copy of the notice above (see the comment on that entry).
       id: "promo-change",
       name: "Thông báo thay đổi khuyến mãi",
       subject: "Khuyến mãi mới tại {{brand}}",
