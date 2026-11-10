@@ -25,6 +25,7 @@ import {
   deleteCombo,
   getUsageLogs,
   getUsageSummary,
+  getAccountsForIp,
   getComboActivity,
   clearUsageLogs,
 } from "../store/repos.js";
@@ -1826,6 +1827,17 @@ admin.get("/usage", (c) => {
 
 admin.get("/usage/summary", (c) => {
   return c.json(getUsageSummary(positiveQuery(c.req.query("hours"), 24 * 7, 24 * 90)));
+});
+
+/**
+ * The accounts behind one client IP, for the "Shared IPs" drill-down. Same
+ * window selector as the summary, so the counts line up with the row clicked.
+ * The IP is taken from the path; an invalid one just returns an empty list.
+ */
+admin.get("/usage/ip/:ip", (c) => {
+  const ip = c.req.param("ip");
+  const hours = positiveQuery(c.req.query("hours"), 24 * 7, 24 * 90);
+  return c.json({ ip, accounts: getAccountsForIp(ip, hours) });
 });
 
 admin.delete("/usage", (c) => c.json({ deleted: clearUsageLogs() }));

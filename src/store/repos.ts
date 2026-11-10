@@ -2,6 +2,7 @@ import { getDb } from "./db.js";
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from "node:crypto";
 import { RateLimiter } from "../net/rateLimiter.js";
 import { isCloudflareIp } from "../net/cloudflareRanges.js";
+import { isDisposableEmail } from "../auth/disposableEmail.js";
 import { config } from "../config.js";
 import { DEFAULT_CONNECTION_STATS, DEFAULT_COMBO_STATS } from "../types.js";
 import type {
@@ -1484,6 +1485,75 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
 export function clearUsageLogs(): number {
   const db = getDb();
   return db.prepare("DELETE FROM usage").run().changes;
+}
+
+/**
+ * The accounts that made requests from one client IP in the window, for the
+ * "Shared IPs" drill-down: clicking an address shows *who* is behind it.
+ *
+ * Same shape the summary's `byUser` rows carry (id, email, name, usage), plus
+ * each account's current `disabled`/`disposable` state so the operator can act
+ * straight from the list. Ordered by request count so the busiest account — the
+ * one worth suspending first — is at the top.
+ */
+export function getAccountsForIp(
+  ip: string,
+  sinceHours = 24 * 7
+): Array<{
+  userId: string;
+  email: string | null;
+  displayName: string | null;
+  disabled: boolean;
+  disposable: boolean;
+  requests: number;
+  failures: number;
+  promptTokens: number;
+  completionTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  keyCount: number;
+  lastSeen: string | null;
+  firstSeen: string | null;
+}> {
+  const db = getDb();
+  const hours = Number.isFinite(sinceHours) && sinceHours > 0 ? sinceHours : 24 * 7;
+  const since = new Date(Date.now() - hours * 3600_000).toISOString();
+  return (db
+    .prepare(`
+      SELECT k.userId AS userId, usr.email AS email, usr.displayName AS displayName,
+        usr.disabled AS disabled,
+        COUNT(*) AS requests,
+        SUM(CASE WHEN u.status BETWEEN 200 AND 299 THEN 0 ELSE 1 END) AS failures,
+        COALESCE(SUM(u.promptTokens), 0) AS promptTokens,
+        COALESCE(SUM(u.completionTokens), 0) AS completionTokens,
+        COALESCE(SUM(u.cacheReadTokens), 0) AS cacheReadTokens,
+        COALESCE(SUM(u.cacheWriteTokens), 0) AS cacheWriteTokens,
+        COUNT(DISTINCT u.apiKeyId) AS keyCount,
+        MAX(u.ts) AS lastSeen,
+        MIN(u.ts) AS firstSeen
+      FROM usage u JOIN api_keys k ON k.id = u.apiKeyId
+      LEFT JOIN users usr ON usr.id = k.userId
+      WHERE u.clientIp = ? AND u.ts >= ? AND k.userId IS NOT NULL
+      GROUP BY k.userId ORDER BY requests DESC
+    `)
+    .all(ip, since) as any[]).map((r) => ({
+    userId: r.userId,
+    email: r.email ?? null,
+    displayName: r.displayName ?? null,
+    disabled: r.disabled === 1,
+    // Classified here too, so the drill-down can flag obvious throwaway accounts
+    // without the client needing its own copy of the blocklist.
+    disposable: r.email ? isDisposableEmail(r.email) : false,
+    requests: r.requests ?? 0,
+    failures: r.failures ?? 0,
+    promptTokens: r.promptTokens ?? 0,
+    completionTokens: r.completionTokens ?? 0,
+    cacheReadTokens: r.cacheReadTokens ?? 0,
+    cacheWriteTokens: r.cacheWriteTokens ?? 0,
+    keyCount: r.keyCount ?? 0,
+    lastSeen: r.lastSeen ?? null,
+    firstSeen: r.firstSeen ?? null,
+  }));
 }
 
 /**

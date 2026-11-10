@@ -796,6 +796,18 @@ select { cursor: pointer; appearance: none;
 .breakdown-bar i.fail { background: var(--err); }
 .breakdown-empty { color: var(--text-faint); font-size: 12px; }
 
+/* Shared-IP drill-down: click a row to reveal the accounts behind the address. */
+.breakdown-row-click .breakdown-head { cursor: pointer; border-radius: var(--radius); }
+.breakdown-row-click .breakdown-head:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.ip-expand { color: var(--text-faint); font-size: 11px; }
+.ip-accounts { margin: 8px 0 2px 2px; padding-left: 10px; border-left: 2px solid var(--border); display: grid; gap: 8px; }
+.ip-accounts-empty { color: var(--text-faint); font-size: 12px; }
+.ip-account-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ip-account-name { color: var(--text); font-weight: 600; font-size: 13px; }
+.ip-account-mail { color: var(--text-faint); font-size: 12px; }
+.ip-account-meta { color: var(--text-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ip-account-state { color: var(--warn); font-size: 12px; }
+
 table.log {
   width: 100%;
   border-collapse: collapse;

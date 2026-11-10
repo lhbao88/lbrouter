@@ -1444,6 +1444,15 @@ check(
     !(summary.sharedIps || []).some((s: any) => s.ip === "198.51.100.9")
   );
 
+  // Drill-down: the accounts behind a shared IP, so the operator sees *who*.
+  const drill = await (await req("/api/usage/ip/203.0.113.7?hours=24")).json();
+  const ids = (drill.accounts || []).map((a: any) => a.userId).sort();
+  check("the IP drill-down lists both accounts", ids.length === 2, JSON.stringify(ids));
+  check("...naming each account's email", drill.accounts.every((a: any) => a.email), JSON.stringify(drill.accounts));
+  check("...with the owner's disabled state", drill.accounts.every((a: any) => typeof a.disabled === "boolean"));
+  const emptyDrill = await (await req("/api/usage/ip/198.51.100.9?hours=24")).json();
+  check("an unshared IP drills down to its single account", emptyDrill.accounts.length === 1, JSON.stringify(emptyDrill.accounts));
+
   for (const k of [aliceKey, bobKey]) repos.deleteApiKey(k.id);
 }
 

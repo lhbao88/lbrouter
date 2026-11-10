@@ -3768,11 +3768,12 @@ function sharedIpCard(rows) {
       .slice(0, 8)
       .map(
         (r) => `
-      <div class="breakdown-row">
-        <div class="breakdown-head">
-          <span class="breakdown-name mono ${cls}" title="${Modal.escape(r.ip)}">${Modal.escape(r.ip)}</span>
+      <div class="breakdown-row breakdown-row-click" data-ip="${Modal.escape(r.ip)}">
+        <div class="breakdown-head" onclick="toggleIpAccounts(this.closest('.breakdown-row'), '${Modal.escape(r.ip)}')" role="button" tabindex="0" title="Show the accounts behind this IP">
+          <span class="breakdown-name mono ${cls}">${Modal.escape(r.ip)} <span class="ip-expand" aria-hidden="true">▸</span></span>
           <span class="breakdown-num">${r.accounts} accounts · ${(r.requests || 0).toLocaleString()} req</span>
         </div>
+        <div class="ip-accounts" hidden></div>
       </div>`
       )
       .join("");
@@ -3789,6 +3790,64 @@ function sharedIpCard(rows) {
     `<div class="breakdown"><h4>Shared IPs</h4>${directBody}</div>` +
     (proxyBody ? `<div class="breakdown"><h4>Proxy / VPN IPs</h4>${proxyBody}</div>` : "")
   );
+}
+
+/**
+ * Expand a Shared-IP row to list the accounts behind it, fetched on demand.
+ *
+ * The summary only knows *how many* accounts share an address; this loads
+ * *which* ones, with each account's email, request count and state, plus a
+ * per-row Disable button so the operator can act without leaving the panel. The
+ * window matches the Usage tab's own selector, so the list lines up with the
+ * counts above it.
+ */
+async function toggleIpAccounts(row, ip) {
+  const box = row.querySelector(".ip-accounts");
+  const arrow = row.querySelector(".ip-expand");
+  if (!box) return;
+  // Collapse if already open.
+  if (!box.hidden) {
+    box.hidden = true;
+    if (arrow) arrow.textContent = "▸";
+    return;
+  }
+  box.hidden = false;
+  if (arrow) arrow.textContent = "▾";
+  if (box.dataset.loaded === "1") return;
+  box.innerHTML = `<div class="ip-accounts-empty">Loading…</div>`;
+  const hours = document.getElementById("usageRange")?.value || "168";
+  try {
+    const { accounts } = await apiGet(`/usage/ip/${encodeURIComponent(ip)}?hours=${hours}`);
+    box.dataset.loaded = "1";
+    if (!accounts || !accounts.length) {
+      box.innerHTML = `<div class="ip-accounts-empty">No accounts in this window.</div>`;
+      return;
+    }
+    box.innerHTML = accounts
+      .map((a) => {
+        const name = a.displayName || a.email || a.userId;
+        const badges = [
+          a.disabled ? '<span class="badge badge-warn">disabled</span>' : "",
+          a.disposable ? '<span class="badge badge-err" title="Disposable/throwaway address">disposable</span>' : "",
+        ].join(" ");
+        return `
+        <div class="ip-account-row">
+          <div class="ip-account-id">
+            <span class="ip-account-name">${Modal.escape(name)}</span> ${badges}
+            <div class="ip-account-mail">${Modal.escape(a.email || "no email")}</div>
+          </div>
+          <div class="ip-account-meta">${a.requests.toLocaleString()} req · ${a.keyCount} key${a.keyCount === 1 ? "" : "s"}</div>
+          ${
+            a.disabled
+              ? '<span class="ip-account-state">suspended</span>'
+              : `<button class="btn btn-sm btn-secondary" onclick="event.stopPropagation();bulkDisableUsers(['${Modal.escape(a.userId)}'])">Disable</button>`
+          }
+        </div>`;
+      })
+      .join("");
+  } catch (error) {
+    box.innerHTML = `<div class="ip-accounts-empty">Could not load: ${Modal.escape(error.message)}</div>`;
+  }
 }
 
 /** Requests per day over the selected window. */
