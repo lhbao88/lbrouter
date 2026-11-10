@@ -75,16 +75,25 @@ export async function sendTest(to: string): Promise<{ ok: true } | { ok: false; 
 /**
  * Send one admin-composed message to a list of recipients.
  *
- * The body is plain text the admin typed; it is escaped and rendered into the
- * same branded HTML shell as every other mail, with newlines kept. Sends are
- * sequential (one connection reused per address would be nicer, but keeping it
- * simple avoids a half-open relay), each wrapped so one bad address does not
- * abort the run. Returns per-recipient success so the admin sees who it reached.
+ * Two body formats share this path. Plain text (`html: false`, the default) is
+ * escaped and rendered into the branded shell with newlines kept. Rich HTML
+ * (`html: true`, from the dashboard's composer) is inserted as-is — the admin
+ * built it and the composer already produces email-safe markup — but it still
+ * goes through {@link sanitizeBroadcastHtml}, because a compromised admin
+ * session must not be able to put a `<script>` into mail served by the relay's
+ * reputation. Rich bodies carry their own heading, so the shell's subject line
+ * is left out rather than repeating the subject at the top of the card.
+ *
+ * Sends are sequential (one connection reused per address would be nicer, but
+ * keeping it simple avoids a half-open relay), each wrapped so one bad address
+ * does not abort the run. Returns per-recipient success so the admin sees who
+ * it reached.
  */
 export async function sendBroadcast(
   recipients: string[],
   subject: string,
-  body: string
+  body: string,
+  opts: { html?: boolean } = {}
 ): Promise<{ sent: number; failed: string[] }> {
   const smtp = resolvedSmtp();
   if (!smtp.configured) return { sent: 0, failed: recipients };
@@ -93,13 +102,20 @@ export async function sendBroadcast(
     host: smtp.host, port: smtp.port, secure: smtp.secure, user: smtp.user, pass: smtp.pass,
   };
   const brand = brandName();
-  const html = layout(brand, subject, `<div>${escapeHtml(body).replace(/\n/g, "<br>")}</div>`);
+  // Sanitise once, then derive both parts from the cleaned markup: the text
+  // alternative is built from the same string, so a link the HTML part dropped
+  // cannot survive in the text part.
+  const rich = opts.html ? sanitizeBroadcastHtml(body) : "";
+  const html = opts.html
+    ? layout(brand, "", rich, { heading: false })
+    : layout(brand, subject, `<div>${escapeHtml(body).replace(/\n/g, "<br>")}</div>`);
+  const text = opts.html ? htmlToText(rich) : body;
 
   let sent = 0;
   const failed: string[] = [];
   for (const to of recipients) {
     try {
-      await sendMail(config, { from: smtp.from, to, subject, text: body, html });
+      await sendMail(config, { from: smtp.from, to, subject, text, html });
       sent++;
     } catch (error: any) {
       console.warn(`[mail] Broadcast to ${to} failed: ${error.message}`);
@@ -374,21 +390,118 @@ function codeBlock(code: string): string {
   return `<div style="font-family:ui-monospace,monospace;font-size:28px;font-weight:700;letter-spacing:6px;background:#0e1424;color:#35e0d8;border-radius:10px;padding:18px;text-align:center;margin:18px 0">${escapeHtml(code)}</div>`;
 }
 
-/** One dark, self-contained HTML shell matching the portal's look. */
-function layout(brand: string, heading: string, body: string): string {
+/**
+ * One dark, self-contained HTML shell matching the portal's look.
+ *
+ * `opts.heading === false` drops the `<h1>` — an admin-composed rich body
+ * carries its own title, and printing the subject above it would say it twice.
+ */
+function layout(
+  brand: string,
+  heading: string,
+  body: string,
+  opts: { heading?: boolean } = {}
+): string {
+  const showHeading = opts.heading !== false;
   return `<!doctype html><html><body style="margin:0;background:#0a0e1a;padding:32px 16px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif">
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
     <table role="presentation" width="480" cellpadding="0" cellspacing="0" style="max-width:480px;background:#131a2e;border:1px solid #26314f;border-radius:16px;overflow:hidden">
-      <tr><td style="padding:28px 28px 8px">
+      <tr><td style="padding:28px 28px ${showHeading ? "8px" : "4px"}">
         <div style="font-weight:800;font-size:18px;color:#eaeefb">${escapeHtml(brand)}</div>
-        <h1 style="font-size:22px;color:#eaeefb;margin:18px 0 4px">${escapeHtml(heading)}</h1>
+        ${showHeading ? `<h1 style="font-size:22px;color:#eaeefb;margin:18px 0 4px">${escapeHtml(heading)}</h1>` : ""}
       </td></tr>
       <tr><td style="padding:0 28px 28px;color:#9aa6c8;font-size:15px;line-height:1.6">
-        <style>a.btn{display:inline-block;background:#35e0d8;color:#04201f;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:9px;margin:4px 0}.muted{color:#67739a;font-size:13px}blockquote{border-left:3px solid #26314f;margin:12px 0;padding:4px 14px;color:#9aa6c8}</style>
+        <style>
+          a.btn{display:inline-block;background:#35e0d8;color:#04201f;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:9px;margin:4px 0}
+          .muted{color:#67739a;font-size:13px}
+          blockquote{border-left:3px solid #26314f;margin:12px 0;padding:4px 14px;color:#9aa6c8}
+          .email-title{font-size:22px;font-weight:700;color:#eaeefb;margin:0 0 6px;line-height:1.3}
+          .email-lead{color:#9aa6c8;font-size:15px;margin:0 0 18px}
+          .email-h{font-size:16px;font-weight:600;color:#eaeefb;margin:22px 0 8px}
+          .email-p{margin:0 0 14px;color:#c3cbe4}
+          .email-divider{border:0;border-top:1px solid #26314f;margin:22px 0}
+          .email-btn{display:inline-block;background:#35e0d8;color:#04201f;text-decoration:none;font-weight:600;padding:12px 22px;border-radius:9px;margin:6px 0}
+          .email-btn.secondary{background:transparent;color:#35e0d8;border:1px solid #35e0d8}
+          .email-callout{background:#0e1424;border:1px solid #26314f;border-radius:10px;padding:14px 16px;margin:16px 0;color:#c3cbe4;font-size:14px}
+          .email-callout.accent{border-color:#35e0d8}
+          .email-table{width:100%;border-collapse:collapse;margin:16px 0;font-size:14px}
+          .email-table th,.email-table td{text-align:left;padding:9px 12px;border-bottom:1px solid #26314f;color:#c3cbe4}
+          .email-table th{color:#eaeefb;font-weight:600;background:#0e1424}
+          .email-code{font-family:ui-monospace,monospace;font-size:26px;font-weight:700;letter-spacing:6px;background:#0e1424;color:#35e0d8;border-radius:10px;padding:18px;text-align:center;margin:18px 0}
+          .email-foot{color:#67739a;font-size:12.5px;margin-top:2px}
+          .email-list{margin:0 0 14px;padding-left:20px;color:#c3cbe4}
+          .email-list li{margin-bottom:6px}
+        </style>
         ${body}
       </td></tr>
     </table>
     <div style="color:#67739a;font-size:12px;margin-top:16px">Sent by ${escapeHtml(brand)}</div>
   </td></tr></table>
 </body></html>`;
+}
+
+/**
+ * Strip active content out of an admin-composed rich body before it is mailed.
+ *
+ * The composer produces a fixed vocabulary of markup, but the value still
+ * arrives over HTTP from a browser, so nothing here may be trusted: a session
+ * token is a credential like any other, and a smuggled `<script>` or an
+ * `onclick` would ride the relay's domain into every recipient's inbox and get
+ * it blocklisted. This is deliberately a deny-list of dangerous constructs
+ * rather than a full parser — a whitelist would need an HTML parser (no
+ * dependency here) and would silently drop the very styling that makes these
+ * templates worth using.
+ *
+ * Removed: script/style/iframe/object/embed/form/input/link/meta/base tags with
+ * their contents, every `on*` handler attribute, and `javascript:`/`data:`
+ * hrefs (data: is kept only for images, which the composer inlines).
+ */
+function sanitizeBroadcastHtml(html: string): string {
+  return html
+    // Whole dangerous elements, content included. Nested cases (a <script> with
+    // a </script> inside a string) are rare in composed mail; the non-greedy
+    // match is the right trade for a broadcast template.
+    .replace(/<(script|style|iframe|object|embed|form|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, "")
+    // Void-ish elements that carry no visible body but can load or submit.
+    .replace(/<(script|link|meta|base|input|textarea|select|button|frame|frameset)\b[^>]*>/gi, "")
+    // Inline event handlers (onclick=, onerror=, ...), quoted either way.
+    .replace(/\son[a-z-]+\s*=\s*"[^"]*"/gi, "")
+    .replace(/\son[a-z-]+\s*=\s*'[^']*'/gi, "")
+    .replace(/\son[a-z-]+\s*=\s*[^\s>]+/gi, "")
+    // A javascript: URL is script in an href/src; strip the attribute's value.
+    .replace(/\s(href|src|xlink:href)\s*=\s*(?:"|')\s*javascript:[^"']*(?:"|')/gi, "")
+    // data: is only acceptable for an inline image; anything else is a document.
+    .replace(/\s(href|src|xlink:href)\s*=\s*(?:"|')\s*data:(?!image\/)[^"']*(?:"|')/gi, "");
+}
+
+/**
+ * A plain-text alternative for a rich body — what a text-only client shows.
+ *
+ * mail sends both parts, and a text/plain part that is angles-and-tags soup is
+ * both ugly and a strong spam signal. This is a small, dumb converter: block
+ * tags become breaks, links keep their text (and their URL in parentheses when
+ * it differs), everything else is unescaped and collapsed. It is not a
+ * renderer and does not try to be.
+ */
+function htmlToText(html: string): string {
+  return html
+    .replace(/<(script|style|head|title)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|h[1-6]|li|tr|table|blockquote|hr)\s*>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "• ")
+    .replace(/<h[1-6]\b[^>]*>/gi, "\n")
+    .replace(/<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href, label) => {
+      const text = label.replace(/<[^>]+>/g, "").trim();
+      return text && text !== href ? `${text} (${href})` : href;
+    })
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }

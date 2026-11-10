@@ -2612,6 +2612,10 @@ admin.post("/email/broadcast", async (c) => {
 
   const subject = String(data.subject ?? "").trim();
   const body = String(data.body ?? "").trim();
+  // The composer sends `body` as HTML when the admin used the rich editor and
+  // as plain text otherwise; `format` says which. Default is plain text so an
+  // older dashboard (or a direct API call) keeps the old escaped rendering.
+  const format = data.format === "html" ? "html" : "text";
   if (!subject) return c.json({ error: "A subject is required." }, 400);
   if (!body) return c.json({ error: "The message body is empty." }, 400);
 
@@ -2626,7 +2630,7 @@ admin.post("/email/broadcast", async (c) => {
   const emails = [...new Set(targets.map((u) => u.email!).filter(Boolean))];
   if (emails.length === 0) return c.json({ error: "None of the selected users has an email address." }, 400);
 
-  const result = await sendBroadcast(emails, subject, body);
+  const result = await sendBroadcast(emails, subject, body, { html: format === "html" });
   if (result.sent === 0) {
     return c.json({ error: "Nothing was sent. Check that SMTP is configured and the sender is verified." }, 400);
   }

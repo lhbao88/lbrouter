@@ -34,7 +34,9 @@ const Modal = (() => {
       overlay.className = "modal-overlay";
 
       const modal = document.createElement("div");
-      modal.className = "modal" + (opts.wide ? " modal-wide" : "");
+      // `wide` is true (620px) or "xl" (820px, for editors and tables).
+      modal.className =
+        "modal" + (opts.wide === "xl" ? " modal-xl" : opts.wide ? " modal-wide" : "");
       overlay.appendChild(modal);
 
       const cancelValue = "cancelValue" in opts ? opts.cancelValue : null;
@@ -354,6 +356,18 @@ const Modal = (() => {
       area.value = field.value || "";
       wrap.appendChild(area);
       read = () => area.value.trim();
+    } else if (field.type === "custom") {
+      /**
+       * A control the caller builds itself.
+       *
+       * `field.mount(wrap)` returns `{ read, focus }`; `read()` supplies the
+       * value the form collects. This keeps a widget too large to fit the field
+       * vocabulary — the rich email editor, say — out of this file while it
+       * still behaves like every other field to `validate` and `onSubmit`.
+       */
+      const api = field.mount(wrap) || {};
+      read = () => (api.read ? api.read() : undefined);
+      if (api.focus) wrap.focusControl = api.focus;
     } else {
       const input = document.createElement("input");
       input.type =

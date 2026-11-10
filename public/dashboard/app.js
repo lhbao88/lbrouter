@@ -4434,6 +4434,21 @@ async function composeEmail(preselectId) {
   }));
   const preselect = preselectId ? [preselectId] : [];
 
+  /**
+   * The portal's own address, for template buttons. `/meta` reports the API
+   * base (`https://host/v1`); the portal is one level up. Falling back to the
+   * page origin keeps the templates working when the API and dashboard are
+   * served from different hosts.
+   */
+  const portalUrl = (() => {
+    const base = state.meta?.baseUrl || "";
+    if (base) return base.replace(/\/v1\/?$/, "");
+    return window.location.origin;
+  })();
+
+  /** Set by the `body` field's mount; read again by the send below. */
+  let editor = null;
+
   const values = await Modal.form(
     "Email users",
     [
@@ -4458,9 +4473,35 @@ async function composeEmail(preselectId) {
         hidden: !preselectId, emptyText: "No users with an email.",
       },
       { name: "subject", label: "Subject", placeholder: "e.g. Scheduled maintenance" },
-      { type: "textarea", name: "body", label: "Message", rows: 7, placeholder: "Write your message. Plain text; line breaks are kept." },
+      {
+        type: "custom", name: "body", label: "Message",
+        mount(wrap) {
+          const host = document.createElement("div");
+          wrap.appendChild(host);
+          editor = EmailEditor.mount(host, {
+            brand: state.meta?.settings?.brandName || "lbrouter",
+            portal: portalUrl,
+            baseUrl: state.meta?.baseUrl || "",
+            placeholder: "Write your message, or start from a template above.",
+            // A template that ships its own subject fills the subject field,
+            // unless the admin has already typed one.
+            onTemplate(tpl, subject) {
+              if (!subject) return;
+              const subjectInput = wrap
+                .closest(".modal-body")
+                ?.querySelector('[data-field="subject"] input');
+              if (subjectInput && !subjectInput.value.trim()) subjectInput.value = subject;
+            },
+          });
+          return { read: () => editor.getHtml(), focus: () => editor.focus() };
+        },
+        hint:
+          `<span class="ec-hint">Formatting buttons, raw HTML and a preview sit right above the message. ` +
+          `Templates fill in <code>{{brand}}</code>, <code>{{portal}}</code> and <code>{{baseUrl}}</code>.</span>`,
+      },
     ],
     {
+      wide: "xl",
       submitLabel: "Send",
       // The recipients checklist only matters when "Selected" is chosen; hide it
       // for "Everyone" on first render.
@@ -4479,10 +4520,21 @@ async function composeEmail(preselectId) {
   );
   if (!values) return;
 
+  // Markup in the body means the admin styled it; a body of nothing but text
+  // keeps the server's plain-text path (escaped, newlines preserved). This is
+  // what lets the same composer send either kind without a mode switch.
+  const isHtml = /<[a-z][\s\S]*>/i.test(values.body);
+  const payload = {
+    subject: values.subject,
+    body: values.body,
+    format: isHtml ? "html" : "text",
+    ...(values.audience === "all" ? { recipients: "all" } : { userIds: values.userIds }),
+  };
+
   try {
-    const payload = values.audience === "all"
-      ? { recipients: "all", subject: values.subject, body: values.body }
-      : { userIds: values.userIds, subject: values.subject, body: values.body };
+    // A broadcast to hundreds of addresses is a slow request; say so rather
+    // than leaving the modal looking frozen after it closes.
+    Toast.show(`Sending to ${values.audience === "all" ? withEmail.length : values.userIds.length} recipient(s)…`);
     const res = await apiPost("/email/broadcast", payload);
     const failedNote = res.failed?.length ? ` (${res.failed.length} failed)` : "";
     Toast.ok(`Sent to ${res.sent} of ${res.total}${failedNote}.`);
