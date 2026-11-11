@@ -21,7 +21,9 @@ const state = {
   usersSelected: new Set(),
   // When set, disabled accounts are dropped from the table and the "All users"
   // count, so a large suspended set (a spam wave) stops crowding the list.
-  usersHideDisabled: false,
+  // On by default: a spam wave leaves hundreds of suspended rows that would
+  // otherwise bury the active accounts; "Disabled" still lists them on demand.
+  usersHideDisabled: true,
   combos: [],
   // Recent per-combo activity (sparkline + TPS), keyed by combo name. Fetched
   // alongside the combo list; empty until the first refresh returns.
