@@ -96,7 +96,15 @@ import {
   getAllRewardEvents,
   deleteUserEverywhere,
 } from "../store/userRepos.js";
-import { sendTest, sendTopupResolved, sendBroadcast, sendAccountDisabled, isEmailConfigured } from "../services/mailer.js";
+import {
+  sendTest,
+  sendTopupResolved,
+  startBroadcast,
+  getBroadcastJob,
+  removeBroadcastJob,
+  sendAccountDisabled,
+  isEmailConfigured,
+} from "../services/mailer.js";
 import { allPaymentProviders } from "../payments/index.js";
 import { webhookUrl } from "../payments/http.js";
 import { blockedEmailDomains, resolvedSmtp } from "../settings.js";
@@ -2641,12 +2649,43 @@ admin.post("/email/broadcast", async (c) => {
 
   const emails = [...new Set(targets.map((u) => u.email!).filter(Boolean))];
   if (emails.length === 0) return c.json({ error: "None of the selected users has an email address." }, 400);
-
-  const result = await sendBroadcast(emails, subject, body, { html: format === "html" });
-  if (result.sent === 0) {
+  // Fail before starting a job that would produce nothing. A misconfigured
+  // relay is an immediate, fixable error and belongs in the form, not in a
+  // background job the admin has to poll to find out about.
+  if (!isEmailConfigured()) {
     return c.json({ error: "Nothing was sent. Check that SMTP is configured and the sender is verified." }, 400);
   }
-  return c.json({ sent: result.sent, failed: result.failed, total: emails.length });
+
+  // Answer at once with a job id rather than holding the request open for the
+  // length of the run. A send opens a fresh SMTP connection per address, so 328
+  // recipients took ~85s — past the 60s a proxy gives an upstream before it
+  // replies with its own HTML error page, which the dashboard then tried to
+  // parse as JSON ("Unexpected token '<'"). The dashboard polls
+  // GET /email/broadcast/:jobId for progress.
+  const job = startBroadcast(emails, subject, body, { html: format === "html" });
+  return c.json({ jobId: job.id, total: job.total }, 202);
+});
+
+/**
+ * Progress of a background broadcast, for the dashboard to poll.
+ *
+ * A finished job is handed back once and then removed: the admin saw the
+ * result, so keeping it only leaks memory.
+ */
+admin.get("/email/broadcast/:jobId", (c) => {
+  const job = getBroadcastJob(c.req.param("jobId"));
+  if (!job) return c.json({ error: "No such broadcast, or it already finished." }, 404);
+  if (job.state !== "running") removeBroadcastJob(job.id);
+  return c.json({
+    state: job.state,
+    total: job.total,
+    sent: job.sent,
+    failed: job.failed,
+    subject: job.subject,
+    error: job.detail,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+  });
 });
 
 // ────────────────────────────────────────────────────────────────────────────────

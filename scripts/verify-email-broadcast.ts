@@ -107,13 +107,34 @@ const check = (label: string, cond: boolean, detail = "") => {
   else { fail++; console.log(`FAIL  ${label}${detail ? ` — ${detail}` : ""}`); }
 };
 
+/**
+ * POST a broadcast and, when it is accepted, wait for the background job to
+ * finish so the assertions can inspect what actually went out.
+ */
 async function broadcast(body: Record<string, unknown>) {
   const res = await app.request("/api/email/broadcast", {
     method: "POST",
     headers: { ...adminHeader, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  return { status: res.status, json: (await res.json().catch(() => ({}))) as any };
+  const json = (await res.json().catch(() => ({}))) as any;
+  if (res.status !== 202 || !json.jobId) return { status: res.status, json };
+
+  // The send is now asynchronous; poll the progress route the dashboard uses.
+  for (let i = 0; i < 400; i++) {
+    const poll = await app.request(`/api/email/broadcast/${json.jobId}`, {
+      headers: adminHeader,
+    });
+    const state = (await poll.json().catch(() => ({}))) as any;
+    if (state.state && state.state !== "running") {
+      return {
+        status: state.state === "error" ? 400 : 200,
+        json: { sent: state.sent, failed: state.failed, total: state.total, error: state.error },
+      };
+    }
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return { status: 408, json: { error: "broadcast job did not finish" } };
 }
 
 // ── Rich HTML: markup survives, script content does not ──

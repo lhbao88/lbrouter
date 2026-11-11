@@ -52,7 +52,36 @@ async function api(method, path, body) {
   }
 
   const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
+
+  /**
+   * A proxy that times out an upstream answers with its own HTML page, not our
+   * JSON. Parsing that threw the bare engine error ("Unexpected token '<',
+   * \"<html>…\" is not valid JSON"), which told the admin nothing about what
+   * actually happened. Detect a non-JSON body and say so in terms of the request
+   * — the common cause is a long-running call the proxy gave up on.
+   */
+  let data = null;
+  let parseError = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      parseError = text;
+    }
+  }
+
+  if (parseError !== null) {
+    if (!response.ok || /^\s*</.test(parseError)) {
+      const status = response.status;
+      throw new Error(
+        status >= 500 || /^\s*</.test(parseError)
+          ? `The server or its proxy did not answer in time (HTTP ${status}). ` +
+            `The action may still have completed — reload before retrying.`
+          : `The server sent an unreadable reply (HTTP ${status}).`
+      );
+    }
+    throw new Error("The server sent a reply the dashboard could not read.");
+  }
 
   if (!response.ok) throw new Error(data?.error || `HTTP ${response.status}`);
   return data;
@@ -4670,17 +4699,64 @@ async function composeEmail(preselectId) {
     ...(values.audience === "all" ? { recipients: "all" } : { userIds: values.userIds }),
   };
 
+  const recipientCount = values.audience === "all" ? withEmail.length : values.userIds.length;
+
   try {
-    // A broadcast to hundreds of addresses is a slow request; say so rather
-    // than leaving the modal looking frozen after it closes.
-    Toast.show(`Sending to ${values.audience === "all" ? withEmail.length : values.userIds.length} recipient(s)…`);
-    const res = await apiPost("/email/broadcast", payload);
-    const failedNote = res.failed?.length ? ` (${res.failed.length} failed)` : "";
-    Toast.ok(`Sent to ${res.sent} of ${res.total}${failedNote}.`);
+    // The route starts the send and answers with a job id, so the request
+    // returns in milliseconds instead of holding the connection open for the
+    // length of the run (a proxy would otherwise time it out and reply with an
+    // HTML error page the dashboard cannot parse).
+    const started = await apiPost("/email/broadcast", payload);
+    const result = await pollBroadcast(started.jobId, recipientCount);
+    if (result.state === "error") {
+      Modal.alert("Could not send", result.error || "Nothing was sent.");
+      return;
+    }
+    const failedNote = result.failed?.length ? ` (${result.failed.length} failed)` : "";
+    Toast.ok(`Sent to ${result.sent} of ${result.total}${failedNote}.`);
   } catch (error) {
     Modal.alert("Could not send", error.message);
   }
 }
+
+/**
+ * Follow a background broadcast to completion and resolve its final state.
+ *
+ * Polls quickly at first — a handful of recipients finish in about a second —
+ * then backs off so a 300-address run is not hundreds of requests. Gives up
+ * after ten minutes and reports what it last saw: the send itself may still be
+ * going, and the admin can check the mail log before retrying.
+ */
+async function pollBroadcast(jobId, recipientCount) {
+  const toast = Toast.show(`Sending to ${recipientCount} recipient(s)…`, "info", 10 * 60 * 1000);
+  const deadline = Date.now() + 10 * 60 * 1000;
+  let delay = 700;
+  try {
+    for (;;) {
+      await new Promise((r) => setTimeout(r, delay));
+      let status;
+      try {
+        status = await apiGet(`/email/broadcast/${jobId}`);
+      } catch (error) {
+        if (Date.now() > deadline) throw error;
+        delay = Math.min(delay * 1.5, 5000);
+        continue;
+      }
+      if (status.state !== "running") return status;
+      if (Date.now() > deadline) {
+        return {
+          ...status,
+          state: "error",
+          error: "The send is taking longer than expected — check the mail log before retrying.",
+        };
+      }
+      delay = Math.min(delay * 1.4, 5000);
+    }
+  } finally {
+    toast.remove();
+  }
+}
+
 
 async function topUpUser(userId) {
   const user = usersState.find((u) => u.id === userId);

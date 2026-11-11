@@ -512,21 +512,36 @@ const Modal = (() => {
 
 /** Small non-blocking notifications for successes and background failures. */
 const Toast = {
+  /**
+   * Show a toast and return a handle whose `remove()` takes it down early.
+   *
+   * Callers that raise a "in progress…" toast and then report the real outcome
+   * need to clear it themselves rather than wait out the timeout — otherwise the
+   * two messages sit on screen together. Returns a no-op handle when there is no
+   * toast host (a bare page), so `.remove()` never throws.
+   */
   show(message, kind = "info", ms = 4000) {
     const host = document.getElementById("toasts");
-    if (!host) return;
+    if (!host) return { remove() {} };
 
     const toast = document.createElement("div");
     toast.className = `toast ${kind}`;
     toast.textContent = message;
     host.appendChild(toast);
 
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       toast.style.opacity = "0";
       toast.style.transform = "translateX(16px)";
       toast.style.transition = "opacity 0.18s, transform 0.18s";
       setTimeout(() => toast.remove(), 200);
     }, ms);
+
+    return {
+      remove() {
+        clearTimeout(timer);
+        toast.remove();
+      },
+    };
   },
   ok(message) { Toast.show(message, "ok"); },
   err(message) { Toast.show(message, "err", 6000); },

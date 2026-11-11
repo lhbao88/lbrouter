@@ -11,6 +11,7 @@
  * fail a signup, so the caller decides what to do when {@link sendVerification}
  * or {@link sendPasswordReset} resolves false.
  */
+import { randomUUID } from "node:crypto";
 import { sendMail, type SmtpConfig } from "../net/smtp.js";
 import { resolvedSmtp, resolvedPublicUrl, brandName } from "../settings.js";
 
@@ -123,6 +124,111 @@ export async function sendBroadcast(
     }
   }
   return { sent, failed };
+}
+
+/**
+ * Permit a broadcast request to run past the proxy's patience, and report how
+ * many are left.
+ *
+ * `sendBroadcast` opens a fresh SMTP connection per address, so the wall time is
+ * roughly recipients × (connection + handshake + message). At 328 accounts on a
+ * real relay that was 85 seconds — longer than the 60-second default an
+ * OpenLiteSpeed / nginx / Cloudflare proxy gives an upstream before it answers
+ * the browser with its own HTML error page. The client then tried to parse
+ * `<html>…` as JSON and reported "Unexpected token '<'".
+ *
+ * Two fixes are needed and neither is sufficient alone:
+ *
+ *   - The route must not hold the request open for minutes. It now starts the
+ *     run, records progress, and answers at once with a job id; the dashboard
+ *     polls. See the job map below and `GET /email/broadcast/:jobId`.
+ *   - The proxy still needs a longer read timeout for the requests that do stay
+ *     open, which is a configuration note in DEPLOY.md rather than code.
+ */
+
+/** One in-flight or finished broadcast. */
+interface BroadcastJob {
+  id: string;
+  subject: string;
+  total: number;
+  sent: number;
+  failed: string[];
+  /** "running" | "done" | "error" */
+  state: "running" | "done" | "error";
+  detail?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+const broadcastJobs = new Map<string, BroadcastJob>();
+
+/**
+ * Keep finished jobs for a while so a poll that arrives late still sees the
+ * result, but never grow without bound: the oldest prune first.
+ */
+const BROADCAST_JOB_TTL_MS = 6 * 60 * 60 * 1000; // six hours
+function pruneBroadcastJobs() {
+  const cutoff = Date.now() - BROADCAST_JOB_TTL_MS;
+  for (const [id, job] of broadcastJobs) {
+    const at = Date.parse(job.finishedAt || job.startedAt);
+    if (Number.isFinite(at) && at < cutoff) broadcastJobs.delete(id);
+  }
+}
+
+export function getBroadcastJob(id: string): BroadcastJob | undefined {
+  return broadcastJobs.get(id);
+}
+
+/**
+ * Start a broadcast in the background and return its job at once.
+ *
+ * Same send loop as {@link sendBroadcast} — sequential, one failure does not
+ * abort the run — but the caller gets an id to poll instead of a response that
+ * sits open long enough for a proxy to give up on it.
+ */
+export function startBroadcast(
+  recipients: string[],
+  subject: string,
+  body: string,
+  opts: { html?: boolean } = {}
+): BroadcastJob {
+  pruneBroadcastJobs();
+
+  const id = randomUUID();
+  const job: BroadcastJob = {
+    id,
+    subject,
+    total: recipients.length,
+    sent: 0,
+    failed: [],
+    state: "running",
+    startedAt: new Date().toISOString(),
+  };
+  broadcastJobs.set(id, job);
+
+  void (async () => {
+    try {
+      const result = await sendBroadcast(recipients, subject, body, opts);
+      job.sent = result.sent;
+      job.failed = result.failed;
+      job.state = result.sent > 0 ? "done" : "error";
+      if (result.sent === 0) {
+        job.detail = "Nothing was sent. Check that SMTP is configured and the sender is verified.";
+      }
+    } catch (error: any) {
+      job.state = "error";
+      job.detail = error.message || String(error);
+    } finally {
+      job.finishedAt = new Date().toISOString();
+    }
+  })();
+
+  return job;
+}
+
+/** Drop a job once its result has been read, so the map does not linger. */
+export function removeBroadcastJob(id: string): void {
+  broadcastJobs.delete(id);
 }
 
 export async function sendVerification(to: string, code: string, locale?: string | null): Promise<boolean> {

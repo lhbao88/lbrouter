@@ -179,6 +179,10 @@ extprocessor brouter {
   initTimeout             60
   retryTimeout            0
   respBuffer              0
+  # Long upstream reads. Streaming replies (SSE) and anything that does real
+  # work before answering need more than the 60-second default, or the proxy
+  # cuts the connection and answers the browser with its own HTML error page.
+  respTimeout             300
 }
 context / {
   type                    proxy
@@ -186,6 +190,26 @@ context / {
   addDefaultCharset       off
 }
 ```
+
+### 5b. Timeouts for streaming and bulk sends
+
+Two kinds of request legitimately outlast the 60-second default a proxy gives
+an upstream:
+
+- **Streaming chat completions** (SSE) — the response stays open for as long as
+  the model is generating.
+- **Bulk email** — though the broadcast route no longer holds the request open
+  for the length of the send (it starts a background job and the dashboard
+  polls `GET /api/email/broadcast/:jobId`), the admin's other long calls still
+  want headroom.
+
+If the proxy gives up first, the browser receives the proxy's own
+HTML error page instead of JSON. The dashboard now detects that and says
+"The server or its proxy did not answer in time", but the right fix is to raise
+the limit. In OpenLiteSpeed that is `respTimeout` on the external app (set to
+300 above); for nginx, `proxy_read_timeout 300s;` in the location block; for
+Cloudflare, at least the 100-second default, raised via a Business plan if
+streams run longer.
 
 ### 6. Issue SSL
 
