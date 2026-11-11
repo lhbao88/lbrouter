@@ -1028,6 +1028,7 @@
     "Could not load the catalog:": "无法加载目录：",
     "Could not load payments:": "无法加载支付：",
     "Everyone with an email": "所有有邮箱的用户",
+    "Everyone active with an email": "所有有邮箱的活跃用户",
     "no email (social login)": "无邮箱（社交登录）",
     "Current balance:": "当前余额：",
     // Split around a bold amount / user name — translated per fragment.
@@ -2293,6 +2294,7 @@
     "Could not load the catalog:": "Không thể tải danh mục:",
     "Could not load payments:": "Không thể tải thanh toán:",
     "Everyone with an email": "Mọi người có email",
+    "Everyone active with an email": "Mọi người đang hoạt động có email",
     "no email (social login)": "không email (đăng nhập mạng xã hội)",
     "Current balance:": "Số dư hiện tại:",
     "Enter a positive amount to top up, or a negative amount to deduct.":

@@ -95,6 +95,11 @@ updateSetting("brandName", "lbrouter");
 // The route reaches for a real account; seed one so "all" finds a recipient.
 createUser({ email: "someone@example.com", displayName: "Someone" });
 
+// A disabled account, to prove a broadcast never reaches it.
+const { updateUser } = await import("../src/store/userRepos.js");
+const disabledUser = createUser({ email: "gone@example.com", displayName: "Gone" });
+updateUser(disabledUser.id, { disabled: true });
+
 let pass = 0;
 let fail = 0;
 const check = (label: string, cond: boolean, detail = "") => {
@@ -181,6 +186,28 @@ check("text part has the heading words", /Scheduled maintenance/.test(textPart))
 check("text part has no tags", !/<div|<table|<td|<p>/.test(textPart));
 check("text part turns list items into bullets", /• First|First/.test(textPart));
 check("text part shows the link", /portal\.example\.com/.test(textPart));
+
+// ── Disabled accounts never receive a broadcast ──
+// "Everyone" must reach active accounts only, and naming a disabled account by
+// id must not slip past the same rule.
+messages.length = 0;
+const toAll = await broadcast({ recipients: "all", subject: "Reach", body: "hi" });
+const deliveredTo = messages.map((m) => m.match(/^To: .*$/m)?.[0] || "").join("\n");
+check("disabled account is not mailed by 'all'", !/gone@example\.com/.test(deliveredTo), deliveredTo);
+check("active account is mailed by 'all'", /someone@example\.com/.test(deliveredTo), deliveredTo);
+check("'all' total counts only active accounts", toAll.json.total === 1, JSON.stringify(toAll.json));
+
+messages.length = 0;
+const toDisabledDirectly = await broadcast({
+  userIds: [disabledUser.id],
+  subject: "Direct",
+  body: "hi",
+});
+check(
+  "naming a disabled account directly sends nothing",
+  toDisabledDirectly.status === 400 && messages.length === 0,
+  `${toDisabledDirectly.status} ${JSON.stringify(toDisabledDirectly.json)}`
+);
 
 // ── The From header shows the brand, not the address's local part ──
 // A bare "admin@lbrouter.com" in From address used to reach inboxes as "admin",

@@ -4440,7 +4440,9 @@ function syncUsersToolbar() {
   if (hideDisabled && hideDisabled.checked !== state.usersHideDisabled) hideDisabled.checked = state.usersHideDisabled;
 
   const emailAll = document.getElementById("usersEmailAll");
-  if (emailAll) emailAll.disabled = !usersState.some((u) => u.email);
+  // Must match composeEmail's recipient set, or the button invites a dialog that
+  // says there is nobody to write to.
+  if (emailAll) emailAll.disabled = !usersState.some((u) => u.email && !u.disabled);
 }
 
 function renderUsers() {
@@ -4511,7 +4513,7 @@ function renderUsers() {
         ${balanceCell(u)}
         <td class="mono users-joined">${new Date(u.createdAt).toLocaleDateString()}</td>
         <td class="users-cell-actions">
-          ${u.email ? `<button class="btn btn-sm btn-ghost" onclick="composeEmail('${Modal.escape(u.id)}')">Email</button>` : ""}
+          ${u.email && !u.disabled ? `<button class="btn btn-sm btn-ghost" onclick="composeEmail('${Modal.escape(u.id)}')">Email</button>` : ""}
           <button class="btn btn-sm btn-primary" onclick="topUpUser('${Modal.escape(u.id)}')">Add credit</button>
           <button class="btn btn-sm" onclick="editUser('${Modal.escape(u.id)}')">Manage</button>
         </td>
@@ -4539,14 +4541,34 @@ function renderUsers() {
  * ids (or "all"), and the server resolves them.
  */
 async function composeEmail(preselectId) {
-  const withEmail = usersState.filter((u) => u.email);
-  if (!withEmail.length) return Modal.alert("No recipients", "No user has an email address yet.");
+  /**
+   * Only active accounts with an address are recipients.
+   *
+   * The server has always skipped disabled accounts when it resolves the
+   * broadcast, but the picker was built from every account with an email: it
+   * listed disabled people, counted them in "(N)", and — worst — offered an
+   * "Email" button on a disabled user's own row that then produced "None of the
+   * selected users has an email address." Filter here so the dialog and the
+   * delivery agree.
+   */
+  const withEmail = usersState.filter((u) => u.email && !u.disabled);
+  if (!withEmail.length) {
+    return Modal.alert(
+      "No recipients",
+      usersState.some((u) => u.email)
+        ? "No active user has an email address — every account with one is disabled."
+        : "No user has an email address yet."
+    );
+  }
+
+  // A preselected account that is disabled (the Email button on its row) has no
+  // recipient to tick; start the form with nobody selected rather than fail.
+  const preselect = preselectId && withEmail.some((u) => u.id === preselectId) ? [preselectId] : [];
 
   const options = withEmail.map((u) => ({
     value: u.id,
     label: `${u.displayName ? u.displayName + " — " : ""}${u.email}`,
   }));
-  const preselect = preselectId ? [preselectId] : [];
 
   /**
    * The portal's own address, for template buttons. `/meta` reports the API
@@ -4570,7 +4592,10 @@ async function composeEmail(preselectId) {
         type: "select", name: "audience", label: "Send to",
         value: preselectId ? "selected" : "all",
         options: [
-          { value: "all", label: `Everyone with an email (${withEmail.length})` },
+          // The count is the deliverable set: active accounts only. Disabled
+          // people never receive a broadcast, so counting them here would
+          // promise a reach the send does not deliver.
+          { value: "all", label: `Everyone active with an email (${withEmail.length})` },
           { value: "selected", label: "Selected users…" },
         ],
         onChange: (v, sel) => {
