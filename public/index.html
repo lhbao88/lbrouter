@@ -163,6 +163,10 @@
             <option value="balance">Sort: Balance (high)</option>
             <option value="name">Sort: Name (A–Z)</option>
           </select>
+          <label class="users-hide-disabled" title="Hide suspended accounts from the list and the count">
+            <input type="checkbox" id="usersHideDisabled" onchange="setUsersHideDisabled(this.checked)">
+            <span>Hide disabled</span>
+          </label>
         </div>
         <button class="btn btn-secondary" id="usersEmailAll" onclick="composeEmail()">Email all</button>
       </div>

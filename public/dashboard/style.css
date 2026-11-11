@@ -863,6 +863,8 @@ table.log td.mono { font-family: var(--mono); font-size: 11.5px; color: var(--te
   cursor: pointer;
 }
 .users-toolbar select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.users-hide-disabled { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-dim); cursor: pointer; user-select: none; white-space: nowrap; }
+.users-hide-disabled input { width: auto; accent-color: var(--accent); cursor: pointer; }
 
 /* Selection + bulk actions: an operator clearing a spam wave needs to act on
    many rows at once, so the table gains a checkbox column and a bulk bar. */

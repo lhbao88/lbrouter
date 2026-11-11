@@ -19,6 +19,9 @@ const state = {
   // Ids ticked in the Users tab, so several accounts can be disabled or deleted
   // in one action instead of one at a time.
   usersSelected: new Set(),
+  // When set, disabled accounts are dropped from the table and the "All users"
+  // count, so a large suspended set (a spam wave) stops crowding the list.
+  usersHideDisabled: false,
   combos: [],
   // Recent per-combo activity (sparkline + TPS), keyed by combo name. Fetched
   // alongside the combo list; empty until the first refresh returns.
@@ -4269,7 +4272,14 @@ function userMatchesFilter(u, filter) {
 function visibleUsers() {
   const term = state.usersSearch;
   const filter = state.usersFilter;
-  const list = usersState.filter((u) => userMatchesSearch(u, term) && userMatchesFilter(u, filter));
+  const list = usersState.filter(
+    (u) =>
+      userMatchesSearch(u, term) &&
+      userMatchesFilter(u, filter) &&
+      // "Hide disabled" removes suspended accounts from every view but the
+      // explicit Disabled filter, which is the one place you go to find them.
+      !(state.usersHideDisabled && u.disabled && filter !== "disabled")
+  );
   const dir = state.usersSort;
   return list.sort((a, b) => {
     switch (dir) {
@@ -4292,6 +4302,7 @@ function visibleUsers() {
 function setUsersSearch(v) { state.usersSearch = String(v || "").trim().toLowerCase(); renderUsers(); }
 function setUsersFilter(v) { state.usersFilter = v; renderUsers(); }
 function setUsersSort(v) { state.usersSort = v; renderUsers(); }
+function setUsersHideDisabled(on) { state.usersHideDisabled = Boolean(on); renderUsers(); }
 function clearUsersSearch() {
   state.usersSearch = "";
   const input = document.getElementById("usersSearch");
@@ -4401,10 +4412,14 @@ function syncUsersToolbar() {
   const filter = document.getElementById("usersFilter");
   if (filter) {
     filter.value = state.usersFilter;
-    // The "All users" option doubles as a live count of every account.
+    // The "All users" option doubles as a live count of every account. When
+    // "Hide disabled" is on, that many suspended accounts are hidden, so the
+    // count matches what's actually shown.
+    const disabledCount = usersState.filter((u) => u.disabled).length;
+    const shownTotal = state.usersHideDisabled ? usersState.length - disabledCount : usersState.length;
     const all = filter.querySelector('option[value="all"]');
-    if (all) all.textContent = `All users (${usersState.length})`;
-    const disabled = usersState.filter((u) => u.disabled).length;
+    if (all) all.textContent = `All users (${shownTotal})`;
+    const disabled = disabledCount;
     const disposable = usersState.filter((u) => u.disposable).length;
     const admins = usersState.filter((u) => u.role === "admin").length;
     const withCount = (val, label, n) => {
@@ -4418,6 +4433,9 @@ function syncUsersToolbar() {
 
   const sort = document.getElementById("usersSort");
   if (sort && sort.value !== state.usersSort) sort.value = state.usersSort;
+
+  const hideDisabled = document.getElementById("usersHideDisabled");
+  if (hideDisabled && hideDisabled.checked !== state.usersHideDisabled) hideDisabled.checked = state.usersHideDisabled;
 
   const emailAll = document.getElementById("usersEmailAll");
   if (emailAll) emailAll.disabled = !usersState.some((u) => u.email);
