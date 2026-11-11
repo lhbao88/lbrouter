@@ -161,8 +161,8 @@ function extractAddress(value: string): string {
 function buildMessage(mail: Mail): string {
   const date = new Date().toUTCString();
   const headers = [
-    `From: ${mail.from}`,
-    `To: ${mail.to}`,
+    `From: ${encodeAddress(mail.from)}`,
+    `To: ${encodeAddress(mail.to)}`,
     `Subject: ${encodeHeader(mail.subject)}`,
     `Date: ${date}`,
     "MIME-Version: 1.0",
@@ -193,7 +193,22 @@ function dotStuff(body: string): string {
   return body.replace(/\r?\n/g, "\r\n").replace(/^\./gm, "..");
 }
 
-/** Encode a non-ASCII subject as an RFC 2047 word so accents survive. */
+/**
+ * Encode the display-name half of an address header as an RFC 2047 word when it
+ * has non-ASCII characters. A brand name with accents or a CJK/Vietnamese name
+ * in "From: Lbrouter <a@b>" must not go out as raw UTF-8 in a header: a strict
+ * relay rejects it, and a lenient one garbles it. The address itself is always
+ * ASCII and is left alone.
+ */
+function encodeAddress(value: string): string {
+  const match = value.match(/^\s*"?([^"<]*?)"?\s*(<[^>]+>)\s*$/);
+  if (!match) return value;
+  const name = match[1];
+  if (!name || /^[\x00-\x7F]*$/.test(name)) return value;
+  return `${encodeHeader(name)} ${match[2]}`;
+}
+
+/** Encode a non-ASCII header value as an RFC 2047 word so accents survive. */
 function encodeHeader(value: string): string {
   // eslint-disable-next-line no-control-regex
   if (/^[\x00-\x7F]*$/.test(value)) return value;

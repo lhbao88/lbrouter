@@ -669,10 +669,13 @@ export const SETTING_DEFS: SettingDef[] = [
   {
     key: "smtpFrom",
     label: "From address",
-    help: "The sender shown on outgoing mail, e.g. brouter <no-reply@example.com>. Defaults to the SMTP username.",
+    help:
+      "The sending address, e.g. no-reply@example.com. The brand name is used as " +
+      "the display name unless you set one: Support <no-reply@example.com>. " +
+      "Defaults to the SMTP username.",
     type: "string",
     default: "",
-    placeholder: "brouter <no-reply@example.com>",
+    placeholder: "no-reply@example.com",
     group: "Email (SMTP)",
   },
   {
@@ -1216,7 +1219,7 @@ export function resolvedSmtp(): {
   support: string;
 } {
   const s = getSettings();
-  const from = s.smtpFrom.trim() || s.smtpUser.trim();
+  const address = s.smtpFrom.trim() || s.smtpUser.trim();
   return {
     configured: Boolean(s.smtpHost.trim()),
     host: s.smtpHost.trim(),
@@ -1224,9 +1227,42 @@ export function resolvedSmtp(): {
     secure: s.smtpSecure,
     user: s.smtpUser.trim(),
     pass: s.smtpPass,
-    from,
-    support: s.supportEmail.trim() || from,
+    from: withBrand(displayName(address), address),
+    support: s.supportEmail.trim() || address,
   };
+}
+
+/**
+ * A configured sender can be a bare address (`admin@example.com`) or an already
+ * formatted `Name <address>` pair. Return only the display-name half, or "" when
+ * there is none.
+ */
+function displayName(sender: string): string {
+  const match = sender.match(/^\s*"?([^"<]*?)"?\s*<[^>]+>\s*$/);
+  return match ? match[1].trim() : "";
+}
+
+/** Return only the bare address out of a "Name <addr>" value or a bare address. */
+function bareAddress(sender: string): string {
+  const match = sender.match(/<([^>]+)>/);
+  return (match ? match[1] : sender).trim();
+}
+
+/**
+ * Build the From header, giving the sending address the brand's display name.
+ *
+ * Mail clients show the *display name*, not the address, so an operator who
+ * typed only `admin@lbrouter.com` into "From address" saw "admin" in every
+ * inbox — the local part of the address — while the product, the subjects and
+ * the body all said Lbrouter. The brand is what recipients should see, so it
+ * becomes the name unless the operator already chose one ("Support <a@b>" is
+ * kept as Support).
+ */
+function withBrand(configured: string, sender: string): string {
+  const name = configured || brandName();
+  const address = bareAddress(sender);
+  if (!address) return "";
+  return `"${name.replace(/"/g, '\\"')}" <${address}>`;
 }
 
 /**

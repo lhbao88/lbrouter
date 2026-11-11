@@ -74,6 +74,7 @@ await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const port = (server.address() as any).port;
 
 const { setSetting } = await import("../src/store/repos.js");
+const { updateSetting } = await import("../src/settings.js");
 const { createUser } = await import("../src/store/userRepos.js");
 const { config } = await import("../src/config.js");
 const { app } = await import("../src/index.js");
@@ -88,8 +89,8 @@ setSetting("smtpPort", port);
 setSetting("smtpSecure", false);
 setSetting("smtpUser", "apikey");
 setSetting("smtpPass", "secret");
-setSetting("smtpFrom", "lbrouter <no-reply@example.com>");
-setSetting("brandName", "lbrouter");
+updateSetting("smtpFrom", "lbrouter <no-reply@example.com>");
+updateSetting("brandName", "lbrouter");
 
 // The route reaches for a real account; seed one so "all" finds a recipient.
 createUser({ email: "someone@example.com", displayName: "Someone" });
@@ -180,6 +181,37 @@ check("text part has the heading words", /Scheduled maintenance/.test(textPart))
 check("text part has no tags", !/<div|<table|<td|<p>/.test(textPart));
 check("text part turns list items into bullets", /• First|First/.test(textPart));
 check("text part shows the link", /portal\.example\.com/.test(textPart));
+
+// ── The From header shows the brand, not the address's local part ──
+// A bare "admin@lbrouter.com" in From address used to reach inboxes as "admin",
+// because the client renders the display name and the local part was all there
+// was. The brand name is what recipients should see.
+messages.length = 0;
+updateSetting("brandName", "Lbrouter");
+updateSetting("smtpFrom", "admin@lbrouter.com");
+const fromMail = await broadcast({ recipients: "all", subject: "From test", body: "hi" });
+const fromHeader = (messages[0] || "").match(/^From: .*$/m)?.[0] || "";
+check("from mail sent", fromMail.json.sent === 1, JSON.stringify(fromMail.json));
+check("From uses the brand as display name", /From: "?Lbrouter"? <admin@lbrouter\.com>/.test(fromHeader), fromHeader);
+check("From keeps the bare address", /<admin@lbrouter\.com>/.test(fromHeader), fromHeader);
+
+// An operator-chosen display name wins over the brand.
+messages.length = 0;
+updateSetting("smtpFrom", "Support <help@lbrouter.com>");
+await broadcast({ recipients: "all", subject: "From test 2", body: "hi" });
+const supportHeader = (messages[0] || "").match(/^From: .*$/m)?.[0] || "";
+check("a chosen display name is kept", /From: "?Support"? <help@lbrouter\.com>/.test(supportHeader), supportHeader);
+
+// A non-ASCII brand is RFC 2047 encoded, not sent as raw UTF-8.
+messages.length = 0;
+updateSetting("brandName", "Router Việt");
+updateSetting("smtpFrom", "admin@lbrouter.com");
+await broadcast({ recipients: "all", subject: "From test 3", body: "hi" });
+const utf8Header = (messages[0] || "").match(/^From: .*$/m)?.[0] || "";
+check("non-ASCII display name is encoded", /^From: =\?UTF-8\?B\?/.test(utf8Header), utf8Header);
+check("...and still carries the address", /<admin@lbrouter\.com>/.test(utf8Header), utf8Header);
+updateSetting("brandName", "lbrouter");
+updateSetting("smtpFrom", "lbrouter <no-reply@example.com>");
 
 server.close();
 // Windows holds the sqlite file open until the handle is released; closing the
