@@ -196,6 +196,16 @@ const Modal = (() => {
         });
       }
 
+      /**
+       * The caller's hook for a control that belongs to one row rather than the
+       * form — the combo picker's per-model test button. It is handed the value
+       * and returns whichever button to append; the row layout puts it on the
+       * right, so it does not depend on the row's own click behaviour.
+       */
+      const rowAction = field.itemAction;
+      /** Last verdict per row, so the checklist restores it on a redraw too. */
+      const checklistRefreshers = new Map();
+
       const list = document.createElement("div");
       list.className = "checklist";
 
@@ -238,12 +248,20 @@ const Modal = (() => {
           text.textContent = item.label;
 
           row.append(box, text);
+          const action = rowAction ? rowAction(item.value, row) : null;
+          if (action) {
+            row.appendChild(action);
+            if (typeof action.refreshState === "function") {
+              checklistRefreshers.set(item.value, action.refreshState);
+            }
+          }
           list.appendChild(row);
         });
       });
 
       wrap.appendChild(list);
       read = () => [...selected];
+      refresh = () => checklistRefreshers.forEach((refreshState) => refreshState());
     } else if (field.type === "order") {
       /**
        * An ordered list of what has already been picked.
@@ -261,6 +279,8 @@ const Modal = (() => {
        */
       let order = [...(field.value || [])];
       const labels = field.labels || new Map();
+      /** Refresh handles from per-row buttons, so a redraw can restore them. */
+      const rowRefreshers = new Map();
 
       const list = document.createElement("div");
       list.className = "order-list";
@@ -324,14 +344,26 @@ const Modal = (() => {
             setOrder(order.filter((v) => v !== value))
           );
 
+          const extra = field.itemAction ? field.itemAction(value, row) : null;
+          // The row is rebuilt on every paint, so a verdict the button showed
+          // has to be re-applied to the new element or a reorder would forget
+          // it. `paint` below runs once per refresh, so the new element picks
+          // the state up on the way out.
+          if (extra && typeof extra.refreshState === "function") {
+            rowRefreshers.set(value, extra.refreshState);
+          }
+
           actions.append(
             move(-1, "▲", "Move up"),
             move(1, "▼", "Move down"),
             remove
           );
+          if (extra) actions.prepend(extra);
           row.append(rank, text, actions);
           list.appendChild(row);
         });
+        // Every row now holds its own new element; hand each its last verdict.
+        rowRefreshers.forEach((refreshState) => refreshState());
       }
 
       paint();
@@ -347,6 +379,7 @@ const Modal = (() => {
        */
       refresh = (next) => {
         if (Array.isArray(next)) order = [...next];
+        rowRefreshers.clear();
         paint();
       };
     } else if (field.type === "textarea") {

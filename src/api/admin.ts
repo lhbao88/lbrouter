@@ -1415,7 +1415,7 @@ admin.get("/combos/available-models", (c) => {
       providerName: string;
       connectionLabel: string;
       connectionId: string;
-      models: Map<string, { value: string; id: string; name: string; ok?: boolean }>;
+      models: Map<string, { value: string; id: string; name: string; ok?: boolean; lastTest?: ModelTestResult }>;
     }
   >();
 
@@ -1452,7 +1452,8 @@ admin.get("/combos/available-models", (c) => {
       const value = `${prefix}/${model.id}`;
       // First account wins, so a model two accounts both serve appears once.
       if (group.models.has(value)) continue;
-      group.models.set(value, { value, id: model.id, name: model.name, ok: model.lastTest?.ok });
+      const test = sanitiseModelTest(model.lastTest);
+      group.models.set(value, { value, id: model.id, name: model.name, ok: model.lastTest?.ok, lastTest: test });
     }
     groups.set(key, group);
   }

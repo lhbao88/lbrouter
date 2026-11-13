@@ -1378,6 +1378,36 @@ table.log td.cache-none { color: var(--text-faint); }
 .checklist-item .mono { font-family: var(--mono); font-size: 12px; }
 .checklist-empty { padding: 16px; text-align: center; color: var(--text-faint); font-size: 12.5px; }
 
+/* A per-row probe button (the combo form's per-model "Test"). Sits at the end
+   of the row, small enough not to compete with the checkbox, and carries the
+   verdict once one has been taken. */
+.checklist-item .row-test,
+.order-btn.row-test {
+  margin-left: auto;
+  flex: 0 0 auto;
+  min-width: 34px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+.checklist-item .row-test:hover:not(:disabled),
+.order-btn.row-test:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.checklist-item .row-test:disabled,
+.order-btn.row-test:disabled { opacity: 0.55; cursor: default; }
+.checklist-item .row-test.ok,
+.order-btn.row-test.ok { color: var(--ok); border-color: currentColor; opacity: 1; }
+.checklist-item .row-test.bad,
+.order-btn.row-test.bad { color: var(--err); border-color: currentColor; opacity: 1; }
+/* In the order list the next buttons follow; keep it against the label. */
+.order-actions .row-test { margin-left: 0; margin-right: 4px; }
+
 .checklist-search { margin-bottom: 7px; }
 
 /* Ordered priority list — the combo form's model order. */

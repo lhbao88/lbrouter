@@ -2274,8 +2274,76 @@ async function loadAvailableModels() {
   const groups = await apiGet("/combos/available-models");
   return groups.map((group) => ({
     label: `${group.connectionLabel} — ${group.providerName}`,
-    items: group.models.map((m) => ({ value: m.value, label: m.value })),
+    items: group.models.map((m) => ({
+      value: m.value,
+      label: m.value,
+      // The endpoint the model is reached through, so the row's test button
+      // knows which connection to send the probe down.
+      connectionId: group.connectionId,
+      // The provider's own id, without the combo prefix the test endpoint wants.
+      id: m.id,
+      lastTest: m.lastTest,
+    })),
   }));
+}
+
+/**
+ * A small per-row "Test" button for the combo's model lists.
+ *
+ * A combo is only as good as its members, and a model that was working when it
+ * was added can start answering 404 or 403 without the combo itself looking
+ * broken — the failure only shows up on the requests that happen to reach it.
+ * Probing from here answers "is this one still alive?" before it joins the
+ * combo, or while deciding whether it should leave.
+ *
+ * The verdict is written back onto the `item` the lists were built from, so
+ * both lists (and every later redraw) show the same state from one probe.
+ */
+function comboTestButton(item, states) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  // A button inside the checklist's <label> must not also toggle the box.
+  btn.addEventListener("click", (event) => event.preventDefault());
+
+  const paint = () => {
+    const test = item.lastTest;
+    btn.textContent = states.has(item.value) ? "…" : test ? (test.ok ? "✓" : "✕") : "Test";
+    btn.disabled = states.has(item.value) || !item.connectionId;
+    btn.className =
+      "row-test" +
+      (test && !states.has(item.value) ? (test.ok ? " ok" : " bad") : "");
+    btn.title = !item.connectionId
+      ? "This model's connection is gone — test it from Connections."
+      : states.has(item.value)
+        ? "Testing…"
+        : test
+          ? `${test.ok ? "Worked" : "Failed"} in ${test.latencyMs ?? "?"}ms — ${new Date(test.at).toLocaleString()}. Click to test again.`
+          : "Send a one-word request to check this model still answers.";
+  };
+  paint();
+
+  btn.addEventListener("click", async () => {
+    if (!item.connectionId || states.has(item.value)) return;
+    states.add(item.value);
+    paint();
+    try {
+      const result = await apiPost(
+        `/connections/${encodeURIComponent(item.connectionId)}/models/test`,
+        { model: item.id }
+      );
+      item.lastTest = result.lastTest;
+    } catch (error) {
+      Toast.err(`${item.value}: ${error.message}`);
+    } finally {
+      states.delete(item.value);
+      paint();
+    }
+  });
+
+  // The order list rebuilds its rows on every reorder; re-apply what this
+  // button last showed so a moved row does not lose its verdict.
+  btn.refreshState = paint;
+  return btn;
 }
 
 async function showAddCombo() {
@@ -2330,6 +2398,13 @@ async function comboForm({ mode, groups, combo }) {
   let ordered = [...(combo?.models || [])];
   /** Display label per value, for the ordered list; falls back to the address. */
   const labels = new Map(flat.map((item) => [item.value, item.label || item.value]));
+  /** Models with a probe in flight, shared by both lists' test buttons. */
+  const testing = new Set();
+  const itemsByValue = new Map(flat.map((item) => [item.value, item]));
+  const testButton = (value) => {
+    const item = itemsByValue.get(value);
+    return item ? comboTestButton(item, testing) : null;
+  };
 
   /**
    * The two controls are kept in step by hand, because neither can express what
@@ -2387,6 +2462,7 @@ async function comboForm({ mode, groups, combo }) {
         searchable: true,
         value: ordered,
         groups,
+        itemAction: testButton,
         /**
          * Ticking a box adds the model to the end of the priority order;
          * unticking one drops it. The ordered list below is redrawn either way,
@@ -2399,7 +2475,9 @@ async function comboForm({ mode, groups, combo }) {
           ];
           refreshOrder();
         },
-        hint: "Tick the models to include. The order they run in is set in the list below.",
+        hint:
+          "Tick the models to include. The order they run in is set in the list below. " +
+          "“Test” sends one tiny request to a model before you rely on it.",
       },
       {
         name: "modelsOrdered",
@@ -2407,6 +2485,7 @@ async function comboForm({ mode, groups, combo }) {
         type: "order",
         value: ordered,
         labels,
+        itemAction: testButton,
         emptyText: "Tick a model above to add it.",
         /**
          * Reordering or removing here writes straight back to `ordered`, and a
