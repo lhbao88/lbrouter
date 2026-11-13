@@ -2332,6 +2332,21 @@ function comboTestButton(item, states) {
         { model: item.id }
       );
       item.lastTest = result.lastTest;
+      /**
+       * Both outcomes are announced, not just thrown errors.
+       *
+       * The button already turns ✓ or ✕, but a verdict that only shows up as a
+       * one-character change on a small button is easy to miss — and the two
+       * failures are different things the admin needs told apart: a probe that
+       * ran and found the model dead (a verdict, so a toast), versus a request
+       * that never reached the server (an exception, handled below).
+       */
+      if (result.success) {
+        Toast.ok(`${item.value} replied in ${result.latencyMs}ms.`);
+      } else {
+        const reason = result.error || (result.status ? `HTTP ${result.status}` : "No reply");
+        Toast.err(`${item.value} failed — ${shortError(reason)}`);
+      }
     } catch (error) {
       Toast.err(`${item.value}: ${error.message}`);
     } finally {
@@ -2344,6 +2359,39 @@ function comboTestButton(item, states) {
   // button last showed so a moved row does not lose its verdict.
   btn.refreshState = paint;
   return btn;
+}
+
+/**
+ * A provider's error, cut down to the part a person can read.
+ *
+ * Several providers answer a failed call with their own JSON envelope rather
+ * than a sentence, and pasting that into a toast put a wall of escaped quotes on
+ * screen that said less than the one message inside it. Pull out the first
+ * human-looking message and cap the rest, so the toast stays a toast.
+ */
+function shortError(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return "No reply";
+  if (text.startsWith("{") || text.startsWith("[") || text.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed === "string" && parsed.trim()) return clampText(parsed.trim());
+      const message =
+        parsed?.error?.message ||
+        parsed?.errors?.[0]?.message ||
+        parsed?.error ||
+        parsed?.message ||
+        parsed?.detail;
+      if (typeof message === "string" && message.trim()) return clampText(message.trim());
+    } catch {
+      // Not JSON after all — fall through and show the text itself.
+    }
+  }
+  return clampText(text);
+}
+
+function clampText(text, max = 160) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 async function showAddCombo() {
