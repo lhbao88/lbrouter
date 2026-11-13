@@ -1,4 +1,4 @@
-import type { Connection, ResolvedTarget } from "../types.js";
+import type { Connection, Proxy, ResolvedTarget } from "../types.js";
 import { getComboByName, getAllConnections, getConnectionsByProvider } from "../store/repos.js";
 import { REGISTRY, resolveProviderKey, PROVIDER_MODELS } from "../providers/index.js";
 import { orderConnections, orderPool, type BalanceMode } from "./connectionPool.js";
@@ -77,11 +77,18 @@ function buildTarget(
   connection: Connection
 ): ResolvedTarget {
   const proxyConfig = resolveProxyConfig(connection);
-  const proxy = proxyConfig?.url
-    ? getProxyById(
-        connection.proxyIds.find((id) => getProxyById(id)?.url === proxyConfig.url) || ""
-      )
-    : null;
+  let proxy: Proxy | null = null;
+  if (proxyConfig?.url) {
+    // One lookup per id, not one per id per test: a connection with several
+    // proxies used to run `getProxyById` twice for each while scanning.
+    for (const id of connection.proxyIds) {
+      const candidate = getProxyById(id);
+      if (candidate?.url === proxyConfig.url) {
+        proxy = candidate;
+        break;
+      }
+    }
+  }
 
   return {
     provider: providerId,

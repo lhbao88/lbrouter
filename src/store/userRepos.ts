@@ -15,6 +15,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { getDb } from "./db.js";
+import { stmt } from "./stmtCache.js";
 import { getApiKeyById, setChargeUsageHook, addApiKeySpend } from "./repos.js";
 import { RateLimiter } from "../net/rateLimiter.js";
 import { resolvedReferral, getSettings } from "../settings.js";
@@ -126,7 +127,7 @@ export function ensureReferralCode(userId: string): string {
   for (let attempt = 0; attempt < 10; attempt++) {
     const code = generateReferralCode();
     try {
-      db.prepare("UPDATE users SET referralCode = ?, updatedAt = ? WHERE id = ?").run(
+      stmt("UPDATE users SET referralCode = ?, updatedAt = ? WHERE id = ?").run(
         code,
         new Date().toISOString(),
         userId
@@ -179,14 +180,14 @@ export function recordReferral(
   if (!referral.enabled) return null;
 
   const db = getDb();
-  const already = db.prepare("SELECT 1 FROM referrals WHERE refereeId = ?").get(refereeId);
+  const already = stmt("SELECT 1 FROM referrals WHERE refereeId = ?").get(refereeId);
   if (already) return null;
   if (!getUserById(referrerId) || !getUserById(refereeId)) return null;
 
   const ip = typeof signupIp === "string" && signupIp.trim() ? signupIp.trim() : null;
   // A prior referral from this referrer at the same IP means "pay nothing".
   const duplicateIp = ip
-    ? Boolean(db.prepare("SELECT 1 FROM referrals WHERE referrerId = ? AND signupIp = ?").get(referrerId, ip))
+    ? Boolean(stmt("SELECT 1 FROM referrals WHERE referrerId = ? AND signupIp = ?").get(referrerId, ip))
     : false;
   const rewarded = !duplicateIp;
 
@@ -196,7 +197,7 @@ export function recordReferral(
   const now = new Date().toISOString();
 
   const run = db.transaction(() => {
-    db.prepare(`
+    stmt(`
       INSERT INTO referrals (id, referrerId, refereeId, referrerRewardMicros, refereeRewardMicros, signupIp, rewarded, createdAt)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, referrerId, refereeId, referrerRewardMicros, refereeRewardMicros, ip, rewarded ? 1 : 0, now);
@@ -279,7 +280,7 @@ export function createUser(data: NewUser): User {
   const id = randomBytes(8).toString("hex");
   const email = data.email ? data.email.trim().toLowerCase() : null;
 
-  db.prepare(`
+  stmt(`
     INSERT INTO users (id, email, passwordHash, passwordSalt, displayName, role, emailVerified, disabled, locale, createdAt, updatedAt)
     VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?, ?, ?)
   `).run(
@@ -296,7 +297,7 @@ export function createUser(data: NewUser): User {
 
   // Every user gets a wallet row up front, so a balance read never has to cope
   // with its absence.
-  db.prepare("INSERT OR IGNORE INTO wallets (userId, balanceMicros, updatedAt) VALUES (?, 0, ?)").run(id, now);
+  stmt("INSERT OR IGNORE INTO wallets (userId, balanceMicros, updatedAt) VALUES (?, 0, ?)").run(id, now);
 
   return getUserById(id)!;
 }
@@ -333,7 +334,7 @@ export function updateUser(
   if (sets.length === 0) return existing;
   sets.push("updatedAt = ?");
   vals.push(now, id);
-  db.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
+  stmt(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
   return getUserById(id);
 }
 
@@ -416,11 +417,11 @@ export function deleteUserEverywhere(userId: string): boolean {
       "topup_requests",
       "signup_ips",
     ]) {
-      db.prepare(`DELETE FROM ${table} WHERE userId = ?`).run(userId);
+      stmt(`DELETE FROM ${table} WHERE userId = ?`).run(userId);
     }
-    db.prepare("DELETE FROM referrals WHERE refereeId = ? OR referrerId = ?").run(userId, userId);
-    db.prepare("DELETE FROM wallets WHERE userId = ?").run(userId);
-    db.prepare("DELETE FROM users WHERE id = ?").run(userId);
+    stmt("DELETE FROM referrals WHERE refereeId = ? OR referrerId = ?").run(userId, userId);
+    stmt("DELETE FROM wallets WHERE userId = ?").run(userId);
+    stmt("DELETE FROM users WHERE id = ?").run(userId);
   });
   tx();
   return true;
@@ -489,7 +490,7 @@ export function findOrCreateOAuthUser(
     user = createUser({ email: trustedEmail, displayName, emailVerified: true });
   }
 
-  db.prepare(`
+  stmt(`
     INSERT OR IGNORE INTO user_oauth (provider, providerUserId, userId, email, createdAt)
     VALUES (?, ?, ?, ?, ?)
   `).run(provider, providerUserId, user.id, trustedEmail ? trustedEmail.trim().toLowerCase() : null, new Date().toISOString());
@@ -597,11 +598,11 @@ interface CreditBuckets {
 
 export function getWallet(userId: string): Wallet {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM wallets WHERE userId = ?").get(userId) as any;
+  const row = stmt("SELECT * FROM wallets WHERE userId = ?").get(userId) as any;
   if (row) return { userId: row.userId, balanceMicros: row.balanceMicros, updatedAt: row.updatedAt };
   // A user always has a wallet, but be defensive for a row that predates its creation.
   const now = new Date().toISOString();
-  db.prepare("INSERT OR IGNORE INTO wallets (userId, balanceMicros, updatedAt) VALUES (?, 0, ?)").run(userId, now);
+  stmt("INSERT OR IGNORE INTO wallets (userId, balanceMicros, updatedAt) VALUES (?, 0, ?)").run(userId, now);
   return { userId, balanceMicros: 0, updatedAt: now };
 }
 
@@ -627,12 +628,12 @@ export function adjustWallet(
   const txId = randomBytes(8).toString("hex");
 
   const run = db.transaction(() => {
-    db.prepare("INSERT OR IGNORE INTO wallets (userId, balanceMicros, updatedAt) VALUES (?, 0, ?)").run(userId, now);
-    const current = (db.prepare("SELECT balanceMicros FROM wallets WHERE userId = ?").get(userId) as any).balanceMicros as number;
+    stmt("INSERT OR IGNORE INTO wallets (userId, balanceMicros, updatedAt) VALUES (?, 0, ?)").run(userId, now);
+    const current = (stmt("SELECT balanceMicros FROM wallets WHERE userId = ?").get(userId) as any).balanceMicros as number;
     let next = current + Math.round(amountMicros);
     if (next < 0) next = 0;
-    db.prepare("UPDATE wallets SET balanceMicros = ?, updatedAt = ? WHERE userId = ?").run(next, now, userId);
-    db.prepare(`
+    stmt("UPDATE wallets SET balanceMicros = ?, updatedAt = ? WHERE userId = ?").run(next, now, userId);
+    stmt(`
       INSERT INTO credit_transactions (id, userId, amountMicros, type, ref, balanceAfterMicros, createdAt)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(txId, userId, Math.round(amountMicros), type, ref, next, now);
@@ -706,11 +707,11 @@ export function maybeLowBalanceAlert(userId: string, balanceMicros: number): voi
 
   if (balanceMicros < threshold) {
     if (user.lowBalanceNotifiedAt) return; // already warned for this dip
-    db.prepare("UPDATE users SET lowBalanceNotifiedAt = ? WHERE id = ?").run(now, userId);
+    stmt("UPDATE users SET lowBalanceNotifiedAt = ? WHERE id = ?").run(now, userId);
     void lowBalanceMailHook?.(user.email, balanceMicros / MICROS_PER_USD, threshold / MICROS_PER_USD, user.locale);
   } else if (user.lowBalanceNotifiedAt) {
     // Back above the line — arm the alert again for next time.
-    db.prepare("UPDATE users SET lowBalanceNotifiedAt = NULL WHERE id = ?").run(userId);
+    stmt("UPDATE users SET lowBalanceNotifiedAt = NULL WHERE id = ?").run(userId);
   }
 }
 
@@ -977,7 +978,7 @@ export function upsertCatalogEntry(comboName: string, input: CatalogInput): Cata
     updatedAt: now,
   };
 
-  db.prepare(`
+  stmt(`
     INSERT INTO combo_catalog (
       comboName, title, description, visibility, access,
       priceInputPerMTokensMicros, priceOutputPerMTokensMicros,
@@ -1078,11 +1079,11 @@ export function tickTimeBudget(comboName: string): { exhausted: boolean; activeT
     if (exhausted) {
       // Auto-hide: hidden and disabled, but the row (and its history) stays so
       // the admin can reset the counter or raise the budget to restore it.
-      db.prepare(
+      stmt(
         "UPDATE combo_catalog SET activeTimeSecs = ?, lastBudgetTickAt = ?, visibility = 'hidden', enabled = 0, updatedAt = ? WHERE comboName = ?"
       ).run(Math.round(active), new Date(now).toISOString(), new Date(now).toISOString(), comboName);
     } else {
-      db.prepare(
+      stmt(
         "UPDATE combo_catalog SET activeTimeSecs = ?, lastBudgetTickAt = ?, updatedAt = ? WHERE comboName = ?"
       ).run(Math.round(active), new Date(now).toISOString(), new Date(now).toISOString(), comboName);
     }
@@ -1129,7 +1130,8 @@ export function costMicros(
   promptTokens: number,
   completionTokens: number,
   cacheReadTokens = 0,
-  cacheWriteTokens = 0
+  cacheWriteTokens = 0,
+  cacheWrite1hTokens = 0
 ): number {
   const entry = getCatalogEntry(comboName);
   if (!entry || entry.access !== "paid") return 0;
@@ -1137,10 +1139,19 @@ export function costMicros(
   const readPrice = entry.priceCacheReadPerMTokensMicros ?? Math.round(inputPrice / 10);
   const writePrice =
     entry.priceCacheWritePerMTokensMicros ?? Math.round((inputPrice * 5) / 4);
+  /**
+   * A one-hour write is billed at 2x input on Anthropic, not 1.25x. `hour` of
+   * the total is priced there and the rest at the five-minute rate; an operator
+   * override for the five-minute write price still applies to that remainder.
+   */
+  const hour = Math.min(Math.max(0, cacheWrite1hTokens), Math.max(0, cacheWriteTokens));
+  const shortWrite = Math.max(0, cacheWriteTokens) - hour;
+  const hourPrice = Math.round(inputPrice * 2);
   const perMillion =
     Math.max(0, promptTokens) * inputPrice +
     Math.max(0, cacheReadTokens) * readPrice +
-    Math.max(0, cacheWriteTokens) * writePrice +
+    shortWrite * writePrice +
+    hour * hourPrice +
     Math.max(0, completionTokens) * entry.priceOutputPerMTokensMicros;
   return Math.round(perMillion / TOKENS_PER_MILLION);
 }
@@ -1171,7 +1182,8 @@ export function chargeForUsage(
   completionTokens: number,
   usageId: string,
   cacheReadTokens = 0,
-  cacheWriteTokens = 0
+  cacheWriteTokens = 0,
+  cacheWrite1hTokens = 0
 ): { cost: number; uncachedCost: number } {
   const key = getApiKeyById(apiKeyId);
   if (!key || !key.userId) return { cost: 0, uncachedCost: 0 }; // operator key — no wallet
@@ -1185,7 +1197,7 @@ export function chargeForUsage(
     spendEarnedTokens(key.userId, tokensUsed, new Date(), baseAllowanceBeforeThisCall(key.userId));
   }
 
-  const cost = costMicros(comboName, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens);
+  const cost = costMicros(comboName, promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens);
   // The same traffic billed as all-fresh input, for the "cache saved" figure.
   const uncachedCost = costMicros(comboName, promptTokens + cacheReadTokens + cacheWriteTokens, completionTokens, 0, 0);
   if (cost <= 0) return { cost: 0, uncachedCost: 0 };
@@ -1428,7 +1440,7 @@ export function addTokenGrant(input: {
   const now = new Date();
   const expiresAt =
     input.ttlDays > 0 ? new Date(now.getTime() + input.ttlDays * 86_400_000).toISOString() : null;
-  db.prepare(`
+  stmt(`
     INSERT INTO reward_token_grants (id, userId, source, ref, amount, remaining, expiresAt, createdAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(id, input.userId, input.source, ref, amount, amount, expiresAt, now.toISOString());
@@ -1489,7 +1501,7 @@ export function spendEarnedTokens(
     for (const g of grants) {
       if (remainingToSpend <= 0) break;
       const take = Math.min(g.remaining, remainingToSpend);
-      db.prepare("UPDATE reward_token_grants SET remaining = remaining - ? WHERE id = ?").run(take, g.id);
+      stmt("UPDATE reward_token_grants SET remaining = remaining - ? WHERE id = ?").run(take, g.id);
       remainingToSpend -= take;
       drawn += take;
     }
@@ -1511,7 +1523,7 @@ export function revokeTokenGrant(userId: string, source: string, ref: string, to
   if (!row) return 0;
   const take = Math.min(Number(row.remaining ?? 0), Math.max(0, Math.round(tokens)));
   if (take <= 0) return 0;
-  db.prepare("UPDATE reward_token_grants SET remaining = remaining - ? WHERE id = ?").run(take, row.id);
+  stmt("UPDATE reward_token_grants SET remaining = remaining - ? WHERE id = ?").run(take, row.id);
   return take;
 }
 
@@ -1841,7 +1853,7 @@ export function getUserWalletSummary(userId: string): {
   const wallet = getWallet(userId);
   const spend7 = getUserUsage(userId, 24 * 7).spendMicros;
   const accountAgeDays = (Date.now() - new Date(
-    (db.prepare("SELECT createdAt FROM users WHERE id = ?").get(userId) as any)?.createdAt ?? Date.now()
+    (stmt("SELECT createdAt FROM users WHERE id = ?").get(userId) as any)?.createdAt ?? Date.now()
   ).getTime()) / 86400_000;
   // Average over the window the account can actually fill.
   const windowDays = accountAgeDays < 30 ? Math.max(1, Math.ceil(accountAgeDays)) : 30;
@@ -2001,8 +2013,8 @@ export function issueEmailToken(userId: string, email: string, kind: EmailTokenK
   const id = randomBytes(8).toString("hex");
 
   const run = db.transaction(() => {
-    db.prepare("DELETE FROM email_tokens WHERE userId = ? AND kind = ? AND usedAt IS NULL").run(userId, kind);
-    db.prepare(`
+    stmt("DELETE FROM email_tokens WHERE userId = ? AND kind = ? AND usedAt IS NULL").run(userId, kind);
+    stmt(`
       INSERT INTO email_tokens (id, userId, email, kind, code, expiresAt, usedAt, createdAt)
       VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
     `).run(id, userId, email.toLowerCase(), kind, code, now + TOKEN_TTL_MS[kind], now);
@@ -2023,7 +2035,7 @@ export function consumeEmailToken(kind: EmailTokenKind, code: string): string | 
     .prepare("SELECT * FROM email_tokens WHERE kind = ? AND code = ?")
     .get(kind, code.trim()) as any;
   if (!row || row.usedAt || row.expiresAt < now) return null;
-  db.prepare("UPDATE email_tokens SET usedAt = ? WHERE id = ?").run(now, row.id);
+  stmt("UPDATE email_tokens SET usedAt = ? WHERE id = ?").run(now, row.id);
   return row.userId;
 }
 
@@ -2031,7 +2043,7 @@ export function consumeEmailToken(kind: EmailTokenKind, code: string): string | 
 export function pruneEmailTokens(): number {
   const db = getDb();
   const now = Date.now();
-  return db.prepare("DELETE FROM email_tokens WHERE expiresAt < ? OR usedAt IS NOT NULL").run(now).changes;
+  return stmt("DELETE FROM email_tokens WHERE expiresAt < ? OR usedAt IS NOT NULL").run(now).changes;
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -2068,7 +2080,7 @@ export function createTopupRequest(userId: string, amountMicros: number, message
   const db = getDb();
   const id = randomBytes(8).toString("hex");
   const now = new Date().toISOString();
-  db.prepare(`
+  stmt(`
     INSERT INTO topup_requests (id, userId, amountMicros, message, status, adminNote, createdAt, resolvedAt)
     VALUES (?, ?, ?, ?, 'pending', '', ?, NULL)
   `).run(id, userId, Math.round(amountMicros), message.slice(0, 1000), now);
@@ -2117,7 +2129,7 @@ export function resolveTopupRequest(
 
   const now = new Date().toISOString();
   const run = db.transaction(() => {
-    db.prepare("UPDATE topup_requests SET status = ?, adminNote = ?, resolvedAt = ? WHERE id = ?").run(
+    stmt("UPDATE topup_requests SET status = ?, adminNote = ?, resolvedAt = ? WHERE id = ?").run(
       approve ? "approved" : "rejected",
       adminNote.slice(0, 500),
       now,
@@ -2271,12 +2283,12 @@ export function markPaymentOrderSession(
   const now = new Date().toISOString();
   const db = getDb();
   if ("error" in session) {
-    db.prepare(
+    stmt(
       "UPDATE payment_orders SET status = 'failed', error = ?, updatedAt = ? WHERE id = ? AND status = 'created'"
     ).run(session.error.slice(0, 500), now, id);
     return;
   }
-  db.prepare(`
+  stmt(`
     UPDATE payment_orders
        SET sessionId = ?, checkoutUrl = ?, extOrderId = COALESCE(?, extOrderId), status = 'pending', updatedAt = ?
      WHERE id = ? AND status = 'created'
@@ -2430,7 +2442,7 @@ export function refundPaymentOrder(orderId: string, targetRefundedMicros: number
     const target = Math.min(Math.round(targetRefundedMicros), order.creditedMicros);
     const delta = target - order.refundedMicros;
     if (delta <= 0) return 0;
-    db.prepare(
+    stmt(
       "UPDATE payment_orders SET status = 'refunded', refundedMicros = ?, updatedAt = ? WHERE id = ?"
     ).run(target, new Date().toISOString(), orderId);
     adjustWallet(order.userId, -delta, "adjustment", ref);
@@ -2542,12 +2554,12 @@ export function createGiftCode(input: GiftCodeInput, createdBy: string | null): 
   // the first draw; a duplicate primary key would make the insert throw.
   let code = generateGiftCode();
   for (let attempt = 0; attempt < 5; attempt++) {
-    const exists = db.prepare("SELECT 1 FROM gift_codes WHERE code = ?").get(code);
+    const exists = stmt("SELECT 1 FROM gift_codes WHERE code = ?").get(code);
     if (!exists) break;
     code = generateGiftCode();
   }
 
-  db.prepare(`
+  stmt(`
     INSERT INTO gift_codes
       (code, kind, creditMicros, tokens, note, maxRedemptions, redeemedCount, enabled, expiresAt, createdAt, createdBy)
     VALUES (?, ?, ?, ?, ?, ?, 0, 1, ?, ?, ?)
@@ -2663,7 +2675,7 @@ export function redeemGiftCode(rawCode: string, userId: string): GiftRedeemResul
   const code = normaliseGiftCode(rawCode);
 
   const run = db.transaction((): GiftRedeemResult => {
-    const row = db.prepare("SELECT * FROM gift_codes WHERE code = ?").get(code) as any;
+    const row = stmt("SELECT * FROM gift_codes WHERE code = ?").get(code) as any;
     if (!row) return { ok: false, error: "not_found" };
     const gift = rowToGiftCode(row);
 
@@ -2688,11 +2700,11 @@ export function redeemGiftCode(rawCode: string, userId: string): GiftRedeemResul
     if (!getUserById(userId)) return { ok: false, error: "not_found" };
 
     const now = new Date().toISOString();
-    db.prepare(`
+    stmt(`
       INSERT INTO gift_redemptions (id, code, userId, kind, creditMicros, tokens, redeemedAt)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(randomBytes(8).toString("hex"), code, userId, gift.kind, gift.creditMicros, gift.tokens, now);
-    db.prepare("UPDATE gift_codes SET redeemedCount = redeemedCount + 1 WHERE code = ?").run(code);
+    stmt("UPDATE gift_codes SET redeemedCount = redeemedCount + 1 WHERE code = ?").run(code);
 
     if (gift.kind === "credit" && gift.creditMicros > 0) {
       // Spendable wallet credit: the same ledger a top-up writes, ref naming the
@@ -2703,7 +2715,7 @@ export function redeemGiftCode(rawCode: string, userId: string): GiftRedeemResul
       // A redeemed code is a deliberate gift, so it does not expire on the survey
       // TTL — only earned tasks carry one.
       addTokenGrant({ userId, source: "giftcode", ref: code, amount: gift.tokens, ttlDays: 0 });
-      db.prepare("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
+      stmt("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
         .run(gift.tokens, now, userId);
     }
 
@@ -2906,14 +2918,14 @@ export function creditReward(input: RewardCreditInput): RewardOutcome {
           .get(input.provider, input.sessionId) as any;
 
     if (sessionRow) {
-      db.prepare(`
+      stmt(`
         UPDATE reward_events SET txId = ?, rewardUnits = ?, currencyUsd = ?, status = ?, detail = ?, rewardedAt = ?
          WHERE id = ?
       `).run(input.txId, units, input.currencyUsd, status, detail, now, sessionRow.id);
     } else {
       // No open session (e.g. a reward the user earned before we tracked the
       // session); record it against the user so the books and cap still see it.
-      db.prepare(`
+      stmt(`
         INSERT INTO reward_events (id, userId, provider, sessionId, txId, rewardUnits, currencyUsd, status, detail, createdAt, rewardedAt)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(randomBytes(8).toString("hex"), userId, input.provider, input.sessionId, input.txId, units, input.currencyUsd, status, detail, now, now);
@@ -2933,7 +2945,7 @@ export function creditReward(input: RewardCreditInput): RewardOutcome {
           amount: units,
           ttlDays: input.tokenTtlDays ?? 0,
         });
-        db.prepare("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
+        stmt("UPDATE users SET giftTokensGranted = COALESCE(giftTokensGranted, 0) + ?, updatedAt = ? WHERE id = ?")
           .run(units, now, userId);
       }
     }
@@ -2953,7 +2965,7 @@ export function reverseReward(provider: string, txId: string, reason: string): {
     if (ev.status !== "credited") return { ok: true, userId: ev.userId, debited: 0 };
 
     const now = new Date().toISOString();
-    db.prepare("UPDATE reward_events SET status = 'reversed', detail = ? WHERE id = ?")
+    stmt("UPDATE reward_events SET status = 'reversed', detail = ? WHERE id = ?")
       .run(reason.slice(0, 300), ev.id);
     const units = ev.rewardUnits;
 
@@ -2962,7 +2974,7 @@ export function reverseReward(provider: string, txId: string, reason: string): {
     // `giftTokensGranted` tracks the same figure so the two never drift.
     const revoked = revokeTokenGrant(ev.userId, `reward:${provider}`, txId, units);
     if (revoked > 0) {
-      db.prepare("UPDATE users SET giftTokensGranted = MAX(0, COALESCE(giftTokensGranted,0) - ?), updatedAt = ? WHERE id = ?")
+      stmt("UPDATE users SET giftTokensGranted = MAX(0, COALESCE(giftTokensGranted,0) - ?), updatedAt = ? WHERE id = ?")
         .run(revoked, now, ev.userId);
     }
     // A credit-kind reward topped up the wallet, which is separate money with its

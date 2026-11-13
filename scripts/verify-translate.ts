@@ -1220,10 +1220,16 @@ check(
 );
 
 // ── Automatic cache breakpoints (OpenAI client → Anthropic upstream) ────────
+/**
+ * A prefix long enough to clear the smallest minimum this table knows
+ * (~1k tokens for Haiku, 2k for Sonnet): a short fixture would now be left
+ * unmarked on purpose, and these tests are about *where* the marks go.
+ */
+const BIG_SYSTEM = "Stable project instructions. ".repeat(400);
 const autoBody = {
   model: "claude-sonnet-4-20250514",
   messages: [
-    { role: "system", content: "A long stable system prompt." },
+    { role: "system", content: BIG_SYSTEM },
     { role: "user", content: "First turn" },
     { role: "assistant", content: "Answer" },
     { role: "user", content: "Second turn" },
@@ -1289,6 +1295,82 @@ check(
     return (JSON.stringify(out).match(/"cache_control"/g) ?? []).length === 1;
   })()
 );
+check(
+  "a breakpoint already on a Claude block stops any automatic mark being added",
+  (() => {
+    // The body is OpenAI-shaped (a `system` field), but its whole point is
+    // that the caller's system *message* carries a breakpoint.
+    const marked = {
+      role: "system",
+      content: [{ type: "text", text: "sys", cache_control: { type: "ephemeral" } }],
+    };
+    const out = translateRequest({ ...callerMarked, messages: [marked, ...callerMarked.messages] }, "openai", "claude", undefined, { autoCache: true });
+    return (JSON.stringify(out).match(/"cache_control"/g) ?? []).length === 1;
+  })()
+);
+
+// A prefix under the model's minimum is never marked: a write with no read.
+const tinyBody = {
+  model: "claude-sonnet-4-20250514",
+  messages: [
+    { role: "system", content: "short system" },
+    { role: "user", content: "First turn" },
+    { role: "assistant", content: "Answer" },
+    { role: "user", content: "Second turn" },
+  ],
+};
+check(
+  "a prefix below the model's minimum is not marked on Sonnet",
+  !JSON.stringify(translateRequest(tinyBody, "openai", "claude", undefined, { autoCache: true })).includes("cache_control")
+);
+check(
+  "the same prefix is marked on Haiku, whose minimum is lower",
+  (() => {
+    const haiku = {
+      model: "claude-haiku-4-5",
+      system: "Stable instructions. ".repeat(250),
+      messages: tinyBody.messages,
+    };
+    return JSON.stringify(translateRequest(haiku, "openai", "claude", undefined, { autoCache: true })).includes("cache_control");
+  })()
+);
+check(
+  "a long prefix is still left unmarked on Opus, whose minimum is higher",
+  (() => {
+    // ~3.6k tokens: above Haiku/Sonnet's minimum, below Opus's 4k.
+    const opusBody = { model: "claude-opus-4-5", system: "Stable instructions. ".repeat(450), messages: tinyBody.messages };
+    return !JSON.stringify(translateRequest(opusBody, "openai", "claude", undefined, { autoCache: true })).includes("cache_control");
+  })()
+);
+
+// A long TTL moves only the stable tools/system marks, never the growing tail.
+check(
+  "a long TTL marks system and tools for an hour, the tail stays short",
+  (() => {
+    const out = translateRequest(autoBody, "openai", "claude", undefined, { autoCache: true, cacheTtlLong: true });
+    const toolTtl = out.tools?.at(-1)?.cache_control?.ttl;
+    const sysTtl = Array.isArray(out.system) ? out.system.at(-1)?.cache_control?.ttl : undefined;
+    const tailTtl = Array.isArray(out.messages.at(-1)?.content)
+      ? out.messages.at(-1).content.at(-1)?.cache_control?.ttl
+      : undefined;
+    return toolTtl === "1h" && sysTtl === "1h" && tailTtl === undefined;
+  })()
+);
+check(
+  "the default TTL leaves every mark on the five-minute cache",
+  (() => {
+    const out = translateRequest(autoBody, "openai", "claude", undefined, { autoCache: true });
+    return !JSON.stringify(out).includes('"1h"');
+  })()
+);
+// The leak guard: a breakpoint on a Claude-format caller never reaches Gemini.
+check(
+  "a Claude caller's breakpoints never leak into a Gemini body",
+  (() => {
+    const out = translateRequest(callerMarked, "claude", "gemini", undefined, { autoCache: true });
+    return !JSON.stringify(out).includes("cache_control");
+  })()
+);
 
 // ── Cache usage survives the reply in both directions ───────────────────────
 const claudeWithCache = fromClaude({
@@ -1298,6 +1380,30 @@ const claudeWithCache = fromClaude({
   content: [{ type: "text", text: "hi" }],
   usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 900, cache_creation_input_tokens: 40 },
 });
+// A usage object that breaks the write down by TTL: the hour part is kept
+// apart so billing can charge it at 2x rather than 1.25x.
+check(
+  "a split cache_creation is read as an hour part inside the total",
+  (() => {
+    const u = parseUsage({
+      usage: {
+        input_tokens: 10,
+        output_tokens: 2,
+        cache_read_input_tokens: 900,
+        cache_creation_input_tokens: 400,
+        cache_creation: { ephemeral_5m_input_tokens: 100, ephemeral_1h_input_tokens: 300 },
+      },
+    }, "claude");
+    return u.cacheWriteTokens === 400 && u.cacheWrite1hTokens === 300;
+  })()
+);
+check(
+  "no breakdown means every write is the five-minute one",
+  (() => {
+    const u = parseUsage({ usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 50 } }, "claude");
+    return u.cacheWriteTokens === 50 && u.cacheWrite1hTokens === 0;
+  })()
+);
 check(
   "claude reply carries the cache halves into canonical usage",
   claudeWithCache.usage.prompt_tokens === 950 &&

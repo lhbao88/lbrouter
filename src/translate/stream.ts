@@ -6,6 +6,7 @@ import type { ToolIdentity } from "../types.js";
 import { identityFor, unwrapCustomToolInput } from "./responsesTools.js";
 import { readUsage } from "./openai.js";
 import { mapFinishReason } from "./gemini.js";
+import { claudeCacheUsage } from "./claude.js";
 import { rememberThoughtSignature } from "./thoughtSignatures.js";
 import { rememberReasoningReplay, reasoningItemsOf } from "./reasoningReplay.js";
 
@@ -103,6 +104,8 @@ export interface StreamUsage {
    */
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** The portion of `cacheWriteTokens` written into a one-hour cache. */
+  cacheWrite1hTokens?: number;
 }
 export type UsageSink = (usage: StreamUsage) => void;
 
@@ -443,6 +446,7 @@ export async function* transformClaudeStream(
   let completionTokens = 0;
   let cacheReadTokens = 0;
   let cacheWriteTokens = 0;
+  let cacheWrite1hTokens = 0;
   /** Anthropic content-block index → OpenAI tool_calls array index. */
   const toolIndexes = new Map<number, number>();
   let nextToolIndex = 0;
@@ -483,11 +487,14 @@ export async function* transformClaudeStream(
     if (event === "message_start") {
       const usage = claudeChunk.message?.usage;
       if (usage) {
-        promptTokens = usage.input_tokens ?? 0;
-        completionTokens = usage.output_tokens ?? completionTokens;
-        // Anthropic reports cache tokens apart from input_tokens, on message_start.
-        cacheReadTokens = usage.cache_read_input_tokens ?? cacheReadTokens;
-        cacheWriteTokens = usage.cache_creation_input_tokens ?? cacheWriteTokens;
+        // Anthropic reports cache tokens apart from input_tokens, on
+        // message_start, split by TTL — see `claudeCacheUsage`.
+        const counted = claudeCacheUsage(usage, promptTokens, completionTokens, cacheWriteTokens);
+        promptTokens = counted.promptTokens;
+        completionTokens = counted.completionTokens;
+        cacheReadTokens = counted.cacheReadTokens;
+        cacheWriteTokens = counted.cacheWriteTokens;
+        cacheWrite1hTokens = counted.cacheWrite1hTokens ?? 0;
       }
       continue;
     }
@@ -569,7 +576,7 @@ export async function* transformClaudeStream(
     yield chunk({}, toolIndexes.size > 0 ? "tool_calls" : "stop");
   }
 
-  onUsage?.({ promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens });
+  onUsage?.({ promptTokens, completionTokens, cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens });
 }
 
 /**

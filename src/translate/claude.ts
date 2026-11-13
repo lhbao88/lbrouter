@@ -3,6 +3,7 @@ import type {
   CanonicalContentPart,
   CanonicalMessage,
   CanonicalToolCall,
+  TokenUsage,
 } from "../types.js";
 import { contentToText } from "./openai.js";
 
@@ -290,7 +291,7 @@ function claudeImageToDataUrl(source: any): string {
  */
 export function toClaude(
   canonical: CanonicalRequest,
-  options: { autoCache?: boolean; cacheFirstTurn?: boolean } = {}
+  options: { autoCache?: boolean; cacheFirstTurn?: boolean; cacheTtlLong?: boolean } = {}
 ): any {
   const messages: any[] = [];
   /** Mid-conversation system turns; Claude has no such role in `messages`. */
@@ -486,7 +487,7 @@ export function toClaude(
     };
   }
 
-  if (options.autoCache) applyAutoCacheBreakpoints(result, options.cacheFirstTurn);
+  if (options.autoCache) applyAutoCacheBreakpoints(result, options.cacheFirstTurn, options.cacheTtlLong);
 
   return result;
 }
@@ -519,11 +520,21 @@ export function toClaude(
  *    own segmentation better than any heuristic here.
  *  - A single message only caches tools/system when cacheFirstTurn is enabled.
  *  - Long tool turns can use a fourth breakpoint at the prior user boundary.
- *  - Prefixes below the upstream model's minimum are simply not cached.
+ *  - A prefix below the model's minimum cacheable length is not marked: the
+ *    upstream would ignore it, and a write is still billed at 1.25x. See
+ *    `MIN_CACHEABLE_PREFIX_TOKENS`.
+ *  - `ttl: "long"` moves the stable tools/system marks to a one-hour TTL. A
+ *    write then costs 2x the input price rather than 1.25x, so it is an
+ *    operator's call — a conversational tail that keeps growing stays on the
+ *    five-minute default.
  *
  * Mutates `result` in place. Exported for the translator's tests.
  */
-export function applyAutoCacheBreakpoints(result: any, cacheFirstTurn = false): void {
+export function applyAutoCacheBreakpoints(
+  result: any,
+  cacheFirstTurn = false,
+  ttlLong = false
+): void {
   if (!result || typeof result !== "object") return;
 
   const alreadyMarked = [
@@ -540,9 +551,14 @@ export function applyAutoCacheBreakpoints(result: any, cacheFirstTurn = false): 
   const growing = result.messages.length >= 2;
   if (!growing && !cacheFirstTurn) return;
 
-  const mark = (block: any): void => {
+  // The whole request is the prefix of every mark this pass can place, so the
+  // model's minimum is checked once against it.
+  if (estimateTokens(result) < minCacheablePrefixTokens(result.model)) return;
+
+  const stable: "short" | "long" = ttlLong ? "long" : "short";
+  const mark = (block: any, ttl: "short" | "long" = "short"): void => {
     if (block && typeof block === "object" && !block.cache_control) {
-      block.cache_control = { type: "ephemeral" };
+      block.cache_control = ttl === "long" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
     }
   };
 
@@ -560,7 +576,10 @@ export function applyAutoCacheBreakpoints(result: any, cacheFirstTurn = false): 
   }
 
   // Keep the previous request's user boundary reachable when a large tool
-  // turn pushes it beyond Anthropic's lookback window. Use the fourth slot.
+  // turn pushes it beyond Anthropic's lookback window. Use the fourth slot,
+  // but only when a gap that big actually exists: a mark one block behind the
+  // tail caches nothing the tail does not already cover, and an upstream
+  // rejects breakpoints closer than five blocks.
   const lastUser = result.messages.findLastIndex((m: any) => m.role === "user");
   const previousUser = result.messages.findLastIndex((m: any, i: number) => i < lastUser && m.role === "user");
   if (previousUser >= 0) {
@@ -583,12 +602,69 @@ export function applyAutoCacheBreakpoints(result: any, cacheFirstTurn = false): 
   if (Array.isArray(result.system) && result.system.length > 0) {
     const last = result.system[result.system.length - 1];
     // A text block with no text is rejected outright, so it cannot carry a mark.
-    if (last && (last.text === undefined || last.text)) mark(last);
+    if (last && (last.text === undefined || last.text)) mark(last, stable);
   }
 
   if (Array.isArray(result.tools) && result.tools.length > 0) {
-    mark(result.tools[result.tools.length - 1]);
+    mark(result.tools[result.tools.length - 1], stable);
   }
+}
+
+/**
+ * The shortest prefix an Anthropic model will cache, in input tokens.
+ *
+ * A prefix under the minimum is silently not cached, but the write that
+ * preceded it is still billed, so marking one is a pure loss. Values are
+ * Anthropic's published minimums; an unknown model gets the conservative
+ * middle. Matched on the model id's family word, so a version suffix or a
+ * dated alias does not change the answer.
+ */
+export function minCacheablePrefixTokens(model: unknown): number {
+  const id = String(model ?? "").toLowerCase();
+  if (id.includes("opus")) return 4096;
+  if (id.includes("haiku")) return 1024;
+  return 2048; // Sonnet, and anything this table has never seen.
+}
+
+/**
+ * A cheap upper-bound-ish token estimate for a Claude request body.
+ *
+ * Anthropic's own guidance is ~4 characters per token for English prose; code
+ * and JSON tokenise denser, so a charset-aware divisor is used. The result is
+ * deliberately not exact — it only decides "worth caching at all", and an
+ * over-estimate merely keeps the marks (the upstream skips a short prefix
+ * itself), while an under-estimate just leaves a small saving on the table.
+ */
+export function estimateTokens(body: any): number {
+  let chars = 0;
+  const add = (value: unknown): void => {
+    if (typeof value === "string") chars += value.length;
+  };
+  if (typeof body?.system === "string") add(body.system);
+  if (Array.isArray(body?.system)) for (const b of body.system) add(b?.text);
+  if (Array.isArray(body?.tools)) {
+    for (const t of body.tools) {
+      add(t?.name);
+      add(t?.description);
+      if (t?.input_schema !== undefined) add(JSON.stringify(t.input_schema));
+    }
+  }
+  if (Array.isArray(body?.messages)) {
+    for (const m of body.messages) {
+      if (typeof m?.content === "string") {
+        add(m.content);
+      } else if (Array.isArray(m?.content)) {
+        for (const block of m.content) {
+          add(block?.text);
+          add(block?.thinking);
+          if (block?.input !== undefined && typeof block.input !== "string") add(JSON.stringify(block.input));
+          if (typeof block?.input === "string") add(block.input);
+          if (block?.content !== undefined && typeof block.content !== "string") add(JSON.stringify(block.content));
+        }
+      }
+    }
+  }
+  return Math.ceil(chars / 3.6);
 }
 
 /**
@@ -745,18 +821,39 @@ export function fromClaude(response: any): any {
 /**
  * Parse Claude response usage
  */
-export function parseClaudeUsage(response: any): {
-  promptTokens: number;
-  completionTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-} {
+export function parseClaudeUsage(response: any): TokenUsage {
+  return claudeCacheUsage(response.usage, 0, 0, 0);
+}
+
+/**
+ * The cache halves of a Claude usage object, split by TTL.
+ *
+ * `cache_creation_input_tokens` is the total written; when the extended-TTL
+ * beta is in play Anthropic also breaks it down under `cache_creation` as
+ * `ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`. Only the hour
+ * part is returned separately — it is billed at twice the input price rather
+ * than 1.25x, so the two cannot share one number — and the 5m part is whatever
+ * of the total is not the hour part. Without the breakdown every write is
+ * five-minute, which is what every provider but a 1h-enabled Anthropic reports.
+ *
+ * `fallback` carries the values a stream already saw on an earlier event, so a
+ * later usage object that omits a field does not zero it.
+ */
+export function claudeCacheUsage(
+  usage: any,
+  promptFallback = 0,
+  completionFallback = 0,
+  writeFallback = 0
+): TokenUsage {
+  const total = usage?.cache_creation_input_tokens ?? writeFallback;
+  const hour = usage?.cache_creation?.ephemeral_1h_input_tokens ?? 0;
   return {
-    promptTokens: response.usage?.input_tokens || 0,
-    completionTokens: response.usage?.output_tokens || 0,
+    promptTokens: usage?.input_tokens ?? promptFallback,
+    completionTokens: usage?.output_tokens ?? completionFallback,
     // Anthropic reports the cache halves apart from input_tokens.
-    cacheReadTokens: response.usage?.cache_read_input_tokens || 0,
-    cacheWriteTokens: response.usage?.cache_creation_input_tokens || 0,
+    cacheReadTokens: usage?.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: total,
+    cacheWrite1hTokens: Math.min(Math.max(0, hour), Math.max(0, total)),
   };
 }
 

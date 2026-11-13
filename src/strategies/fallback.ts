@@ -125,6 +125,27 @@ function targetLabel(target: ResolvedTarget): string {
  * (401/403), rate limits (429) and 5xx are deliberately excluded: those are the
  * credential, the quota or the upstream itself, and should count against health.
  */
+/**
+ * The `anthropic-beta` header an Anthropic upstream needs for a long cache.
+ *
+ * The caller's own value is kept and the extended-TTL beta appended, never
+ * replacing it: a client that already asked for some other beta — and one of
+ * its own beyond the TTL — must not lose it to this router's setting. An
+ * unset value just becomes the one beta.
+ */
+const EXTENDED_CACHE_TTL_BETA = "extended-cache-ttl-2025-04-11";
+
+function cacheBetaHeaders(
+  caller: Record<string, string> | undefined,
+  ttlLong: boolean
+): Record<string, string> | undefined {
+  if (!ttlLong) return caller;
+  const existing = caller?.["anthropic-beta"];
+  const betas = existing ? existing.split(",").map((b) => b.trim()).filter(Boolean) : [];
+  if (!betas.includes(EXTENDED_CACHE_TTL_BETA)) betas.push(EXTENDED_CACHE_TTL_BETA);
+  return { ...(caller ?? {}), "anthropic-beta": betas.join(",") };
+}
+
 function isClientFault(status: number): boolean {
   return status === 400 || status === 404 || status === 422;
 }
@@ -154,8 +175,26 @@ export async function executeFallback(
    * `applyAutoCacheBreakpoints` for why an OpenAI caller needs it done for it.
    */
   const settings = getSettings();
-  const cacheOptions = { autoCache: settings.promptCacheAuto, cacheFirstTurn: settings.promptCacheFirstTurn };
-  const affinityTtl = settings.cacheAffinityTtlSeconds * 1000;
+  const cacheTtlLong = settings.promptCacheTtl === "long";
+  const cacheOptions = {
+    autoCache: settings.promptCacheAuto,
+    cacheFirstTurn: settings.promptCacheFirstTurn,
+    cacheTtlLong,
+  };
+  /**
+   * How long a conversation stays pinned to the account that served it.
+   *
+   * The operator's setting governs the ordinary five-minute cache. When this
+   * request is going to be written into an hour-long cache — the setting, or a
+   * caller's own `extended-cache-ttl` beta — the pin has to outlast it, or the
+   * next turn lands on another account and re-pays the (2x) write.
+   */
+  const affinityWantsHour =
+    cacheTtlLong || /extended-cache-ttl/.test(options.extraHeaders?.["anthropic-beta"] ?? "");
+  const affinityTtl = Math.max(
+    settings.cacheAffinityTtlSeconds * 1000,
+    affinityWantsHour ? 3600 * 1000 : 0
+  );
   // Reorder accounts only inside slots for the same upstream model. Model
   // selection and the strategy's fallback ladder remain unchanged.
   const keys = new Map<string, string | null>();
@@ -198,6 +237,7 @@ export async function executeFallback(
         completionTokens: number;
         cacheReadTokens?: number;
         cacheWriteTokens?: number;
+        cacheWrite1hTokens?: number;
       },
       /**
        * Set when the upstream itself was fine and only the client went away.
@@ -229,6 +269,7 @@ export async function executeFallback(
         completionTokens: usage?.completionTokens ?? 0,
         cacheReadTokens: usage?.cacheReadTokens ?? 0,
         cacheWriteTokens: usage?.cacheWriteTokens ?? 0,
+        cacheWrite1hTokens: usage?.cacheWrite1hTokens ?? 0,
         error,
       });
       const ok = status >= 200 && status < 300;
@@ -267,11 +308,18 @@ export async function executeFallback(
         {
           autoCache: cacheOptions.autoCache,
           cacheFirstTurn: cacheOptions.cacheFirstTurn,
+          cacheTtlLong: cacheOptions.cacheTtlLong,
           // A Reasoning item is only understood by a Responses upstream, and a
           // strict chat-completions one answers it with a 400.
           carryReasoning: outboundFormat === "openai-responses",
         }
       );
+      // A one-hour cache mark is gated by a beta header, and the caller's own
+      // `anthropic-beta` is forwarded the same way on every route into Claude —
+      // not only `/v1/messages`, so a chat-completions or Responses client
+      // routed here keeps whatever it asked for. Never sent to another format.
+      const extraHeaders =
+        outboundFormat === "claude" ? cacheBetaHeaders(options.extraHeaders, cacheTtlLong) : options.extraHeaders;
 
       /**
        * A parameter this endpoint refused on an earlier request is left out
@@ -311,7 +359,7 @@ export async function executeFallback(
           connection.credentials,
           proxyConfig,
           connection.baseUrl,
-          options.extraHeaders
+          extraHeaders
         )
       );
 
@@ -335,6 +383,7 @@ export async function executeFallback(
             {
               autoCache: cacheOptions.autoCache,
               cacheFirstTurn: cacheOptions.cacheFirstTurn,
+              cacheTtlLong: cacheOptions.cacheTtlLong,
               carryReasoning: outboundFormat === "openai-responses",
             }
           );
@@ -347,7 +396,7 @@ export async function executeFallback(
               connection.credentials,
               proxyConfig,
               connection.baseUrl,
-              options.extraHeaders
+              extraHeaders
             )
           );
           retriedWithStream = true;
@@ -393,7 +442,7 @@ export async function executeFallback(
               connection.credentials,
               proxyConfig,
               connection.baseUrl,
-              options.extraHeaders
+              extraHeaders
             )
           );
           responseError = response.ok ? null : await executor.parseError(response);

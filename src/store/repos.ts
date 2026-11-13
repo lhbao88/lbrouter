@@ -1,4 +1,5 @@
 import { getDb } from "./db.js";
+import { stmt } from "./stmtCache.js";
 import { createCipheriv, createDecipheriv, randomBytes, createHash } from "node:crypto";
 import { RateLimiter } from "../net/rateLimiter.js";
 import { isCloudflareIp } from "../net/cloudflareRanges.js";
@@ -108,13 +109,13 @@ function rowToProxy(row: any): Proxy {
 
 export function getAllProxies(): Proxy[] {
   const db = getDb();
-  const rows = db.prepare("SELECT * FROM proxies ORDER BY rowid ASC").all();
+  const rows = stmt("SELECT * FROM proxies ORDER BY rowid ASC").all();
   return rows.map(rowToProxy);
 }
 
 export function getProxyById(id: string): Proxy | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM proxies WHERE id = ?").get(id) as any;
+  const row = stmt("SELECT * FROM proxies WHERE id = ?").get(id) as any;
   if (!row) return null;
   return rowToProxy(row);
 }
@@ -171,7 +172,7 @@ export function createProxy(data: NewProxy): Proxy {
     updatedAt: now,
   };
 
-  db.prepare(`
+  stmt(`
     INSERT INTO proxies (
       id, name, url, type, noProxy, isActive, strictProxy,
       testStatus, lastTestedAt, lastEgressIp, lastError, createdAt, updatedAt
@@ -197,7 +198,7 @@ export function createProxy(data: NewProxy): Proxy {
 
 export function updateProxy(id: string, data: Partial<Proxy>): Proxy | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM proxies WHERE id = ?").get(id) as any;
+  const row = stmt("SELECT * FROM proxies WHERE id = ?").get(id) as any;
   if (!row) return null;
   const existing = rowToProxy(row);
 
@@ -216,7 +217,7 @@ export function updateProxy(id: string, data: Partial<Proxy>): Proxy | null {
   // Synthesized above for a corrupt row, so it must not be written back.
   const lastError = data.lastError !== undefined ? updated.lastError : row.lastError;
 
-  db.prepare(`
+  stmt(`
     UPDATE proxies SET
       name = ?, url = ?, type = ?, noProxy = ?, isActive = ?, strictProxy = ?,
       testStatus = ?, lastTestedAt = ?, lastEgressIp = ?, lastError = ?, updatedAt = ?
@@ -252,7 +253,7 @@ export function deleteProxy(id: string): boolean {
     );
   }
 
-  const result = db.prepare("DELETE FROM proxies WHERE id = ?").run(id);
+  const result = stmt("DELETE FROM proxies WHERE id = ?").run(id);
   return result.changes > 0;
 }
 
@@ -327,7 +328,7 @@ export function getAllConnections(): Connection[] {
 
 export function getConnectionById(id: string): Connection | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as any;
+  const row = stmt("SELECT * FROM connections WHERE id = ?").get(id) as any;
   if (!row) return null;
   return rowToConnection(row);
 }
@@ -416,7 +417,7 @@ export function createConnection(data: NewConnection): Connection {
     updatedAt: now,
   };
 
-  db.prepare(`
+  stmt(`
     INSERT INTO connections (
       id, provider, label, authType, credentials, baseUrl, endpointName, modelPrefix, note, proxyIds, proxyStrategy,
       proxyPinned, enabled, cooldownUntil, lastError, weight, priority, models, stats, pacing, createdAt, updatedAt
@@ -451,7 +452,7 @@ export function createConnection(data: NewConnection): Connection {
 
 export function updateConnection(id: string, data: Partial<Connection>): Connection | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM connections WHERE id = ?").get(id) as any;
+  const row = stmt("SELECT * FROM connections WHERE id = ?").get(id) as any;
   if (!row) return null;
   const existing = rowToConnection(row);
 
@@ -483,7 +484,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
    */
   const lastError = data.lastError !== undefined ? updated.lastError : row.lastError;
 
-  db.prepare(`
+  stmt(`
     UPDATE connections SET
       provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, modelPrefix = ?, note = ?, proxyIds = ?, proxyStrategy = ?,
       proxyPinned = ?, enabled = ?, cooldownUntil = ?, lastError = ?, weight = ?, priority = ?, models = ?,
@@ -542,7 +543,7 @@ export function recordConnectionResult(
   };
 
   const db = getDb();
-  db.prepare("UPDATE connections SET stats = ? WHERE id = ?").run(
+  stmt("UPDATE connections SET stats = ? WHERE id = ?").run(
     JSON.stringify(stats),
     id
   );
@@ -567,7 +568,7 @@ export function recordConnectionProbe(id: string, ok: boolean): void {
   if (consecutiveFailures === prev.consecutiveFailures) return;
 
   const db = getDb();
-  db.prepare("UPDATE connections SET stats = ? WHERE id = ?").run(
+  stmt("UPDATE connections SET stats = ? WHERE id = ?").run(
     JSON.stringify({ ...prev, consecutiveFailures }),
     id
   );
@@ -575,7 +576,7 @@ export function recordConnectionProbe(id: string, ok: boolean): void {
 
 export function deleteConnection(id: string): boolean {
   const db = getDb();
-  const result = db.prepare("DELETE FROM connections WHERE id = ?").run(id);
+  const result = stmt("DELETE FROM connections WHERE id = ?").run(id);
   return result.changes > 0;
 }
 
@@ -602,13 +603,13 @@ function rowToCombo(row: any): Combo {
 
 export function getAllCombos(): Combo[] {
   const db = getDb();
-  const rows = db.prepare("SELECT * FROM combos ORDER BY rowid ASC").all();
+  const rows = stmt("SELECT * FROM combos ORDER BY rowid ASC").all();
   return rows.map(rowToCombo);
 }
 
 export function getComboByName(name: string): Combo | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM combos WHERE name = ?").get(name) as any;
+  const row = stmt("SELECT * FROM combos WHERE name = ?").get(name) as any;
   if (!row) return null;
   return rowToCombo(row);
 }
@@ -624,7 +625,7 @@ export function createCombo(data: Omit<Combo, "createdAt" | "updatedAt" | "stats
     updatedAt: now,
   };
 
-  db.prepare(`
+  stmt(`
     INSERT INTO combos (name, strategy, models, judgeModel, stickyLimit, tuning, weights, costs, description, stats, createdAt, updatedAt)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
@@ -665,7 +666,7 @@ export function updateCombo(name: string, data: Partial<Combo>): Combo | null {
     throw new Error(`A combo named '${nextName}' already exists`);
   }
 
-  db.prepare(`
+  stmt(`
     UPDATE combos SET
       name = ?, strategy = ?, models = ?, judgeModel = ?, stickyLimit = ?, tuning = ?,
       weights = ?, costs = ?, description = ?, stats = ?, updatedAt = ?
@@ -719,7 +720,7 @@ export function recordComboResult(
   };
 
   const db = getDb();
-  db.prepare("UPDATE combos SET stats = ? WHERE name = ?").run(
+  stmt("UPDATE combos SET stats = ? WHERE name = ?").run(
     JSON.stringify(stats),
     name
   );
@@ -727,7 +728,7 @@ export function recordComboResult(
 
 export function deleteCombo(name: string): boolean {
   const db = getDb();
-  const result = db.prepare("DELETE FROM combos WHERE name = ?").run(name);
+  const result = stmt("DELETE FROM combos WHERE name = ?").run(name);
   return result.changes > 0;
 }
 
@@ -827,7 +828,7 @@ export function createApiKey(
   const spendLimitMicros = normaliseLimit(policy.spendLimitMicros);
   const userId = policy.userId ?? null;
 
-  db.prepare(`
+  stmt(`
     INSERT INTO api_keys (
       id, keyHash, label, keyPreview, lastUsedAt, requestCount, enabled,
       expiresAt, allowedModels, allowedCombos, requestLimit, tokenLimit, rpmLimit,
@@ -917,7 +918,7 @@ export function validateApiKey(
 ): { apiKey: ApiKey; rejection: ApiKeyRejection | null; retryAfter?: number } | null {
   const db = getDb();
   const keyHash = sha256(key);
-  const row = db.prepare("SELECT * FROM api_keys WHERE keyHash = ?").get(keyHash) as any;
+  const row = stmt("SELECT * FROM api_keys WHERE keyHash = ?").get(keyHash) as any;
   if (!row) return null;
 
   const apiKey = rowToApiKey(row);
@@ -935,7 +936,7 @@ export function validateApiKey(
    * request from an operator key costs no extra query.
    */
   if (apiKey.userId) {
-    const owner = db.prepare("SELECT disabled FROM users WHERE id = ?").get(apiKey.userId) as any;
+    const owner = stmt("SELECT disabled FROM users WHERE id = ?").get(apiKey.userId) as any;
     if (owner?.disabled) return { apiKey, rejection: "user_disabled" };
   }
 
@@ -954,7 +955,7 @@ export function validateApiKey(
 
   // Accepted: count the request. Best effort — never block on the write.
   try {
-    db.prepare(
+    stmt(
       "UPDATE api_keys SET lastUsedAt = ?, requestCount = requestCount + 1 WHERE id = ?"
     ).run(new Date().toISOString(), apiKey.id);
     apiKey.requestCount += 1;
@@ -977,7 +978,7 @@ function apiKeyRejection(apiKey: ApiKey): ApiKeyRejection | null {
 
 export function getAllApiKeys(): ApiKey[] {
   const db = getDb();
-  const rows = db.prepare("SELECT * FROM api_keys ORDER BY createdAt DESC").all();
+  const rows = stmt("SELECT * FROM api_keys ORDER BY createdAt DESC").all();
   return rows.map(rowToApiKey);
 }
 
@@ -1001,14 +1002,14 @@ export function countApiKeysByUser(userId: string): number {
 /** One key by id, or null. Used by the portal to check ownership before a change. */
 export function getApiKeyById(id: string): ApiKey | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
+  const row = stmt("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
   if (!row) return null;
   return rowToApiKey(row);
 }
 
 export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
+  const row = stmt("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
   if (!row) return null;
 
   const current = rowToApiKey(row);
@@ -1027,7 +1028,7 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
     spendLimitMicros: "spendLimitMicros" in data ? normaliseLimit(data.spendLimitMicros) : current.spendLimitMicros,
   };
 
-  db.prepare(`
+  stmt(`
     UPDATE api_keys SET
       label = ?, enabled = ?, expiresAt = ?, allowedModels = ?, allowedCombos = ?,
       requestLimit = ?, tokenLimit = ?, rpmLimit = ?, spendLimitMicros = ?
@@ -1054,13 +1055,13 @@ export function updateApiKey(id: string, data: Partial<ApiKey>): ApiKey | null {
  */
 export function rotateApiKey(id: string): { key: string; apiKey: ApiKey } | null {
   const db = getDb();
-  const row = db.prepare("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
+  const row = stmt("SELECT * FROM api_keys WHERE id = ?").get(id) as any;
   if (!row) return null;
 
   const key = `br_${randomBytes(24).toString("hex")}`;
   const keyHash = sha256(key);
   const keyPreview = `${key.slice(0, 11)}…${key.slice(-4)}`;
-  db.prepare("UPDATE api_keys SET keyHash = ?, keyPreview = ? WHERE id = ?").run(keyHash, keyPreview, id);
+  stmt("UPDATE api_keys SET keyHash = ?, keyPreview = ? WHERE id = ?").run(keyHash, keyPreview, id);
 
   return { key, apiKey: { ...rowToApiKey(row), keyHash, keyPreview } };
 }
@@ -1106,7 +1107,7 @@ export function addApiKeySpend(id: string | null, micros: number): void {
 
 export function deleteApiKey(id: string): boolean {
   const db = getDb();
-  const result = db.prepare("DELETE FROM api_keys WHERE id = ?").run(id);
+  const result = stmt("DELETE FROM api_keys WHERE id = ?").run(id);
   return result.changes > 0;
 }
 
@@ -1122,6 +1123,7 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
   const completionTokens = data.completionTokens ?? 0;
   const cacheReadTokens = data.cacheReadTokens ?? 0;
   const cacheWriteTokens = data.cacheWriteTokens ?? 0;
+  const cacheWrite1hTokens = data.cacheWrite1hTokens ?? 0;
 
   /**
    * Draw down the owning user's credit wallet for a paid combo, and settle this
@@ -1150,7 +1152,8 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
         // and a cache write a premium — billing the same rate for all three is
         // what the columns exist to fix.
         cacheReadTokens,
-        cacheWriteTokens
+        cacheWriteTokens,
+        cacheWrite1hTokens
       );
       if (charged) {
         costMicros = charged.cost;
@@ -1161,13 +1164,13 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     /* ignore — never let billing break a delivered response */
   }
 
-  db.prepare(`
+  stmt(`
     INSERT INTO usage (
       id, ts, combo, model, provider, connectionId, proxyId,
       status, latencyMs, promptTokens, completionTokens,
-      cacheReadTokens, cacheWriteTokens, costMicros, uncachedCostMicros, error, apiKeyId,
+      cacheReadTokens, cacheWriteTokens, cacheWrite1hTokens, costMicros, uncachedCostMicros, error, apiKeyId,
       clientIp
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     data.ts,
@@ -1182,6 +1185,7 @@ export function logUsage(data: Omit<UsageLog, "id">): void {
     completionTokens,
     cacheReadTokens,
     cacheWriteTokens,
+    cacheWrite1hTokens,
     costMicros,
     uncachedCostMicros,
     data.error ?? null,
@@ -1210,7 +1214,8 @@ type ChargeUsageHook = (
   completionTokens: number,
   usageId: string,
   cacheReadTokens: number,
-  cacheWriteTokens: number
+  cacheWriteTokens: number,
+  cacheWrite1hTokens: number
 ) => { cost: number; uncachedCost: number };
 
 let chargeUsageHook: ChargeUsageHook | null = null;
@@ -1484,7 +1489,7 @@ export function getUsageSummary(sinceHours = 24 * 7): UsageSummary {
 
 export function clearUsageLogs(): number {
   const db = getDb();
-  return db.prepare("DELETE FROM usage").run().changes;
+  return stmt("DELETE FROM usage").run().changes;
 }
 
 /**
@@ -1631,7 +1636,90 @@ export function pruneUsageLogs(days: number): number {
   if (!Number.isFinite(days) || days <= 0) return 0;
   const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
   const db = getDb();
-  return db.prepare("DELETE FROM usage WHERE ts < ?").run(cutoff).changes;
+  return stmt("DELETE FROM usage WHERE ts < ?").run(cutoff).changes;
+}
+
+// ────────────────────────────────────────────────────────────────────────────────
+// Conversation pins (explicit prompt_cache_key only)
+// ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A persisted routing pin: key → the connection that last served it, and when.
+ * See `migration036` and `src/strategies/affinity.ts`.
+ */
+export interface AffinityPin {
+  key: string;
+  connectionId: string;
+  at: number;
+}
+
+/** One row of `affinity_pins`, or none. */
+function readAffinityPin(key: string): AffinityPin | null {
+  return (getDb()
+    .prepare("SELECT key, connectionId, at FROM affinity_pins WHERE key = ?")
+    .get(key) as AffinityPin | undefined) ?? null;
+}
+
+export function loadAffinityPin(key: string, ttlMs: number): AffinityPin | null {
+  const row = readAffinityPin(key);
+  if (!row) return null;
+  if (Date.now() - row.at >= ttlMs) {
+    getDb().prepare("DELETE FROM affinity_pins WHERE key = ?").run(key);
+    return null;
+  }
+  return row;
+}
+
+/**
+ * Write a pin and prune expired ones in the same step.
+ *
+ * `at` is the write time; the age of a row is only meaningful against the TTL
+ * it was written under, so expired ones are pruned with the *caller's* TTL:
+ * rows older than that cannot be loaded anywhere. Pruning is done on every
+ * write rather than on a timer, so the table stays bounded by whatever was
+ * pinned in the last hour.
+ */
+export function saveAffinityPin(key: string, connectionId: string): void {
+  getDb().prepare(`
+    INSERT INTO affinity_pins (key, connectionId, at) VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET connectionId = excluded.connectionId, at = excluded.at
+  `).run(key, connectionId, Date.now());
+}
+
+/**
+ * Drop pins no turn could still load — older than an hour, the longest a cache
+ * can live. Called on an idle tick rather than on every turn, so a write on the
+ * hot path stays one statement.
+ */
+export function pruneAffinityPins(): void {
+  getDb().prepare("DELETE FROM affinity_pins WHERE at < ?").run(Date.now() - 3600_000);
+}
+
+export function deleteAffinityPin(key: string): void {
+  getDb().prepare("DELETE FROM affinity_pins WHERE key = ?").run(key);
+}
+
+/** Drop every pin. Exported for tests and an operator's config reset. */
+export function clearAffinityPins(): void {
+  getDb().prepare("DELETE FROM affinity_pins").run();
+}
+
+/**
+ * The pin read before routing, re-anchored so a live conversation's pin never
+ * ages out between turns.
+ *
+ * A turn reads its pin and then remembers it again on success, and that second
+ * write already re-anchors `at`. But a caller may sit idle between turns
+ * without the conversation ending (an agent waiting on a build), so the read
+ * itself counts as activity: a pin seen this turn stays alive for one more TTL
+ * from now, exactly as long as the conversation keeps being used.
+ */
+export function refreshAffinityPin(key: string): AffinityPin | null {
+  const row = readAffinityPin(key);
+  if (!row) return null;
+  const at = Date.now();
+  getDb().prepare("UPDATE affinity_pins SET at = ? WHERE key = ?").run(at, key);
+  return { ...row, at };
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -1640,14 +1728,14 @@ export function pruneUsageLogs(days: number): number {
 
 export function getSetting<T>(key: string, fallback: T): T {
   const db = getDb();
-  const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as any;
+  const row = stmt("SELECT value FROM settings WHERE key = ?").get(key) as any;
   if (!row) return fallback;
   return safeParseJson<T>(row.value, fallback);
 }
 
 export function setSetting(key: string, value: unknown): void {
   const db = getDb();
-  db.prepare(`
+  stmt(`
     INSERT INTO settings (key, value, updatedAt) VALUES (?, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = excluded.updatedAt
   `).run(key, JSON.stringify(value), new Date().toISOString());
@@ -1655,7 +1743,7 @@ export function setSetting(key: string, value: unknown): void {
 
 export function getAllSettings(): Record<string, unknown> {
   const db = getDb();
-  const rows = db.prepare("SELECT key, value FROM settings").all() as any[];
+  const rows = stmt("SELECT key, value FROM settings").all() as any[];
   const out: Record<string, unknown> = {};
   for (const row of rows) out[row.key] = safeParseJson(row.value, null);
   return out;

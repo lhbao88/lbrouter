@@ -82,6 +82,12 @@ interface CachedToken {
  * inspects or dumps this map can leak a credential.
  */
 const tokens = new Map<string, CachedToken>();
+
+/**
+ * Bound on the token table. One entry per GitHub account in use — normally a
+ * handful — but an operator pasting and removing keys must not grow it forever.
+ */
+const MAX_TOKENS = 256;
 /** In-flight exchanges, so N concurrent requests mint one token between them. */
 const pending = new Map<string, Promise<string>>();
 
@@ -96,7 +102,13 @@ async function exchange(githubToken: string, proxyConfig: ProxyConfig | null): P
 
   const attempt = mint(githubToken, proxyConfig)
     .then((minted) => {
+      tokens.delete(key);
       tokens.set(key, minted);
+      while (tokens.size > MAX_TOKENS) {
+        const oldest = tokens.keys().next();
+        if (oldest.done) break;
+        tokens.delete(oldest.value);
+      }
       return minted.token;
     })
     .finally(() => pending.delete(key));

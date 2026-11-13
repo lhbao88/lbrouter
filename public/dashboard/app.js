@@ -3510,6 +3510,18 @@ async function loadUsage({ silent = false } = {}) {
     const outTokens = t.completionTokens || 0;
     const inputTotal = freshIn + cacheRead;
     const hitRate = inputTotal > 0 ? Math.round((cacheRead / inputTotal) * 100) : 0;
+    /**
+     * A write with no read is the failure mode worth naming: the prefix is
+     * being re-paid every turn because the conversation moved to another
+     * account, or a breakpoint sits on a tail that changes. The ratio is shown
+     * beside the hit rate so an operator sees it without opening the log.
+     */
+    const writeReadRatio = cacheRead > 0 ? cacheWrite / cacheRead : (cacheWrite > 0 ? Infinity : 0);
+    const writeReadHint = cacheWrite === 0
+      ? "No cache writes in this window."
+      : cacheRead === 0
+        ? `${cacheWrite.toLocaleString()} written, never read — every turn is re-paying the prefix. Check routing affinity and whether the conversation stays on one account.`
+        : `${(writeReadRatio * 100).toFixed(0)}% as much written as read. A healthy cached conversation writes far less than it reads.`;
     const savedMicros = t.cacheSavedMicros || 0;
     const uncachedMicros = t.cacheUncachedMicros || 0;
     const savedPct = uncachedMicros > 0 ? Math.round((savedMicros / uncachedMicros) * 100) : 0;
@@ -3519,7 +3531,7 @@ async function loadUsage({ silent = false } = {}) {
       <div class="usage-stat"><b>${t.avgLatencyMs}ms</b><span>avg latency</span></div>
       <div class="usage-stat" title="Input tokens billed at the full rate — everything the upstream did not serve from its cache."><b>${freshIn.toLocaleString()}</b><span>input tokens</span></div>
       <div class="usage-stat" title="Input tokens served from the upstream's prompt cache, billed far cheaper than a fresh read."><b>${cacheRead.toLocaleString()}</b><span>cache read</span></div>
-      <div class="usage-stat" title="Tokens written into the prompt cache on a miss. Anthropic charges a premium for these; most other providers do not report them."><b>${cacheWrite.toLocaleString()}</b><span>cache write</span></div>
+      <div class="usage-stat" title="${writeReadHint}"><b>${cacheWrite.toLocaleString()}</b><span>cache write</span></div>
       <div class="usage-stat" title="Share of all input tokens that came from the cache. Rising across a conversation is healthy; flat at 0% means the prefix is being rewritten every turn."><b>${hitRate}%</b><span>cache hit rate</span></div>
       <div class="usage-stat" title="Money the prompt cache saved on paid combos over this window: what this traffic would have cost with no cache, minus what it did cost."><b>${savedMicros > 0 ? `$${(savedMicros / 1e6).toFixed(2)}` : "—"}</b><span>${savedPct > 0 ? `cache saved · ${savedPct}%` : "cache saved"}</span></div>
       <div class="usage-stat" title="Tokens the model generated"><b>${outTokens.toLocaleString()}</b><span>output tokens</span></div>
@@ -5011,6 +5023,7 @@ function lifetimeBlock(l) {
   const out = l.completionTokens || 0;
   const freshIn = l.promptTokens || 0;
   const cacheRead = l.cacheReadTokens || 0;
+  const cacheWrite = l.cacheWriteTokens || 0;
   const inputTotal = freshIn + cacheRead;
   const hitRate = inputTotal > 0 ? Math.round((cacheRead / inputTotal) * 100) : 0;
   return `
@@ -5019,6 +5032,7 @@ function lifetimeBlock(l) {
       <div class="usage-stat"><b>${nfmt(l.failures)}</b><span>failures</span></div>
       <div class="usage-stat"><b>${nfmt(freshIn)}</b><span>input tokens</span></div>
       <div class="usage-stat"><b>${nfmt(cacheRead)}</b><span>cache read</span></div>
+      <div class="usage-stat"><b>${nfmt(cacheWrite)}</b><span>cache write</span></div>
       <div class="usage-stat"><b>${nfmt(out)}</b><span>output tokens</span></div>
       <div class="usage-stat"><b>${hitRate}%</b><span>cache hit rate</span></div>
       <div class="usage-stat"><b>$${(l.spendUsd || 0).toFixed(2)}</b><span>spent</span></div>

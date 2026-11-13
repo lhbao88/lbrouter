@@ -418,7 +418,15 @@ const repairs = new Map<string, RepairEntry>();
  * the operator configured never reaches the model would be a different kind of
  * trap, so each verdict is said out loud once after it is first applied.
  */
-const announced = new Set<string>();
+const announced = new Map<string, true>();
+
+/**
+ * Bound on the announcement table. Each entry is the size of a verdict key —
+ * provider, base URL, model, field — and a deployment that probes many models
+ * (the endpoint scan does) would otherwise grow it on every first refusal of
+ * the process's life. Evicted in insertion order like the other tables.
+ */
+const MAX_ANNOUNCED = 1024;
 
 /**
  * The identity a verdict belongs to.
@@ -514,7 +522,12 @@ export function applyRememberedRepairs(
     applied.push(entry.repair.field);
 
     if (!announced.has(key)) {
-      announced.add(key);
+      announced.set(key, true);
+      while (announced.size > MAX_ANNOUNCED) {
+        const oldest = announced.keys().next();
+        if (oldest.done) break;
+        announced.delete(oldest.value);
+      }
       const what =
         entry.repair.how === "json-schema"
           ? `rewriting '${entry.repair.field}' into the json_schema form`

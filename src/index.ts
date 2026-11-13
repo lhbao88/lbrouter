@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import type { Context } from "hono";
+import type { Context, MiddlewareHandler } from "hono";
+import { etag } from "hono/etag";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { cors } from "hono/cors";
@@ -8,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { config, publicBaseUrl } from "./config.js";
 import { getDb, closeDb } from "./store/db.js";
-import { pruneUsageLogs } from "./store/repos.js";
+import { pruneUsageLogs, pruneAffinityPins } from "./store/repos.js";
 import { getSettings, resolvedPublicUrl, freeTokenBudget, freeTokenWindowStart } from "./settings.js";
 import v1 from "./api/v1.js";
 import admin from "./api/admin.js";
@@ -85,7 +86,17 @@ app.route("/api", admin);
  */
 const PORTAL_DIR = fileURLToPath(new URL("../public/portal", import.meta.url));
 
+/** The portal's own copy of the policy below; see `staticCacheHeaders`. */
+const portalAssetCacheHeaders: MiddlewareHandler = async (c, next) => {
+  await next();
+  if (c.res.status === 200 && !c.res.headers.has("cache-control")) {
+    c.res.headers.set("Cache-Control", "no-cache");
+  }
+};
+
 // Portal assets, addressed as /app/* by its index.html.
+app.use("/app/*", portalAssetCacheHeaders);
+app.use("/app/*", etag());
 app.use("/app/*", serveStatic({ root: PORTAL_DIR, rewriteRequestPath: (p) => p.replace(/^\/app/, "") || "/" }));
 
 /**
@@ -136,7 +147,9 @@ async function servePortalPage(file: string, c: Context) {
     if (portalIndexCache.size >= PORTAL_INDEX_MAX) portalIndexCache.clear();
     portalIndexCache.set(key, html);
   }
-  return c.html(html);
+  // `c.html` re-encodes per request; hand the reader the same cached bytes a
+  // static file would be served with, plus the charset the header needs.
+  return c.body(html, 200, { "Content-Type": "text/html; charset=UTF-8" });
 }
 
 /** The portal is the front door: "/" and the legacy "/app" both open it. */
@@ -154,7 +167,26 @@ app.get("/privacy", (c) => servePortalPage("privacy.html", c));
 app.get("/admin", serveStatic({ root: PUBLIC_DIR, rewriteRequestPath: () => "/index.html" }));
 app.get("/admin/", serveStatic({ root: PUBLIC_DIR, rewriteRequestPath: () => "/index.html" }));
 
+/**
+ * Give every static asset a revalidatable cache policy.
+ *
+ * `serveStatic` sends no `Cache-Control` at all, so a browser re-downloads
+ * app.js (236 KB) on every visit. The files keep their bare URLs — no build
+ * fingerprint is added — so `no-cache` plus a strong `ETag` is the honest
+ * policy: the browser keeps its copy, asks once per load, and is answered
+ * `304 Not Modified` when nothing changed. That removes the re-download while
+ * never serving a stale asset after a deploy.
+ */
+const staticCacheHeaders: MiddlewareHandler = async (c, next) => {
+  await next();
+  if (c.res.status === 200 && !c.res.headers.has("cache-control")) {
+    c.res.headers.set("Cache-Control", "no-cache");
+  }
+};
+
 // Remaining static files (dashboard assets, favicon, …) from public/.
+app.use("/*", staticCacheHeaders);
+app.use("/*", etag());
 app.use("/*", serveStatic({ root: PUBLIC_DIR }));
 
 // Any unhandled throw must still return JSON — clients parse error bodies.
@@ -266,6 +298,9 @@ function startUsagePruning(): void {
       // sweep them on the same hourly pass.
       const tokens = pruneEmailTokens();
       if (tokens > 0) console.log(`[mail] Pruned ${tokens} expired email tokens`);
+      // Conversation pins outlive the process on purpose; rows no turn could
+      // load any more (past an hour) are just growth — see `migration036`.
+      pruneAffinityPins();
     } catch (error: any) {
       console.warn(`[replay] Prune failed: ${error.message}`);
     }

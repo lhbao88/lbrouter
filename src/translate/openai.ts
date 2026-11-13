@@ -53,11 +53,38 @@ export function fromOpenAI(body: any): CanonicalRequest {
   let lead = 0;
   while (lead < incoming.length && incoming[lead]?.role === "system") lead++;
 
-  if (lead > 0) {
-    canonical.system = incoming
-      .slice(0, lead)
-      .map((m: any) => contentToText(m.content))
-      .join("\n\n");
+  /**
+   * A body-level `system` string and leading `system` messages are the same
+   * thing to every OpenAI-compatible server — the field is dropped there and
+   * only the messages are read — so a caller may set either. Both are folded
+   * into one prompt: keep only `messages` and the field would be silently
+   * dropped, and the whole system prompt would vanish from the request.
+   */
+  const leadingSystem = incoming.slice(0, lead);
+  const markedSystem = leadingSystem.some((m: any) => Array.isArray(m?.content) && m.content.some((b: any) => b?.cache_control));
+  const systemParts: string[] = [];
+  if (typeof body.system === "string" && body.system) systemParts.push(body.system);
+  for (const m of leadingSystem) {
+    const text = contentToText(m.content);
+    if (text) systemParts.push(text);
+  }
+  if (systemParts.length > 0) canonical.system = systemParts.join("\n\n");
+  /**
+   * A leading system message that carries a breakpoint keeps its original
+   * blocks, so the Claude output re-emits the same segmentation and the mark
+   * survives. The flattened string above is for every other dialect; a body
+   * with no mark keeps only the string, as before.
+   */
+  if (markedSystem) {
+    canonical.systemBlocks = [
+      ...(typeof body.system === "string" && body.system ? [{ text: body.system }] : []),
+      ...leadingSystem.flatMap((m: any) =>
+        Array.isArray(m.content)
+          ? m.content.filter((b: any) => typeof b?.text === "string" && b.text)
+              .map((b: any) => ({ text: b.text, ...(b.cache_control ? { cacheControl: b.cache_control } : {}) }))
+          : []
+      ),
+    ];
   }
 
   canonical.messages = incoming.slice(lead).map((m: any) => {

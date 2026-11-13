@@ -1,7 +1,8 @@
 /** Cache regressions: identity, expiry, eviction and model-preserving routing. */
 import assert from "node:assert/strict";
-import { conversationKey, rememberAffine, preferAffine, preferAffineGroups, resetAffinity } from "../src/strategies/affinity.js";
+import { conversationKey, rememberAffine, preferAffine, preferAffineGroups, resetAffinity, forgetAffine } from "../src/strategies/affinity.js";
 import { applyAutoCacheBreakpoints } from "../src/translate/claude.js";
+import { clearAffinityPins, loadAffinityPin } from "../src/store/repos.js";
 
 function check(label: string, run: () => void) {
   run();
@@ -48,6 +49,33 @@ check("affinity expires and evicts oldest successful turns", () => {
     assert.equal(preferAffine(pool, "new", 100)[0].connection.id, "two");
   } finally { Date.now = realNow; resetAffinity(); }
 });
+check("an explicit conversation pin survives a process restart", () => {
+  // Reset clears the in-memory map the way a restart does; the SQLite pin is
+  // what a `rememberAffine` on an explicit key also wrote, and what is read
+  // back. `key()` re-registers the name even though `resetAffinity` dropped it.
+  clearAffinityPins();
+  const k = conversationKey({ prompt_cache_key: "restart-me" }, "scope")!;
+  rememberAffine(k, "a2");
+  resetAffinity();
+  conversationKey({ prompt_cache_key: "restart-me" }, "scope");
+  assert.equal(preferAffine([target("a1"), target("a2")], k)[0].connection.id, "a2");
+});
+check("an inferred prefix pin is not persisted", () => {
+  clearAffinityPins();
+  const k = key(body("rules", "hello"))!;
+  rememberAffine(k, "a2");
+  resetAffinity();
+  assert.equal(preferAffine([target("a1"), target("a2")], k)[0].connection.id, "a1");
+  assert.equal(loadAffinityPin(k, 5 * 60_000), null);
+});
+check("forgetting an explicit pin removes it from the table too", () => {
+  clearAffinityPins();
+  const k = key({ prompt_cache_key: "forget-me" })!;
+  rememberAffine(k, "a2");
+  assert.ok(loadAffinityPin(k, 5 * 60_000));
+  forgetAffine(k, "a2");
+  assert.equal(loadAffinityPin(k, 5 * 60_000), null);
+});
 check("mixed-model affinity preserves model slots and rejects failed accounts", () => {
   const pool = [target("a1"), target("b1", "b"), target("a2"), target("b2", "b")];
   rememberAffine("a", "a2");
@@ -59,7 +87,10 @@ check("mixed-model affinity preserves model slots and rejects failed accounts", 
   resetAffinity();
 });
 check("first-turn static caching is opt-in and leaves unique user content unmarked", () => {
-  const make = () => ({ system: "rules", tools: [{ name: "read" }], messages: [{ role: "user", content: "unique" }] });
+  // Long enough to clear the default model's minimum prefix, or nothing is
+  // marked on purpose and the test would pass for the wrong reason.
+  const rules = "rules ".repeat(1500);
+  const make = () => ({ system: rules, tools: [{ name: "read", description: "read a file" }], messages: [{ role: "user", content: "unique" }] });
   const off = make();
   applyAutoCacheBreakpoints(off);
   assert.ok(!JSON.stringify(off).includes("cache_control"));
@@ -70,7 +101,7 @@ check("first-turn static caching is opt-in and leaves unique user content unmark
 });
 check("long tool turns retain prior user boundary within four breakpoints", () => {
   const request: any = {
-    system: "rules", tools: [{ name: "read" }], messages: [
+    system: "rules ".repeat(1500), tools: [{ name: "read" }], messages: [
       { role: "user", content: "previous" },
       { role: "assistant", content: Array.from({ length: 21 }, (_, i) => ({ type: "tool_use", id: `t${i}`, name: "read", input: {} })) },
       { role: "user", content: Array.from({ length: 21 }, (_, i) => ({ type: "tool_result", tool_use_id: `t${i}`, content: "result" })) },

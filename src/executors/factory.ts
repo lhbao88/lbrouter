@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { adaptFactoryBody } from "./factoryPrompt.js";
 import type { ConnectionCredentials } from "../types.js";
@@ -23,6 +24,20 @@ const API_EU = "https://api.eu.factory.ai";
  * access token, which is what the org is a property of.
  */
 const orgCache = new Map<string, { organizationId: string; region: string }>();
+
+/**
+ * The cache key: a digest of the token, never the token.
+ *
+ * The map only needs one value per token, and a long-lived table holding raw
+ * access tokens is a credential store nobody asked for — a heap dump or a debug
+ * print would leak every Factory account. The digest is unbounded like the
+ * table it keys, so it is capped (a token is remembered only while in use).
+ */
+const MAX_ORG_CACHE = 256;
+
+function orgKey(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
 
 /**
  * Factory serves an Anthropic-shaped surface, so nothing about the body is
@@ -78,14 +93,22 @@ export class FactoryExecutor extends BaseExecutor {
     const token = credentials.accessToken ?? "";
     if (!token) return credentials;
 
-    let known = orgCache.get(token);
+    const key = orgKey(token);
+    let known = orgCache.get(key);
     if (!known) {
       try {
         const { resolveFactoryAccount } = await import("../oauth/factory.js");
         const account = await resolveFactoryAccount(token, credentials.refreshToken);
         if (!account.organizationId) return credentials;
         known = { organizationId: account.organizationId, region: account.region };
-        orgCache.set(token, known);
+        // Reinsertion keeps it at the end of the map's order, the eviction queue.
+        orgCache.delete(key);
+        orgCache.set(key, known);
+        while (orgCache.size > MAX_ORG_CACHE) {
+          const oldest = orgCache.keys().next();
+          if (oldest.done) break;
+          orgCache.delete(oldest.value);
+        }
       } catch {
         return credentials;
       }

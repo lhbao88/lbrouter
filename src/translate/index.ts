@@ -29,7 +29,7 @@ export function translateRequest(
    * a replay — is not rewritten; the strategy layer passes the operator's
    * setting.
    */
-  options: { autoCache?: boolean; cacheFirstTurn?: boolean; carryReasoning?: boolean } = {}
+  options: { autoCache?: boolean; cacheFirstTurn?: boolean; cacheTtlLong?: boolean; carryReasoning?: boolean } = {}
 ): any {
   // Step 1: inbound → canonical
   // Public clients use chat completions or Anthropic Messages; the rest are
@@ -51,7 +51,11 @@ export function translateRequest(
      */
     return toResponses(canonical, defaultReasoningEffort);
   } else if (outboundFormat === "claude") {
-    return toClaude(canonical, { autoCache: options.autoCache, cacheFirstTurn: options.cacheFirstTurn });
+    return toClaude(canonical, {
+      autoCache: options.autoCache,
+      cacheFirstTurn: options.cacheFirstTurn,
+      cacheTtlLong: options.cacheTtlLong,
+    });
   } else if (outboundFormat === "gemini") {
     return toGemini(canonical);
   }

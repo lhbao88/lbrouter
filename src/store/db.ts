@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { join } from "node:path";
 import { mkdirSync, existsSync } from "node:fs";
 import { config } from "../config.js";
+import { clearStatementCache } from "./stmtCache.js";
 
 let db: Database.Database | null = null;
 
@@ -17,6 +18,22 @@ export function getDb(): Database.Database {
   db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
+  /**
+   * WAL's default is NORMAL, which is durable across an application crash and
+   * only risks the last transactions on a power loss — the same trade the
+   * database already took by choosing WAL, so naming it changes nothing.
+   */
+  db.pragma("synchronous = NORMAL");
+  /**
+   * Page cache and sort scratch. better-sqlite3's default cache is ~16 MB, tiny
+   * for a usage table scanned by the dashboard, and temp_store=FILE puts every
+   * large GROUP BY through disk. Explicit sizes keep the busy window off the
+   * page cache; `mmap_size` is a ceiling SQLite only maps as needed.
+   */
+  db.pragma("cache_size = -65536");
+  db.pragma("temp_store = MEMORY");
+  db.pragma("mmap_size = 268435456");
+  db.pragma("busy_timeout = 5000");
 
   runMigrations(db);
 
@@ -234,6 +251,12 @@ function runMigrations(db: Database.Database) {
     console.log("Running migration 035...");
     migration035(db);
     db.pragma("user_version = 35");
+  }
+
+  if (version < 36) {
+    console.log("Running migration 036...");
+    migration036(db);
+    db.pragma("user_version = 36");
   }
 
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
@@ -915,6 +938,37 @@ function migration035(db: Database.Database) {
 }
 
 /**
+ * One-hour prompt-cache writes, and the conversation pins that keep them warm.
+ *
+ * Anthropic bills an hour-long cache write at twice the input price, not the
+ * 1.25x of its five-minute cache, so the hour part of `cacheWriteTokens` has to
+ * be stored apart to price a row correctly — see `migration010` and
+ * `costMicros`. Every other provider writes 0 here, as do rows from before.
+ *
+ * `affinity_pins` persists the routing affinity for conversations that named
+ * themselves with an explicit `prompt_cache_key`: an in-memory pin dies on
+ * restart (or a PM2 reload) mid-conversation, and the next turn lands on
+ * another account and re-pays the write. Keys the router inferred from the
+ * prefix are not stored — there are too many, and an agent usually supplies a
+ * key anyway.
+ *
+ * `usage(combo, ts)` serves the combo activity window, which scans the whole
+ * usage table per dashboard refresh and had no index on `combo`.
+ */
+function migration036(db: Database.Database) {
+  addColumn(db, "usage", "cacheWrite1hTokens", "INTEGER NOT NULL DEFAULT 0");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS affinity_pins (
+      key TEXT PRIMARY KEY,
+      connectionId TEXT NOT NULL,
+      at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_affinity_pins_at ON affinity_pins(at);
+    CREATE INDEX IF NOT EXISTS idx_usage_combo_ts ON usage(combo, ts);
+  `);
+}
+
+/**
  * Gift codes: a redeemable secret that grants either wallet credit or a block of
  * extra free-model tokens when a user redeems it.
  *
@@ -1399,5 +1453,7 @@ export function closeDb() {
   if (db) {
     db.close();
     db = null;
+    // Statements belong to the handle that built them; keep none across a close.
+    clearStatementCache();
   }
 }

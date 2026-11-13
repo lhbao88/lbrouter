@@ -83,7 +83,33 @@ function blocksOf(body: any): string[] {
     : Array.isArray(body?.input)
       ? body.input
       : [];
+  /**
+   * A run of tool results is one block, not one block per call.
+   *
+   * A parallel tool turn appends one result message per call, back to back.
+   * As separate blocks every turn's re-send shared only up to the first
+   * result, so the estimate charged the whole batch as new on every turn even
+   * though the upstream serves it from cache. A non-tool message inside the
+   * run ends the group, so the count never falls below the per-message one.
+   */
+  let toolRun = "";
+  const flushTools = () => {
+    // Never collides with the tool *declaration* block, tagged "t".
+    if (toolRun) blocks.push(`r\0${toolRun}`);
+    toolRun = "";
+  };
   for (const m of items) {
+    const role = typeof m?.role === "string" ? m.role : "";
+    if (role === "tool" || role === "function") {
+      let text = "";
+      if (typeof m?.content === "string") text = m.content;
+      else if (Array.isArray(m?.content)) {
+        for (const p of m.content) if (typeof p?.text === "string") text += p.text;
+      }
+      toolRun += `\0${text}`;
+      continue;
+    }
+    flushTools();
     let text = "";
     if (typeof m === "string") text = m;
     else if (typeof m?.content === "string") text = m.content;
@@ -93,9 +119,9 @@ function blocksOf(body: any): string[] {
         else if (typeof p?.content === "string") text += p.content;
       }
     }
-    const role = typeof m?.role === "string" ? m.role : "";
     blocks.push(`m\0${role}\0${text}`);
   }
+  flushTools();
   return blocks;
 }
 
@@ -117,13 +143,19 @@ function outputAllowance(body: any): number {
   return 1000;
 }
 
-/** Drop the least-recently-touched keys once the map is over its cap. */
-function evict(now: number): void {
-  if (store.size <= MAX_KEYS) return;
-  const target = Math.floor(MAX_KEYS * 0.8);
-  const oldest = [...store.entries()].sort((a, b) => a[1].touched - b[1].touched);
-  for (let i = 0; i < store.size - target && i < oldest.length; i++) {
-    store.delete(oldest[i][0]);
+/**
+ * Drop the least-recently-touched keys once the map is over its cap.
+ *
+ * Map insertion order is this table's eviction queue: an entry is deleted and
+ * re-inserted on every touch, so the first keys iterated are the oldest.
+ * Sorting the whole map on the request path (what this used to do once it grew
+ * past the cap) was O(n log n) per call for no better answer.
+ */
+function evict(): void {
+  while (store.size > MAX_KEYS) {
+    const oldest = store.keys().next();
+    if (oldest.done) break;
+    store.delete(oldest.value);
   }
 }
 
@@ -160,8 +192,11 @@ export function estimateNewTokens(apiKeyId: string | null, body: any, now = Date
   if (apiKeyId) {
     const keep = Math.min(blocks.length, MAX_MESSAGES);
     const from = blocks.length - keep;
+    // Delete first so the re-insertion lands at the end of the Map's order —
+    // that order is `evict`'s queue.
+    store.delete(apiKeyId);
     store.set(apiKeyId, { hashes: hashes.slice(from), tokens: tokens.slice(from), touched: now });
-    evict(now);
+    evict();
   }
 
   return delta + outputAllowance(body);

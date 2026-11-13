@@ -21,6 +21,7 @@ process.env.DATA_DIR = TEMP_DATA_DIR;
 // config.ts reads DATA_DIR at module load, so every src import comes after this.
 const { config } = await import("../src/config.js");
 const repos = await import("../src/store/repos.js");
+const { stmt, clearStatementCache } = await import("../src/store/stmtCache.js");
 
 let pass = 0;
 let fail = 0;
@@ -701,6 +702,17 @@ for (const label of ["policy-scoped", "policy-loose", "policy-expired", "policy-
     userRepos.costMicros("cache-priced", 1_000_000, 1_000_000) === 3_000_000,
     String(userRepos.costMicros("cache-priced", 1_000_000, 1_000_000))
   );
+  check(
+    "a one-hour cache write is billed at twice input",
+    userRepos.costMicros("cache-priced", 0, 0, 0, 1_000_000, 1_000_000) === 2_000_000,
+    String(userRepos.costMicros("cache-priced", 0, 0, 0, 1_000_000, 1_000_000))
+  );
+  check(
+    "a write split between the two TTLs is priced in both parts",
+    // 400k at 1.25x ($0.50) + 600k at 2x ($1.20) = $1.70
+    userRepos.costMicros("cache-priced", 0, 0, 0, 1_000_000, 600_000) === 1_700_000,
+    String(userRepos.costMicros("cache-priced", 0, 0, 0, 1_000_000, 600_000))
+  );
 
   userRepos.upsertCatalogEntry("cache-priced", { priceCacheReadPerMTokensMicros: 0 });
   check(
@@ -851,6 +863,19 @@ repos.deleteProxy(p1.id);
 repos.deleteCombo("store-combo-2");
 repos.deleteCombo("store-combo-taken");
 repos.deleteApiKey(keyA.id);
+
+check(
+  "the statement cache hands back the same prepared statement",
+  stmt("SELECT 1") === stmt("SELECT 1") && stmt("SELECT 1") !== stmt("SELECT 2")
+);
+check(
+  "and prepares nothing before it is first asked for",
+  (() => {
+    clearStatementCache();
+    const first = stmt("SELECT 3");
+    return first === stmt("SELECT 3") && first.get() !== undefined;
+  })()
+);
 
 console.log("");
 console.log(`${pass} passing, ${fail} failing`);

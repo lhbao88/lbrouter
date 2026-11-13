@@ -151,6 +151,18 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "General",
   },
   {
+    key: "promptCacheTtl",
+    label: "Automatic cache lifetime",
+    help: "How long the automatically placed breakpoints on tools and system prompts live. \"short\" is Anthropic's five-minute cache, written at 1.25x the input price. \"long\" keeps them for an hour, written at 2x — worth it only for sessions whose turns are spread out. A conversation's growing tail always uses the short cache. Ignored when the client places its own breakpoints.",
+    type: "select",
+    options: [
+      { value: "short", label: "Short — five minutes (1.25x write)" },
+      { value: "long", label: "Long — one hour (2x write)" },
+    ],
+    default: "short",
+    group: "General",
+  },
+  {
     key: "promptCacheAuto",
     label: "Automatic prompt caching",
     help: "Add cache breakpoints on stable tools/system and a growing conversation for Anthropic upstreams. Long tool turns can use a fourth breakpoint on prior history. Existing client breakpoints are preserved. Cache hits depend on upstream token thresholds, TTL and exact prefix matching.",
@@ -711,6 +723,7 @@ export interface Settings {
   maxFailurePenalty: number;
   usageRetentionDays: number;
   promptCacheAuto: boolean;
+  promptCacheTtl: "short" | "long";
   promptCacheFirstTurn: boolean;
   cacheAffinityTtlSeconds: number;
   cacheAffinityMaxEntries: number;
@@ -876,6 +889,7 @@ export function getSettings(): Settings {
     maxFailurePenalty: readNumber("maxFailurePenalty"),
     usageRetentionDays: readNumber("usageRetentionDays"),
     promptCacheAuto: readBoolean("promptCacheAuto"),
+    promptCacheTtl: readSelect("promptCacheTtl") === "long" ? "long" : "short",
     promptCacheFirstTurn: readBoolean("promptCacheFirstTurn"),
     cacheAffinityTtlSeconds: readNumber("cacheAffinityTtlSeconds"),
     cacheAffinityMaxEntries: readNumber("cacheAffinityMaxEntries"),

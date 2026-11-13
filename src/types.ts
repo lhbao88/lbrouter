@@ -66,7 +66,17 @@ export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
   cacheReadTokens: number;
+  /** All cache writes; the one-hour part is included in this total. */
   cacheWriteTokens: number;
+  /**
+   * How much of `cacheWriteTokens` went into a one-hour cache.
+   *
+   * Anthropic bills an hour-long write at twice the input price rather than
+   * 1.25x, so the two cannot be priced off one number. Every other provider (and
+   * a Claude without the extended-TTL beta) leaves this 0 and all writes are
+   * five-minute.
+   */
+  cacheWrite1hTokens?: number;
 }
 
 export interface CanonicalTool {
@@ -902,6 +912,11 @@ export interface UsageLog {
    */
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /**
+   * The part of `cacheWriteTokens` that went into a one-hour cache, priced at
+   * twice input rather than 1.25x. Always a subset of the total; 0 elsewhere.
+   */
+  cacheWrite1hTokens?: number;
   /**
    * Micro-USD actually charged for this request, frozen when the row is written.
    *
