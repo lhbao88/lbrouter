@@ -56,6 +56,11 @@ export function createCpxResearch(): RewardNetwork {
     label: "CPX Research",
     blurb: "Surveys, offers and short tasks.",
 
+    // Published in the CPX dashboard's security notice. Their IPv6 entry is a /64
+    // written as one address, so the last group is matched by prefix below rather
+    // than compared literally.
+    callbackIps: ["157.90.97.92", "188.40.3.73", "2a01:4f8:d0a:30ff::/64"],
+
     isConfigured(s: Settings): boolean {
       return Boolean(s.cpxAppId && s.cpxSecureHash);
     },
@@ -73,6 +78,9 @@ export function createCpxResearch(): RewardNetwork {
         // CPX matches duplicate users by email and asks for it before the wall
         // otherwise; passing it avoids that prompt.
         ...(ctx.email ? [`email=${encodeURIComponent(ctx.email)}`] : []),
+        // The survey API takes the user's own address for targeting; send it on
+        // the wall too so CPX is not left to infer our server's location.
+        ...(ctx.clientIp ? [`ip_user=${encodeURIComponent(ctx.clientIp)}`] : []),
       ].join("&");
       return `${OFFERWALL_BASE}?${q}`;
     },

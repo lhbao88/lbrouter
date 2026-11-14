@@ -28,6 +28,16 @@ export interface EntryContext {
   email?: string;
   /** The user's display name, for networks that show it on the wall. */
   displayName?: string;
+  /**
+   * The user's real IP, when the network accepts one.
+   *
+   * CPX uses it to target and de-duplicate: given the request's own address it
+   * matches surveys to where the user actually is, rather than to wherever this
+   * server sits. On a self-hosted install the two differ (a German user hitting
+   * a Vietnamese server), and the wrong one shrinks the pool and raises
+   * screenouts. Null when the address could not be derived.
+   */
+  clientIp?: string | null;
 }
 
 /**
@@ -109,6 +119,16 @@ export interface RewardNetwork {
    * — what the network signed.
    */
   verify(query: Record<string, string>, fullUrlNoHash: string, queryNoHash: string, settings: Settings): boolean;
+  /**
+   * The addresses this network posts back from, when it publishes them.
+   *
+   * A second lock on the same door as `verify`: the signature proves the caller
+   * holds the secret, the address proves the call came from the network. CPX asks
+   * for both explicitly in its dashboard ("make sure your server only accepts
+   * postbacks from our IP addresses"). Absent means the network publishes none —
+   * the signature then stands alone, as it always did.
+   */
+  callbackIps?: string[];
   /**
    * Reduce a verified callback to the shared shape. Kept separate from
    * `verify` so the signature check is always the gate and a parse bug can only

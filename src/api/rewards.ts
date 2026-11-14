@@ -19,6 +19,8 @@
  * cap, and the grant. Adding a network does not touch this file.
  */
 import { Hono } from "hono";
+import { clientIp } from "../net/clientIp.js";
+import { buildIpMatcher } from "../rewards/ipAllowlist.js";
 import { verifyToken } from "../auth/session.js";
 import { getUserById, createRewardSession, creditReward, reverseReward, getRewardEvents, getRewardEarnedSince, getRewardSessionUserId } from "../store/userRepos.js";
 import { liveRewardNetworks, getRewardNetwork, rewardPayout, rewardsEnabled, allRewardNetworkIds } from "../rewards/index.js";
@@ -26,6 +28,24 @@ import { getSettings } from "../settings.js";
 import type { User } from "../types.js";
 
 const rewards = new Hono<{ Variables: { user: User } }>();
+
+/**
+ * One matcher per network, built on first use.
+ *
+ * Building a BlockList parses every range; doing that on each callback would be
+ * wasted work on the one route a network may call thousands of times a day. The
+ * list is a constant published by the network, so it cannot go stale at runtime —
+ * a change ships as a deploy.
+ */
+const ipMatchers = new Map<string, ReturnType<typeof buildIpMatcher>>();
+function callbackIpMatcher(net: { id: string; callbackIps?: string[] }) {
+  let m = ipMatchers.get(net.id);
+  if (!m) {
+    m = buildIpMatcher(net.callbackIps ?? []);
+    ipMatchers.set(net.id, m);
+  }
+  return m;
+}
 
 /** Micro-USD in a dollar, matching the wallet. */
 const MICROS_PER_USD = 1_000_000;
@@ -110,6 +130,7 @@ rewards.post("/start", async (c) => {
       currencyName: payout.currencyName,
       email: user.email || undefined,
       displayName: user.displayName || undefined,
+      clientIp: clientIp(c),
     },
     getSettings()
   );
@@ -181,6 +202,20 @@ rewards.get("/callback/:provider", async (c) => {
 
   if (!net.verify(query, fullNoHash, queryNoHash, getSettings())) {
     console.warn(`[rewards] ${net.id} callback rejected: bad signature`);
+    return c.text(callbackAck(net.id));
+  }
+
+  // A second lock, on for networks that publish their sending addresses. The
+  // signature already proves the caller holds the secret; this additionally
+  // proves the call came from the network and not from a replayed URL. It is
+  // only enforced when the address is knowable — behind an unconfigured proxy
+  // the peer is the proxy, and a hard check would reject genuine callbacks.
+  const source = clientIp(c);
+  if (net.callbackIps?.length && source && !callbackIpMatcher(net).check(source)) {
+    // Logged, not silent: a genuine callback rejected here means the published
+    // list changed, which the operator must learn from the log rather than
+    // discover as "my rewards stopped crediting".
+    console.warn(`[rewards] ${net.id} callback rejected: source ${source} is not in the network's published IP list`);
     return c.text(callbackAck(net.id));
   }
 

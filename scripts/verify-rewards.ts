@@ -412,6 +412,31 @@ settings.updateSetting("rewardKind", "tokens");
   settings.updateSetting("cpxLocalUnit", "cpx");
 }
 
+// ────────────────────────────────────────────────────────────────────────────────
+// Callback source allowlist. CPX publishes the addresses it posts from and asks
+// publishers to accept only those; this is a second lock beside the signature.
+// ────────────────────────────────────────────────────────────────────────────────
+{
+  const { buildIpMatcher } = await import("../src/rewards/ipAllowlist.js");
+  const cpxNet = (await import("../src/rewards/index.js")).getRewardNetwork("cpx")!;
+  check("CPX publishes its callback addresses", Array.isArray(cpxNet.callbackIps) && cpxNet.callbackIps!.length >= 2);
+
+  const m = buildIpMatcher(cpxNet.callbackIps!);
+  check("an exact published IPv4 address is accepted", m.check("157.90.97.92"));
+  check("...the second published address too", m.check("188.40.3.73"));
+  check("an address with a port is still accepted", m.check("157.90.97.92:443"));
+  check("a dual-stack ::ffff: form unwraps and matches", m.check("::ffff:188.40.3.73"));
+  check("an address inside the published /64 is accepted", m.check("2a01:4f8:d0a:30ff:1234:5678:9abc:def0"));
+  check("an unrelated address is rejected", !m.check("8.8.8.8"));
+  check("...and so is one just outside the /64", !m.check("2a01:4f8:d0a:30fe::1"));
+  check("an empty or malformed source is rejected", !m.check(null) && !m.check("") && !m.check("not-an-ip"));
+
+  // A network that publishes nothing (TheoremReach does not) enforces nothing,
+  // so the signature stands alone rather than every callback being refused.
+  const trNet = (await import("../src/rewards/index.js")).getRewardNetwork("theoremreach")!;
+  check("a network with no published list imposes no address check", !trNet.callbackIps);
+}
+
 // ── done ────────────────────────────────────────────────────────────────────
 closeDb();
 rmSync(TEMP_DATA_DIR, { recursive: true, force: true });
