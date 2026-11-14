@@ -118,7 +118,7 @@ export interface RewardNetwork {
    * (and its query) with the signature parameter removed, in the order received
    * — what the network signed.
    */
-  verify(query: Record<string, string>, fullUrlNoHash: string, queryNoHash: string, settings: Settings): boolean;
+  verify(query: Record<string, string>, fullUrlNoHash: string, queryNoHash: string, settings: Settings, headers?: Headers): boolean;
   /**
    * The addresses this network posts back from, when it publishes them.
    *

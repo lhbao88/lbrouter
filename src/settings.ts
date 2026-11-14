@@ -630,6 +630,24 @@ export const SETTING_DEFS: SettingDef[] = [
     ],
     group: "Rewards",
   },
+  {
+    key: "ayetAdslotId",
+    label: "ayeT AdSlot ID",
+    help: "From ayeT's Placements / Apps page, after creating a Website placement with an Offerwall adslot. Goes in the offerwall link so ayeT knows which placement is calling.",
+    type: "string",
+    default: "",
+    placeholder: "12345",
+    group: "Rewards",
+  },
+  {
+    key: "ayetApiKey",
+    label: "ayeT API key",
+    help: "From ayeT's Account Settings. Signs every callback (HMAC-SHA256 in the X-Ayetstudios-Security-Hash header) — without it a callback cannot be trusted and no credit is given.",
+    type: "string",
+    default: "",
+    secret: true,
+    group: "Rewards",
+  },
 
   // ── Email (SMTP) ────────────────────────────────────────────────────────────
   {
@@ -788,6 +806,8 @@ export interface Settings {
   cpxAppId: string;
   cpxSecureHash: string;
   cpxLocalUnit: string;
+  ayetAdslotId: string;
+  ayetApiKey: string;
 }
 
 /**
@@ -951,6 +971,8 @@ export function getSettings(): Settings {
     cpxAppId: readString("cpxAppId", process.env.CPX_APP_ID),
     cpxSecureHash: readString("cpxSecureHash", process.env.CPX_SECURE_HASH),
     cpxLocalUnit: readSelect("cpxLocalUnit", process.env.CPX_LOCAL_UNIT === "usd" ? "usd" : "cpx"),
+    ayetAdslotId: readString("ayetAdslotId", process.env.AYET_ADSLOT_ID),
+    ayetApiKey: readString("ayetApiKey", process.env.AYET_API_KEY),
   };
 
   cache = { value, at: Date.now() };
@@ -1107,7 +1129,7 @@ export function freeTokenBudget(): { limit: number; period: FreeTokenPeriod } | 
 export function rewardsAvailable(): boolean {
   const s = getSettings();
   return Boolean(
-    (s.theoremReachApiKey && s.theoremReachSecret) || (s.cpxAppId && s.cpxSecureHash)
+    (s.theoremReachApiKey && s.theoremReachSecret) || (s.cpxAppId && s.cpxSecureHash) || (s.ayetAdslotId && s.ayetApiKey)
   );
 }
 

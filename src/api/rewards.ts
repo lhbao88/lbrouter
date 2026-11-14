@@ -200,7 +200,7 @@ rewards.get("/callback/:provider", async (c) => {
   const fullNoHash = stripSig(c.req.url);
   const queryNoHash = stripSig(new URL(c.req.url).search);
 
-  if (!net.verify(query, fullNoHash, queryNoHash, getSettings())) {
+  if (!net.verify(query, fullNoHash, queryNoHash, getSettings(), c.req.raw.headers)) {
     console.warn(`[rewards] ${net.id} callback rejected: bad signature`);
     return c.text(callbackAck(net.id));
   }

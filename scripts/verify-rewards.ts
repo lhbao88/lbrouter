@@ -437,6 +437,76 @@ settings.updateSetting("rewardKind", "tokens");
   check("a network with no published list imposes no address check", !trNet.callbackIps);
 }
 
+// ────────────────────────────────────────────────────────────────────────────────
+// ayeT-Studios: a third network, with a different signature scheme again — an
+// HMAC-SHA256 header over sorted params rather than a query-string hash.
+// ────────────────────────────────────────────────────────────────────────────────
+{
+  const AYET_SLOT = "12345";
+  const AYET_KEY = "test-ayet-api-key";
+  settings.updateSetting("ayetAdslotId", AYET_SLOT);
+  settings.updateSetting("ayetApiKey", AYET_KEY);
+  settings.updateSetting("rewardKind", "tokens");
+
+  const cfg = await (await rewardReq("/config", {}, TOKEN)).json();
+  check("ayeT appears once configured", Array.isArray(cfg.networks) && cfg.networks.some((n: any) => n.id === "ayet"));
+
+  const start = await (await rewardReq("/start", { method: "POST", body: JSON.stringify({ network: "ayet" }) }, TOKEN)).json();
+  check("an ayeT wall opens by name", start.network === "ayet" && start.url.includes("offerwall.ayet.io/offers"));
+  check("...carrying the adslot and our user id",
+    start.url.includes(`adSlot=${AYET_SLOT}`) && start.url.includes(`externalIdentifier=${userId}`));
+  const session = new URL(start.url).searchParams.get("custom_1")!;
+  check("...and our session id in custom_1", !!session && userRepos.getRewardSessionUserId("ayet", session) === userId);
+
+  // The signature ayeT will send: HMAC-SHA256 of the sorted, encoded query.
+  const signAyet = (q: Record<string, string>) => {
+    const params = new URLSearchParams();
+    for (const k of Object.keys(q).sort()) params.append(k, q[k]);
+    return createHmac("sha256", AYET_KEY).update(params.toString()).digest("hex");
+  };
+  const sendAyet = (q: Record<string, string>) => {
+    const qs = Object.keys(q).map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(q[k])}`).join("&");
+    return app.request(`/api/rewards/callback/ayet?${qs}`, { headers: { "X-Ayetstudios-Security-Hash": signAyet(q) } });
+  };
+
+  const before = giftTokens();
+  await sendAyet({
+    transaction_id: "ayet_tx_1", is_chargeback: "0", uid: userId, external_identifier: userId,
+    currency_amount: "2500", payout_usd: "0.0025", custom_1: session, offer_name: "Install Demo App",
+  });
+  check("a signed ayeT callback credits the currency_amount", giftTokens() - before === 2500, `delta ${giftTokens() - before}`);
+
+  // Redelivery is idempotent on transaction_id.
+  await sendAyet({
+    transaction_id: "ayet_tx_1", is_chargeback: "0", uid: userId, external_identifier: userId,
+    currency_amount: "2500", payout_usd: "0.0025", custom_1: session,
+  });
+  check("...and a redelivery credits nothing more", giftTokens() - before === 2500);
+
+  // No signature at all is refused.
+  const beforeNoSig = giftTokens();
+  await app.request(`/api/rewards/callback/ayet?transaction_id=nosig&uid=${userId}&currency_amount=999&custom_1=${session}`);
+  check("an unsigned ayeT callback credits nothing", giftTokens() === beforeNoSig);
+
+  // A forged signature is refused.
+  const qsForged = `transaction_id=forged&uid=${userId}&currency_amount=999&custom_1=${session}`;
+  await app.request(`/api/rewards/callback/ayet?${qsForged}`, { headers: { "X-Ayetstudios-Security-Hash": "0".repeat(64) } });
+  check("a forged ayeT signature credits nothing", giftTokens() === beforeNoSig);
+
+  // A chargeback — `r-` prefix and negative amounts — reverses the original, and
+  // must not be recorded as a new conversion.
+  await sendAyet({
+    transaction_id: "r-ayet_tx_1", is_chargeback: "1", uid: userId, external_identifier: userId,
+    currency_amount: "-2500", payout_usd: "-0.0025", custom_1: session,
+  });
+  check("a chargeback reverses the original conversion", giftTokens() === before, `tokens ${giftTokens()}`);
+  const ayetHist = await (await rewardReq("/history", {}, TOKEN)).json();
+  const ayetRows = ayetHist.events.filter((e: any) => e.provider === "ayet");
+  check("...recorded against the original tx id, not a second conversion",
+    ayetRows.length === 1, `${ayetRows.length} row(s)`);
+  check("...with the reversal status", ayetRows[0]?.status === "reversed", ayetRows[0]?.status);
+}
+
 // ── done ────────────────────────────────────────────────────────────────────
 closeDb();
 rmSync(TEMP_DATA_DIR, { recursive: true, force: true });

@@ -11,12 +11,13 @@
 import type { RewardNetwork } from "./types.js";
 import { createTheoremReach } from "./theoremreach.js";
 import { createCpxResearch } from "./cpx.js";
+import { createAyet } from "./ayet.js";
 import { getSettings } from "../settings.js";
 
 export type { RewardNetwork, EntryContext, NormalizedCallback } from "./types.js";
 
 /** Every adapter, in the order the portal lists them. They read credentials per call. */
-const NETWORKS: RewardNetwork[] = [createTheoremReach(), createCpxResearch()];
+const NETWORKS: RewardNetwork[] = [createTheoremReach(), createCpxResearch(), createAyet()];
 
 /** All known networks, configured or not (for the admin settings help). */
 export function allRewardNetworks(): RewardNetwork[] {
