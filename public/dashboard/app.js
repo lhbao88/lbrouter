@@ -232,6 +232,7 @@ function activateTab(name) {
   if (name === "users") loadUsers();
   if (name === "requests") loadTopupRequests();
   if (name === "giftcodes") loadGiftCodes();
+  if (name === "rewards") loadRewardEarners();
   if (name === "payments") loadPayments();
 
   // The usage poll runs only while its tab is on screen, so every tab change
@@ -5312,6 +5313,95 @@ async function resolveTopup(id, approve) {
 // ── Gift codes (credit or free-model tokens) ─────────────────────────────────
 
 let giftCodesState = [];
+
+// ── Survey earnings ────────────────────────────────────────────────────────
+
+/**
+ * Load the per-account task earnings and render them.
+ *
+ * A separate tab rather than more columns on Users: this is a report an operator
+ * reads occasionally (is the survey wall paying off?), not something consulted
+ * while managing an account, and folding it into the user list would push the
+ * balance and actions off-screen.
+ */
+async function loadRewardEarners() {
+  const statHost = document.getElementById("rewardEarnerStats");
+  const listHost = document.getElementById("rewardEarnersList");
+  let data;
+  try {
+    data = await apiGet("/reward-earners");
+  } catch (error) {
+    if (statHost) statHost.innerHTML = "";
+    if (listHost) listHost.innerHTML = `<div class="empty-state">Could not load survey earnings: ${Modal.escape(error.message)}</div>`;
+    return;
+  }
+  renderRewardEarners(data, statHost, listHost);
+}
+
+function renderRewardEarners(data, statHost, listHost) {
+  const nfmt = (n) => (Number(n) || 0).toLocaleString();
+  const isCredit = data.kind === "credit";
+  const unit = data.currencyName || "token";
+  // The earned figure is units (tokens), or micro-USD when the operator rewards
+  // credit — the same split the rest of the rewards UI uses.
+  const fmtUnits = (units) =>
+    isCredit ? `$${(Number(units) / 1e6).toFixed(2)}` : `${nfmt(units)} ${unit}${Math.abs(units) === 1 ? "" : "s"}`;
+  // The API reports revenue in micro-USD (1,000,000 = $1), the unit the reward
+  // rows store; dividing here is the only place that unit becomes dollars.
+  const fmtUsd = (micros) => `$${((Number(micros) || 0) / 1e6).toFixed(2)}`;
+
+  const t = data.totals || {};
+  const rate = t.attempts ? Math.round((t.credited / t.attempts) * 100) : null;
+
+  if (statHost) {
+    statHost.innerHTML = `
+      <div class="usage-stat"><b>${nfmt(t.users)}</b><span>accounts</span></div>
+      <div class="usage-stat"><b>${nfmt(t.attempts)}</b><span>tasks opened</span></div>
+      <div class="usage-stat"><b>${nfmt(t.credited)}</b><span>completed</span></div>
+      <div class="usage-stat"><b>${rate === null ? "—" : `${rate}%`}</b><span>completion rate</span></div>
+      <div class="usage-stat"><b>${fmtUnits(t.earnedUnits)}</b><span>tokens granted</span></div>
+      <div class="usage-stat"><b>${fmtUsd(t.earnedUsdMicros)}</b><span>network revenue</span></div>
+    `;
+  }
+
+  const earners = data.earners || [];
+  if (!earners.length) {
+    listHost.innerHTML = `<div class="empty-state">No account has opened a task yet. Once a user visits the Earn tokens tab, they appear here.</div>`;
+    return;
+  }
+
+  const rows = earners.map((e) => {
+    const done = e.attempts ? Math.round((e.credited / e.attempts) * 100) : 0;
+    const networks = (e.byProvider || [])
+      .filter((p) => p.units !== 0 || p.credited > 0)
+      .map((p) => `${Modal.escape(p.provider)}: ${fmtUnits(p.units)} · ${fmtUsd(p.usdMicros)}`)
+      .join(" · ");
+    return `<tr>
+      <td>
+        <div>${Modal.escape(e.displayName || e.email || e.userId)}</div>
+        ${e.displayName && e.email ? `<div class="ud-faint">${Modal.escape(e.email)}</div>` : ""}
+      </td>
+      <td class="num">${nfmt(e.attempts)}</td>
+      <td class="num">${nfmt(e.credited)}</td>
+      <td class="num">${e.attempts ? `${done}%` : "—"}</td>
+      <td class="num">${fmtUnits(e.earnedUnits)}</td>
+      <td class="num">${fmtUsd(e.earnedUsdMicros)}</td>
+      <td class="ud-faint">${networks || "—"}</td>
+      <td class="ud-faint">${e.lastActivityAt ? new Date(e.lastActivityAt).toLocaleDateString() : "—"}</td>
+    </tr>`;
+  }).join("");
+
+  listHost.innerHTML = `
+    <table class="log ud-table">
+      <thead><tr>
+        <th>Account</th><th class="num">Opened</th><th class="num">Completed</th><th class="num">Rate</th>
+        <th class="num">Earned</th><th class="num">Revenue</th><th>By network</th><th>Last activity</th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="ud-note">"Opened" counts every task session; "Completed" only those a network paid for and did not reverse. Screened-out and abandoned sessions are the remainder — normal for surveys, since each one targets a specific audience. Revenue is what the networks reported, in USD.</p>`;
+}
+window.loadRewardEarners = loadRewardEarners;
 
 async function loadGiftCodes() {
   const host = document.getElementById("giftCodesList");

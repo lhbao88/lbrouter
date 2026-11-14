@@ -94,6 +94,7 @@ import {
   setGiftCodeEnabled,
   getGiftRedemptions,
   getAllRewardEvents,
+  getRewardEarners,
   deleteUserEverywhere,
 } from "../store/userRepos.js";
 import {
@@ -2599,6 +2600,32 @@ admin.get("/reward-events", (c) => {
         rewardedAt: e.rewardedAt,
       };
     }),
+  });
+});
+
+/**
+ * Who has earned from tasks, and how much — one row per account.
+ *
+ * Answers a question the event log cannot: "is this worth running?" beside a raw
+ * feed of callbacks, an operator needs per-account totals and the completion
+ * rate. A user with 40 attempts and 2 completions tells a different story from
+ * one with 5 attempts and 5, and only the aggregate shows it.
+ */
+admin.get("/reward-earners", (c) => {
+  const payout = rewardPayout();
+  const rows = getRewardEarners();
+  return c.json({
+    kind: payout.kind,
+    currencyName: payout.currencyName,
+    // Totals across the install, so the header does not have to re-add the rows.
+    totals: {
+      users: rows.length,
+      attempts: rows.reduce((n, r) => n + r.attempts, 0),
+      credited: rows.reduce((n, r) => n + r.credited, 0),
+      earnedUnits: rows.reduce((n, r) => n + r.earnedUnits, 0),
+      earnedUsdMicros: rows.reduce((n, r) => n + r.earnedUsdMicros, 0),
+    },
+    earners: rows,
   });
 });
 

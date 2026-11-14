@@ -3002,3 +3002,97 @@ export function getAllRewardEvents(limit = 200): RewardEvent[] {
       .all(limit) as any[]
   ).map(rowToRewardEvent);
 }
+
+/**
+ * One row per account that has ever opened a task, for the admin's "Survey
+ * earnings" view: what they earned, in both currencies, and how often they
+ * actually finished.
+ *
+ * `credited` and `earnedUnits` count only rows the network paid for. `attempts`
+ * is every session opened, so `attempts - credited` is the abandoned/screened
+ * gap — the figure that shows whether the panel is worth anything to this
+ * audience, which a pure "total earned" list hides.
+ *
+ * A reversed row still counts in `attempts` but not `credited`, because what it
+ * paid was taken back.
+ */
+export interface RewardEarner {
+  userId: string;
+  email: string | null;
+  displayName: string | null;
+  /** Every session this account opened, any status. */
+  attempts: number;
+  /** Sessions the network paid for and were not reversed. */
+  credited: number;
+  /** Sessions the user was screened out of. */
+  screened: number;
+  /** Sessions opened and abandoned, read as expired at query time. */
+  expired: number;
+  /** Units credited, after any reversal subtraction. */
+  earnedUnits: number;
+  /**
+   * What the networks reported as revenue, in **micro-USD** (a whole dollar is
+   * 1,000,000) — the unit `reward_events.currencyUsd` stores. Named for that so
+   * a caller cannot mistake it for dollars and print a number a million times
+   * too large; divide by 1e6 for display.
+   */
+  earnedUsdMicros: number;
+  /** Per-network breakdown, so the operator can see which one pays. */
+  byProvider: { provider: string; credited: number; units: number; usdMicros: number }[];
+  lastActivityAt: string;
+}
+
+export function getRewardEarners(): RewardEarner[] {
+  const db = getDb();
+  const now = Date.now();
+  const rows = db
+    .prepare(`
+      SELECT e.userId, e.provider, e.status, e.rewardUnits, e.currencyUsd, e.createdAt,
+             u.email, u.displayName
+        FROM reward_events e
+        LEFT JOIN users u ON u.id = e.userId
+       ORDER BY e.createdAt DESC, e.rowid DESC
+    `)
+    .all() as any[];
+
+  const byUser = new Map<string, RewardEarner>();
+  for (const r of rows) {
+    let agg = byUser.get(r.userId);
+    if (!agg) {
+      agg = {
+        userId: r.userId,
+        email: r.email ?? null,
+        displayName: r.displayName ?? null,
+        attempts: 0, credited: 0, screened: 0, expired: 0,
+        earnedUnits: 0, earnedUsdMicros: 0, byProvider: [], lastActivityAt: r.createdAt,
+      };
+      byUser.set(r.userId, agg);
+    }
+    // Expiry is derived at read time here for the same reason rowToRewardEvent
+    // does it: no background job, and a late callback still flips the row.
+    const expired =
+      r.status === "pending" && now - new Date(r.createdAt).getTime() > REWARD_SESSION_TTL_MS;
+    const status = expired ? "expired" : r.status;
+
+    agg.attempts++;
+    if (status === "screened") agg.screened++;
+    if (status === "expired") agg.expired++;
+    if (status === "credited" || status === "reversed") {
+      const sign = status === "reversed" ? -1 : 1;
+      const units = Number(r.rewardUnits ?? 0) * sign;
+      const usdMicros = Number(r.currencyUsd ?? 0) * sign;
+      agg.earnedUnits += units;
+      agg.earnedUsdMicros += usdMicros;
+      if (status === "credited") agg.credited++;
+      let p = agg.byProvider.find((x) => x.provider === r.provider);
+      if (!p) {
+        p = { provider: r.provider, credited: 0, units: 0, usdMicros: 0 };
+        agg.byProvider.push(p);
+      }
+      p.units += units;
+      p.usdMicros += usdMicros;
+      if (status === "credited") p.credited++;
+    }
+  }
+  return [...byUser.values()].sort((a, b) => b.earnedUnits - a.earnedUnits || b.attempts - a.attempts);
+}

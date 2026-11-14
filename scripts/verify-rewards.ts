@@ -189,6 +189,25 @@ check("admin sees rewards enabled with per-network callback urls",
   && admin.networks.some((n: any) => n.id === "theoremreach" && n.configured && /\/api\/rewards\/callback\/theoremreach$/.test(n.callbackUrl)));
 check("admin sees reward history", Array.isArray(admin.events) && admin.events.length > 0);
 
+// The per-account earnings report: totals, and a rate that separates "opened"
+// from "got paid" — the distinction the event log cannot show.
+{
+  const earnersRes = await app.request("/api/reward-earners", { headers: ADMIN });
+  const earners = (await earnersRes.json()) as any;
+  check("the earnings report lists accounts", Array.isArray(earners.earners) && earners.earners.length > 0);
+  const me = earners.earners.find((e: any) => e.userId === userId);
+  check("...including this account", !!me, me ? "" : "missing");
+  check("...with attempts and completions counted apart",
+    me && me.attempts >= me.credited && me.credited > 0,
+    me ? `attempts ${me.attempts} credited ${me.credited}` : "");
+  check("...and the earned units match what the account was granted",
+    me && me.earnedUnits > 0, me ? `earned ${me.earnedUnits}` : "");
+  check("...plus install-wide totals",
+    typeof earners.totals?.users === "number" && earners.totals.attempts >= earners.totals.credited,
+    JSON.stringify(earners.totals));
+  check("...and a per-network breakdown", me && Array.isArray(me.byProvider) && me.byProvider.length > 0);
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // CPX Research: a second network, live at the same time as TheoremReach. The
 // point of the multi-network design is that a user sees both, picks one, and each

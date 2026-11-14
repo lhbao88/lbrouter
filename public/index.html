@@ -65,6 +65,7 @@
     <button class="tab" data-tab="users">Users</button>
     <button class="tab" data-tab="requests">Requests</button>
     <button class="tab" data-tab="giftcodes">Gift codes</button>
+    <button class="tab" data-tab="rewards">Survey earnings</button>
     <button class="tab" data-tab="payments">Payments</button>
     <button class="tab" data-tab="proxies">Proxies</button>
     <button class="tab" data-tab="usage">Usage</button>
@@ -171,6 +172,20 @@
         <button class="btn btn-secondary" id="usersEmailAll" onclick="composeEmail()">Email all</button>
       </div>
       <div id="usersList" class="cards"></div>
+    </section>
+
+    <section id="tab-rewards" class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Survey earnings</h2>
+          <p class="panel-sub">Every account that has opened a task, with what it earned and how often it finished. A low completion rate is normal — surveys target specific audiences — but the ratio tells you whether a network is worth keeping.</p>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-secondary" onclick="loadRewardEarners()">Refresh</button>
+        </div>
+      </div>
+      <div id="rewardEarnerStats" class="ud-stats" style="margin-bottom:1rem"></div>
+      <div id="rewardEarnersList"></div>
     </section>
 
     <section id="tab-requests" class="panel">
