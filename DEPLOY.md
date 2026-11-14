@@ -227,6 +227,35 @@ works through the proxy.
 curl https://api.trolygv.com/v1/models -H "Authorization: Bearer br_..."
 ```
 
+## Sending more email than the relay allows per day
+
+Transactional relays cap free tiers by the day: Brevo is **300/day**, SendGrid
+and Resend are **100/day**. A broadcast to more accounts than that is not a
+failure — it is queued.
+
+1. In **Settings → Email (SMTP) → Daily sending limit**, enter your provider's
+   allowance (300 for Brevo). Leave it 0 only if your relay has no cap.
+2. **Pause between messages** defaults to 100 ms. Brevo accepts ~10 messages a
+   second; 100–200 ms keeps a burst from tripping its rate limiter.
+3. Send the broadcast as usual. It says, for example, *"Sent 300 of 5,000 · 4,700
+   queued for after 00:00"*.
+4. The rest sends itself. A timer re-checks the queue every 15 minutes and after
+   every local midnight, so nothing needs to be re-sent or clicked.
+
+Each recipient is one row in `broadcast_queue`, so:
+
+- The send resumes exactly where it stopped after a restart or a deploy.
+- Nobody is mailed twice: a row is marked `sent` the moment its message is
+  accepted, and is never attempted again.
+- `GET /api/email/broadcasts` lists every batch and its counts;
+  `POST /api/email/broadcasts/drain` forces a drain (useful after raising the
+  limit or fixing an SMTP credential).
+
+If your provider's limit is a *monthly* cap rather than daily, or you need to
+send several thousand messages in one day, raise the plan or use a bulk provider
+(SendGrid, Postmark, Amazon SES) and put its SMTP credentials in the same
+settings — the queue works the same either way.
+
 ## Updating later
 
 From the project root on the server:

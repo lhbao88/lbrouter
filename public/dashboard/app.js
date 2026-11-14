@@ -4842,54 +4842,82 @@ async function composeEmail(preselectId) {
   const recipientCount = values.audience === "all" ? withEmail.length : values.userIds.length;
 
   try {
-    // The route starts the send and answers with a job id, so the request
-    // returns in milliseconds instead of holding the connection open for the
-    // length of the run (a proxy would otherwise time it out and reply with an
-    // HTML error page the dashboard cannot parse).
+    // The route queues the broadcast and answers at once with a batch id. A send
+    // bigger than the relay's daily allowance (Brevo free: 300) continues
+    // automatically tomorrow, so "done" can mean "done for today".
     const started = await apiPost("/email/broadcast", payload);
-    const result = await pollBroadcast(started.jobId, recipientCount);
-    if (result.state === "error") {
-      Modal.alert("Could not send", result.error || "Nothing was sent.");
-      return;
-    }
-    const failedNote = result.failed?.length ? ` (${result.failed.length} failed)` : "";
-    Toast.ok(`Sent to ${result.sent} of ${result.total}${failedNote}.`);
+    const result = await pollBroadcast(started.batchId, recipientCount);
+    reportBroadcast(result);
   } catch (error) {
     Modal.alert("Could not send", error.message);
   }
 }
 
 /**
- * Follow a background broadcast to completion and resolve its final state.
- *
- * Polls quickly at first — a handful of recipients finish in about a second —
- * then backs off so a 300-address run is not hundreds of requests. Gives up
- * after ten minutes and reports what it last saw: the send itself may still be
- * going, and the admin can check the mail log before retrying.
+ * Tell the admin what became of the broadcast, in terms of what is actually
+ * true: sent now, sent and still queued, or waiting for tomorrow's allowance.
  */
-async function pollBroadcast(jobId, recipientCount) {
+function reportBroadcast(progress) {
+  const total = progress.total ?? 0;
+  const sent = progress.sent ?? 0;
+  const failed = progress.failed ?? 0;
+  const pending = progress.pending ?? 0;
+
+  if (sent === 0 && failed === 0 && pending === 0) {
+    Modal.alert("Could not send", "Nothing was sent. Check the mail settings and try again.");
+    return;
+  }
+
+  const parts = [`Sent ${sent} of ${total}`];
+  if (failed) parts.push(`${failed} failed`);
+  if (pending) {
+    parts.push(
+      progress.nextAttemptAt
+        ? `${pending} queued for after ${new Date(progress.nextAttemptAt).toLocaleString()}`
+        : `${pending} queued`
+    );
+  }
+
+  if (pending && sent > 0) Toast.warn(`${parts.join(" · ")}.`);
+  else if (pending) Toast.show(`${parts.join(" · ")}. They send automatically once the allowance resets.`, "info", 8000);
+  else if (failed) Toast.warn(`${parts.join(" · ")}.`);
+  else Toast.ok(`${parts.join(" · ")}.`);
+}
+
+/**
+ * Follow a queued broadcast until nothing more can be sent right now.
+ *
+ * Resolves when the batch has no pending rows, or when the only rows left are
+ * waiting on a future allowance — in which case it returns with `pending > 0`
+ * and `nextAttemptAt` set, and `reportBroadcast` says so. Polls quickly at first
+ * and backs off, so a 300-address batch is not hundreds of requests.
+ */
+async function pollBroadcast(batchId, recipientCount) {
   const toast = Toast.show(`Sending to ${recipientCount} recipient(s)…`, "info", 10 * 60 * 1000);
   const deadline = Date.now() + 10 * 60 * 1000;
   let delay = 700;
+  let last = null;
   try {
     for (;;) {
       await new Promise((r) => setTimeout(r, delay));
-      let status;
       try {
-        status = await apiGet(`/email/broadcast/${jobId}`);
+        last = await apiGet(`/email/broadcasts/${batchId}`);
       } catch (error) {
         if (Date.now() > deadline) throw error;
         delay = Math.min(delay * 1.5, 5000);
         continue;
       }
-      if (status.state !== "running") return status;
-      if (Date.now() > deadline) {
-        return {
-          ...status,
-          state: "error",
-          error: "The send is taking longer than expected — check the mail log before retrying.",
-        };
+
+      // No pending rows left — the batch is finished for good.
+      if (!last.pending) return last;
+
+      // Pending, but nothing is due until a future allowance reset: stop
+      // polling rather than wait out hours.
+      if (!last.draining && last.nextAttemptAt && Date.parse(last.nextAttemptAt) > Date.now()) {
+        return last;
       }
+
+      if (Date.now() > deadline) return last;
       delay = Math.min(delay * 1.4, 5000);
     }
   } finally {

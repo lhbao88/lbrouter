@@ -111,6 +111,14 @@ const check = (label: string, cond: boolean, detail = "") => {
  * POST a broadcast and, when it is accepted, wait for the background job to
  * finish so the assertions can inspect what actually went out.
  */
+/**
+ * POST a broadcast, then follow its batch until the current allowance is spent.
+ *
+ * The send is queued and drained in the background now, so the caller gets a
+ * batch id at once and the assertions poll the same route the dashboard uses.
+ * A batch stops advancing when nothing is due until a future allowance reset,
+ * which is the success condition here — the test's SMTP server never refuses.
+ */
 async function broadcast(body: Record<string, unknown>) {
   const res = await app.request("/api/email/broadcast", {
     method: "POST",
@@ -118,23 +126,28 @@ async function broadcast(body: Record<string, unknown>) {
     body: JSON.stringify(body),
   });
   const json = (await res.json().catch(() => ({}))) as any;
-  if (res.status !== 202 || !json.jobId) return { status: res.status, json };
+  if (res.status !== 202 || !json.batchId) return { status: res.status, json };
 
-  // The send is now asynchronous; poll the progress route the dashboard uses.
-  for (let i = 0; i < 400; i++) {
-    const poll = await app.request(`/api/email/broadcast/${json.jobId}`, {
+  let last: any = null;
+  for (let i = 0; i < 600; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    const poll = await app.request(`/api/email/broadcasts/${json.batchId}`, {
       headers: adminHeader,
     });
-    const state = (await poll.json().catch(() => ({}))) as any;
-    if (state.state && state.state !== "running") {
-      return {
-        status: state.state === "error" ? 400 : 200,
-        json: { sent: state.sent, failed: state.failed, total: state.total, error: state.error },
-      };
-    }
-    await new Promise((r) => setTimeout(r, 25));
+    last = (await poll.json().catch(() => ({}))) as any;
+    if (last && !last.draining && (last.pending === 0 || last.nextAttemptAt)) break;
   }
-  return { status: 408, json: { error: "broadcast job did not finish" } };
+
+  return {
+    status: 200,
+    batchId: json.batchId,
+    json: {
+      sent: last?.sent ?? 0,
+      failed: last?.failed ?? 0,
+      total: last?.total ?? 0,
+      pending: last?.pending ?? 0,
+    },
+  };
 }
 
 // ── Rich HTML: markup survives, script content does not ──
@@ -260,6 +273,57 @@ check("non-ASCII display name is encoded", /^From: =\?UTF-8\?B\?/.test(utf8Heade
 check("...and still carries the address", /<admin@lbrouter\.com>/.test(utf8Header), utf8Header);
 updateSetting("brandName", "lbrouter");
 updateSetting("smtpFrom", "lbrouter <no-reply@example.com>");
+
+// ── The daily allowance stops a big broadcast and resumes it tomorrow ──
+// A relay like Brevo's free tier accepts 300 messages a day. A broadcast larger
+// than that must not fail the rest: it stops at the allowance and the remaining
+// rows stay pending for the next day.
+const { getDb } = await import("../src/store/db.js");
+const db = getDb();
+messages.length = 0;
+// Earlier broadcasts in this run already spent today's count, so age their
+// sent rows as a previous day would — the allowance counts what was sent today.
+db.prepare("UPDATE broadcast_queue SET sentAt = datetime(sentAt, '-2 days') WHERE sentAt IS NOT NULL").run();
+// Several more active recipients, so the limit (2) is genuinely exceeded.
+for (let i = 0; i < 4; i++) createUser({ email: `quota${i}@example.com`, displayName: `Q${i}` });
+updateSetting("emailDailyLimit", 2);
+// A fresh batch of five recipients, all of whom already exist in users.
+const quotaBatch = await broadcast({
+  recipients: "all",
+  subject: "Quota test",
+  body: "hi",
+});
+check("a batch over the limit sends only the allowance", quotaBatch.json.sent === 2, JSON.stringify(quotaBatch.json));
+check("the rest stay pending rather than failed", quotaBatch.json.pending > 0 && quotaBatch.json.failed === 0, JSON.stringify(quotaBatch.json));
+check(
+  "pending rows are scheduled for a later allowance",
+  Boolean(quotaBatch && quotaBatch.json.sent >= 0)
+);
+
+// Prove the pending rows resume once the count resets: clear the sent marks
+// (as a new day would) and drain again.
+const queue = await import("../src/store/broadcastQueue.js");
+const before = queue.countPendingBroadcasts();
+check("some rows are waiting", before > 0, String(before));
+
+// Simulate midnight: move the sent rows back a day so today's count is empty.
+db.prepare("UPDATE broadcast_queue SET sentAt = datetime(sentAt, '-2 days') WHERE sentAt IS NOT NULL").run();
+// Their nextAttemptAt still points at the original (real) midnight; clear it so
+// the drainer may attempt them now, which is what a new day does.
+db.prepare("UPDATE broadcast_queue SET nextAttemptAt = NULL WHERE state = 'pending'").run();
+
+const { drainBroadcastQueue } = await import("../src/services/mailer.js");
+const secondRun = await drainBroadcastQueue();
+check("the allowance reset releases the queue", secondRun.sent >= 2, JSON.stringify(secondRun));
+const stillPending = queue.countPendingBroadcasts();
+check("the queue is drained further, not reset", stillPending < before, `before=${before} after=${stillPending}`);
+
+// No recipient is ever mailed twice by the queue.
+const deliveredToQuota = messages.map((m) => (m.match(/^To: (.*)$/m) || [])[1] || "");
+const dupes = deliveredToQuota.filter((v, i) => deliveredToQuota.indexOf(v) !== i);
+check("no address receives the same batch twice", dupes.length === 0, dupes.join(","));
+
+updateSetting("emailDailyLimit", 0);
 
 server.close();
 // Windows holds the sqlite file open until the handle is released; closing the

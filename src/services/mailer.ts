@@ -13,7 +13,15 @@
  */
 import { randomUUID } from "node:crypto";
 import { sendMail, type SmtpConfig } from "../net/smtp.js";
-import { resolvedSmtp, resolvedPublicUrl, brandName } from "../settings.js";
+import { resolvedSmtp, resolvedPublicUrl, brandName, getSettings } from "../settings.js";
+import {
+  enqueueBroadcast,
+  dueBroadcastRows,
+  markBroadcastSent,
+  markBroadcastFailed,
+  getBroadcastBatch,
+  broadcastSentToday,
+} from "../store/broadcastQueue.js";
 
 export function isEmailConfigured(): boolean {
   return resolvedSmtp().configured;
@@ -127,108 +135,215 @@ export async function sendBroadcast(
 }
 
 /**
- * Permit a broadcast request to run past the proxy's patience, and report how
- * many are left.
+ * Broadcasts are queued, not sent inline.
  *
- * `sendBroadcast` opens a fresh SMTP connection per address, so the wall time is
- * roughly recipients × (connection + handshake + message). At 328 accounts on a
- * real relay that was 85 seconds — longer than the 60-second default an
- * OpenLiteSpeed / nginx / Cloudflare proxy gives an upstream before it answers
- * the browser with its own HTML error page. The client then tried to parse
- * `<html>…` as JSON and reported "Unexpected token '<'".
+ * A transactional relay has a daily allowance (Brevo's free tier is 300
+ * messages; SendGrid and Resend are 100). A broadcast to more accounts than the
+ * remainder used to run the loop through every address regardless: the relay
+ * accepted the first N and then answered the rest with a quota error, and the
+ * admin was left with a long failure list and nothing to resume.
  *
- * Two fixes are needed and neither is sufficient alone:
+ * So a broadcast is now written to `broadcast_queue` as one row per recipient
+ * and a drainer sends whatever today's allowance permits, continuing
+ * automatically tomorrow. That also fixes the earlier proxy-timeout problem for
+ * free: the request returns in milliseconds with a batch id, and the dashboard
+ * polls the batch's counts.
  *
- *   - The route must not hold the request open for minutes. It now starts the
- *     run, records progress, and answers at once with a job id; the dashboard
- *     polls. See the job map below and `GET /email/broadcast/:jobId`.
- *   - The proxy still needs a longer read timeout for the requests that do stay
- *     open, which is a configuration note in DEPLOY.md rather than code.
+ * The drainer is a single in-process loop guarded by `draining`, so two timer
+ * ticks or two dashboard saves cannot double-send. The queue rows are the
+ * truth; the loop only decides how many of them to attempt now.
  */
 
-/** One in-flight or finished broadcast. */
-interface BroadcastJob {
-  id: string;
+/** Is the drainer running? One send loop at a time, per process. */
+let draining = false;
+
+export interface BroadcastProgress {
+  batchId: string;
   subject: string;
   total: number;
   sent: number;
-  failed: string[];
-  /** "running" | "done" | "error" */
-  state: "running" | "done" | "error";
-  detail?: string;
-  startedAt: string;
-  finishedAt?: string;
-}
-
-const broadcastJobs = new Map<string, BroadcastJob>();
-
-/**
- * Keep finished jobs for a while so a poll that arrives late still sees the
- * result, but never grow without bound: the oldest prune first.
- */
-const BROADCAST_JOB_TTL_MS = 6 * 60 * 60 * 1000; // six hours
-function pruneBroadcastJobs() {
-  const cutoff = Date.now() - BROADCAST_JOB_TTL_MS;
-  for (const [id, job] of broadcastJobs) {
-    const at = Date.parse(job.finishedAt || job.startedAt);
-    if (Number.isFinite(at) && at < cutoff) broadcastJobs.delete(id);
-  }
-}
-
-export function getBroadcastJob(id: string): BroadcastJob | undefined {
-  return broadcastJobs.get(id);
+  failed: number;
+  pending: number;
+  /** True while there is still work waiting for this process to pick up. */
+  queued: boolean;
+  /** When the next pending message is due, when it waits on a quota reset. */
+  nextAttemptAt: string | null;
 }
 
 /**
- * Start a broadcast in the background and return its job at once.
+ * Queue a broadcast for delivery. Returns at once with the batch id.
  *
- * Same send loop as {@link sendBroadcast} — sequential, one failure does not
- * abort the run — but the caller gets an id to poll instead of a response that
- * sits open long enough for a proxy to give up on it.
+ * The bodies are rendered once, here, not per recipient: a template is several
+ * kilobytes and a few thousand users would otherwise store it a few thousand
+ * times.
  */
-export function startBroadcast(
+export function queueBroadcast(
   recipients: string[],
   subject: string,
   body: string,
-  opts: { html?: boolean } = {}
-): BroadcastJob {
-  pruneBroadcastJobs();
+  opts: { html?: boolean; createdBy?: string | null } = {}
+): { batchId: string; total: number } {
+  const brand = brandName();
+  const rich = opts.html ? sanitizeBroadcastHtml(body) : "";
+  const html = opts.html
+    ? layout(brand, "", rich, { heading: false })
+    : layout(brand, subject, `<div>${escapeHtml(body).replace(/\n/g, "<br>")}</div>`);
+  const text = opts.html ? htmlToText(rich) : body;
 
-  const id = randomUUID();
-  const job: BroadcastJob = {
-    id,
+  const batch = enqueueBroadcast({
     subject,
-    total: recipients.length,
-    sent: 0,
-    failed: [],
-    state: "running",
-    startedAt: new Date().toISOString(),
-  };
-  broadcastJobs.set(id, job);
+    html,
+    text,
+    recipients,
+    createdBy: opts.createdBy ?? null,
+  });
 
-  void (async () => {
-    try {
-      const result = await sendBroadcast(recipients, subject, body, opts);
-      job.sent = result.sent;
-      job.failed = result.failed;
-      job.state = result.sent > 0 ? "done" : "error";
-      if (result.sent === 0) {
-        job.detail = "Nothing was sent. Check that SMTP is configured and the sender is verified.";
-      }
-    } catch (error: any) {
-      job.state = "error";
-      job.detail = error.message || String(error);
-    } finally {
-      job.finishedAt = new Date().toISOString();
-    }
-  })();
+  // Kick the drainer without waiting for it: the HTTP route must return now,
+  // and the drainer would otherwise run the whole send inside this call.
+  void drainBroadcastQueue();
 
-  return job;
+  return { batchId: batch.id, total: batch.total };
 }
 
-/** Drop a job once its result has been read, so the map does not linger. */
-export function removeBroadcastJob(id: string): void {
-  broadcastJobs.delete(id);
+/**
+ * How many messages are left in today's allowance.
+ *
+ * `emailDailyLimit` 0 means unlimited, which is right for a self-hosted relay;
+ * the count is taken from rows already sent since local midnight, so it
+ * survives a restart and needs no separate counter.
+ */
+export function broadcastAllowanceLeft(now = new Date()): number {
+  const limit = getSettings().emailDailyLimit;
+  if (!limit) return Infinity;
+  return Math.max(0, limit - broadcastSentToday(now));
+}
+
+/** Local midnight tonight, as the moment the allowance resets. */
+function nextAllowanceReset(now = new Date()): Date {
+  const next = new Date(now);
+  next.setHours(24, 0, 0, 0);
+  return next;
+}
+
+/**
+ * Is this failure worth retrying?
+ *
+ * A 4xx SMTP reply is temporary — most often "quota exceeded" or "rate
+ * limited" — and must wait for tomorrow's allowance. A 5xx reply (bad address,
+ * blocked recipient, auth failure) would fail the same way forever. The SMTP
+ * client surfaces the server's own code in the error text.
+ */
+function isRetryableSmtpError(error: string): boolean {
+  const match = error.match(/\bSMTP (\d{3})\b/);
+  return Boolean(match && match[1].startsWith("4"));
+}
+
+/**
+ * Send one due message. Returns "sent", "retry" (left pending for later) or
+ * "failed" (given up on).
+ */
+async function attemptQueuedRow(
+  config: SmtpConfig,
+  smtp: ReturnType<typeof resolvedSmtp>,
+  batch: { subject: string; html: string; text: string },
+  row: { id: number; email: string }
+): Promise<"sent" | "retry" | "failed"> {
+  try {
+    await sendMail(config, {
+      from: smtp.from,
+      to: row.email,
+      subject: batch.subject,
+      text: batch.text,
+      html: batch.html,
+    });
+    markBroadcastSent(row.id);
+    return "sent";
+  } catch (error: any) {
+    const message = error?.message || String(error);
+    if (isRetryableSmtpError(message)) {
+      // Leave the row pending with a next-attempt time after midnight, so
+      // tomorrow's allowance picks it up without the admin doing anything.
+      markBroadcastFailed(row.id, message, nextAllowanceReset());
+      return "retry";
+    }
+    markBroadcastFailed(row.id, message, null);
+    return "failed";
+  }
+}
+
+/**
+ * Send whatever the allowance permits, then stop.
+ *
+ * One loop at a time. It reads the allowance at the top and again between
+ * chunks, sends until it is spent, and leaves the rest pending — the nightly
+ * timer (see `startBroadcastDrainer`) calls it again after midnight. A
+ * retryable failure ends the run: if the relay is refusing because the quota is
+ * gone, trying the other 200 recipients only burns requests against the same
+ * limit.
+ */
+export async function drainBroadcastQueue(): Promise<{
+  sent: number;
+  failed: number;
+  retried: number;
+}> {
+  if (draining) return { sent: 0, failed: 0, retried: 0 };
+  const smtp = resolvedSmtp();
+  if (!smtp.configured) return { sent: 0, failed: 0, retried: 0 };
+
+  draining = true;
+  const config: SmtpConfig = {
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    user: smtp.user,
+    pass: smtp.pass,
+  };
+  let sent = 0;
+  let failed = 0;
+  let retried = 0;
+  try {
+    const intervalMs = Math.max(0, getSettings().emailSendIntervalMs);
+    // Pull in chunks so a huge batch is not read into memory in one go, and
+    // re-check the allowance between chunks, not just once at the start.
+    for (;;) {
+      const left = broadcastAllowanceLeft();
+      if (left <= 0) break;
+      const rows = dueBroadcastRows(Math.min(left === Infinity ? 200 : left, 200));
+      if (rows.length === 0) break;
+
+      for (const row of rows) {
+        if (broadcastAllowanceLeft() <= 0) break;
+        const batch = getBroadcastBatch(row.batchId);
+        if (!batch) {
+          // The batch was deleted while rows were still queued; nothing to send.
+          markBroadcastFailed(row.id, "Batch no longer exists.", null);
+          failed++;
+          continue;
+        }
+        const outcome = await attemptQueuedRow(config, smtp, batch, row);
+        if (outcome === "sent") {
+          sent++;
+        } else if (outcome === "failed") {
+          failed++;
+        } else {
+          retried++;
+          break; // quota or another temporary refusal: stop, try later
+        }
+        if (intervalMs > 0) await new Promise((r) => setTimeout(r, intervalMs));
+      }
+      if (retried > 0) break;
+    }
+  } catch (error: any) {
+    console.warn(`[mail] Broadcast drain failed: ${error.message}`);
+  } finally {
+    draining = false;
+  }
+  return { sent, failed, retried };
+}
+
+/** Is the drainer mid-run? The dashboard shows "sending…" while it is. */
+export function isBroadcastDraining(): boolean {
+  return draining;
 }
 
 export async function sendVerification(to: string, code: string, locale?: string | null): Promise<boolean> {

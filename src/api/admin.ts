@@ -47,6 +47,10 @@ import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { signInActivepieces } from "../services/activepieces.js";
 import { resolvePacing, defaultPacingFor, normalizePacing } from "../net/pacing.js";
 import { closeDispatcher } from "../net/dispatchers.js";
+import {
+  getBroadcastSummary,
+  listBroadcastBatches,
+} from "../store/broadcastQueue.js";
 import { callbackPage } from "../oauth/callbackPage.js";
 import { forgetComboExhausted } from "../strategies/comboMemory.js";
 import type { Connection, ComboStrategy, ModelInfo, ModelTestResult, Proxy, User } from "../types.js";
@@ -100,9 +104,10 @@ import {
 import {
   sendTest,
   sendTopupResolved,
-  startBroadcast,
-  getBroadcastJob,
-  removeBroadcastJob,
+  queueBroadcast,
+  drainBroadcastQueue,
+  broadcastAllowanceLeft,
+  isBroadcastDraining,
   sendAccountDisabled,
   isEmailConfigured,
 } from "../services/mailer.js";
@@ -154,6 +159,16 @@ async function readJson(c: Context): Promise<Record<string, any> | { __error: st
 
 function isBodyError(v: any): v is { __error: string } {
   return typeof v?.__error === "string";
+}
+
+/**
+ * The allowance the dashboard shows: a number when a daily limit is set, or
+ * null when it is unlimited. Null, not `Infinity`, because `Infinity` does not
+ * survive `JSON.stringify` — it becomes `null` anyway, but only by accident.
+ */
+function remainingAllowanceLabel(): number | null {
+  const left = broadcastAllowanceLeft();
+  return Number.isFinite(left) ? left : null;
 }
 
 // Auth: Bearer <ADMIN_PASSWORD>
@@ -2684,36 +2699,53 @@ admin.post("/email/broadcast", async (c) => {
     return c.json({ error: "Nothing was sent. Check that SMTP is configured and the sender is verified." }, 400);
   }
 
-  // Answer at once with a job id rather than holding the request open for the
-  // length of the run. A send opens a fresh SMTP connection per address, so 328
-  // recipients took ~85s — past the 60s a proxy gives an upstream before it
-  // replies with its own HTML error page, which the dashboard then tried to
-  // parse as JSON ("Unexpected token '<'"). The dashboard polls
-  // GET /email/broadcast/:jobId for progress.
-  const job = startBroadcast(emails, subject, body, { html: format === "html" });
-  return c.json({ jobId: job.id, total: job.total }, 202);
+  // Answer at once with a batch id: the send is queued and drained in the
+  // background, so the request neither holds the connection open for minutes
+  // (a proxy would otherwise time it out with its own HTML error page) nor
+  // fails once the relay's daily allowance runs out. A broadcast larger than
+  // what is left today continues automatically tomorrow.
+  const { batchId, total } = queueBroadcast(emails, subject, body, {
+    html: format === "html",
+    createdBy: null,
+  });
+  return c.json({ batchId, total, allowanceLeft: remainingAllowanceLabel() }, 202);
 });
 
 /**
- * Progress of a background broadcast, for the dashboard to poll.
+ * Progress of one broadcast batch, for the dashboard to poll.
  *
- * A finished job is handed back once and then removed: the admin saw the
- * result, so keeping it only leaks memory.
+ * Reports both what this batch has done and how much of today's relay allowance
+ * remains, so the composer can say "120 sent, 220 waiting for tomorrow" rather
+ * than leaving the admin to wonder why it stopped.
  */
-admin.get("/email/broadcast/:jobId", (c) => {
-  const job = getBroadcastJob(c.req.param("jobId"));
-  if (!job) return c.json({ error: "No such broadcast, or it already finished." }, 404);
-  if (job.state !== "running") removeBroadcastJob(job.id);
+admin.get("/email/broadcasts/:batchId", (c) => {
+  const summary = getBroadcastSummary(c.req.param("batchId"));
+  if (!summary) return c.json({ error: "No such broadcast." }, 404);
   return c.json({
-    state: job.state,
-    total: job.total,
-    sent: job.sent,
-    failed: job.failed,
-    subject: job.subject,
-    error: job.detail,
-    startedAt: job.startedAt,
-    finishedAt: job.finishedAt,
+    ...summary,
+    draining: isBroadcastDraining(),
+    allowanceLeft: remainingAllowanceLabel(),
   });
+});
+
+/** Every broadcast batch and its counts, newest first. */
+admin.get("/email/broadcasts", (c) => {
+  return c.json({
+    batches: listBroadcastBatches(50),
+    draining: isBroadcastDraining(),
+    allowanceLeft: remainingAllowanceLabel(),
+    dailyLimit: getSettings().emailDailyLimit,
+  });
+});
+
+/**
+ * Retry rows that were marked failed for a reason that has since been fixed,
+ * and kick the drainer. Mainly useful after raising the daily limit or fixing
+ * an SMTP credential — the queue does not otherwise re-attempt a failed row.
+ */
+admin.post("/email/broadcasts/drain", async (c) => {
+  const result = await drainBroadcastQueue();
+  return c.json(result);
 });
 
 // ────────────────────────────────────────────────────────────────────────────────

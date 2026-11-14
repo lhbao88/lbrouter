@@ -726,6 +726,34 @@ export const SETTING_DEFS: SettingDef[] = [
     placeholder: "support@example.com",
     group: "Email (SMTP)",
   },
+  {
+    key: "emailDailyLimit",
+    label: "Daily sending limit",
+    help:
+      "Most messages the relay will accept in one day, across all broadcasts. " +
+      "Set it to your provider's allowance (Brevo free is 300, SendGrid 100, " +
+      "Resend 100). A broadcast larger than the remainder is queued and " +
+      "continues automatically the next day; 0 means unlimited, which is right " +
+      "for a self-hosted relay with no cap.",
+    type: "number",
+    default: 0,
+    min: 0,
+    max: 1000000,
+    group: "Email (SMTP)",
+  },
+  {
+    key: "emailSendIntervalMs",
+    label: "Pause between messages",
+    help:
+      "Milliseconds to wait between two messages in a broadcast. 0 sends back " +
+      "to back. A relay that rate-limits (Brevo: ~10 per second) wants 100–200; " +
+      "a slow free relay wants more.",
+    type: "number",
+    default: 100,
+    min: 0,
+    max: 10000,
+    group: "Email (SMTP)",
+  },
 
 ];
 
@@ -778,6 +806,10 @@ export interface Settings {
   smtpFrom: string;
   brandName: string;
   supportEmail: string;
+  /** Most broadcast messages the relay may accept per local day; 0 = no cap. */
+  emailDailyLimit: number;
+  /** Millisecond pause between two messages in a broadcast. */
+  emailSendIntervalMs: number;
   /**
    * Payment provider credentials. These live here rather than in the
    * environment because they are the one setting an operator must be able to
@@ -946,6 +978,8 @@ export function getSettings(): Settings {
     smtpFrom: readString("smtpFrom"),
     brandName: readString("brandName"),
     supportEmail: readString("supportEmail"),
+    emailDailyLimit: readNumber("emailDailyLimit"),
+    emailSendIntervalMs: readNumber("emailSendIntervalMs"),
     // A stored setting wins; an unset one falls back to the environment, so an
     // install that configures payments from `.env` (and never opens the form)
     // keeps working exactly as documented.

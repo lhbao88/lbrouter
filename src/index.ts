@@ -19,7 +19,7 @@ import rewards from "./api/rewards.js";
 import { pruneReplayState } from "./store/replayStore.js";
 import { installBilling } from "./store/userRepos.js";
 import { pruneEmailTokens, setLowBalanceMailHook } from "./store/userRepos.js";
-import { sendLowBalance } from "./services/mailer.js";
+import { sendLowBalance, drainBroadcastQueue, isBroadcastDraining } from "./services/mailer.js";
 
 const app = new Hono();
 
@@ -219,6 +219,7 @@ let server: ReturnType<typeof serve> | null = null;
 let server6: ReturnType<typeof serve> | null = null;
 let pruneTimer: ReturnType<typeof setInterval> | null = null;
 let replayTimer: ReturnType<typeof setInterval> | null = null;
+let broadcastTimer: ReturnType<typeof setInterval> | null = null;
 let shuttingDown = false;
 
 /**
@@ -239,6 +240,7 @@ function shutdown(signal: string) {
 
   if (pruneTimer) clearInterval(pruneTimer);
   if (replayTimer) clearInterval(replayTimer);
+  if (broadcastTimer) clearInterval(broadcastTimer);
 
   const finish = () => {
     closeDb();
@@ -312,6 +314,40 @@ function startUsagePruning(): void {
 }
 
 /**
+ * Keep the broadcast queue moving across day boundaries.
+ *
+ * A broadcast larger than the relay's daily allowance leaves the rest of its
+ * rows pending until after midnight. Nothing else would wake them: the drainer
+ * only runs when a new broadcast is queued or an admin asks, and a queue that
+ * only advances on those two events would sit still for weeks on an idle
+ * install. A fifteen-minute tick is cheap (it is a no-op when nothing is
+ * pending) and catches the reset promptly at whatever local midnight applies.
+ */
+function startBroadcastDrainer(): void {
+  const tick = () => {
+    // A drain already in flight — a large broadcast still sending — is left
+    // alone; the loop is guarded, and starting another would just log noise.
+    if (isBroadcastDraining()) return;
+    void drainBroadcastQueue()
+      .then((result) => {
+        if (result.sent || result.failed || result.retried) {
+          console.log(
+            `[mail] Broadcast queue: ${result.sent} sent, ${result.failed} failed, ` +
+              `${result.retried} left for a later allowance`
+          );
+        }
+      })
+      .catch((error: any) => console.warn(`[mail] Broadcast drain failed: ${error.message}`));
+  };
+
+  // A tick at startup picks up anything a previous process left unsent, then
+  // every quarter hour.
+  tick();
+  broadcastTimer = setInterval(tick, 15 * 60 * 1000);
+  broadcastTimer.unref?.();
+}
+
+/**
  * Bind the sockets and install process-level handlers.
  *
  * Kept out of module scope so `import`ing this file only builds the Hono app.
@@ -349,6 +385,7 @@ export function start(): void {
     sendLowBalance(to, balanceUsd, thresholdUsd, locale)
   );
   startUsagePruning();
+  startBroadcastDrainer();
 
   server = serve(
     {

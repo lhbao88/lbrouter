@@ -259,6 +259,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 36");
   }
 
+  if (version < 37) {
+    console.log("Running migration 037...");
+    migration037(db);
+    db.pragma("user_version = 37");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -1433,6 +1439,62 @@ function migration001(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage(provider);
     CREATE INDEX IF NOT EXISTS idx_usage_connection ON usage(connectionId);
     CREATE INDEX IF NOT EXISTS idx_usage_apikey ON usage(apiKeyId);
+  `);
+}
+
+/**
+ * Outbound broadcast queue, so a send larger than the relay's daily allowance
+ * can be spread across days instead of failing part-way through.
+ *
+ * A transactional provider like Brevo allows a few hundred messages a day on
+ * its free tier. A broadcast to more accounts than that used to run the loop
+ * through every address; the relay accepted the first N and then started
+ * rejecting with a quota error, and the admin saw a long list of failures with
+ * no way to resume. The queue turns the broadcast into *rows*: one per
+ * recipient, each with a state, so the run is resumable, observable, and can be
+ * paced against whatever allowance is left today.
+ *
+ *  - `state` is `pending` → `sent` | `failed`. A `pending` row is what the
+ *    drainer will attempt; anything else is final and never resent, so a retry
+ *    of the same broadcast cannot double-mail someone.
+ *  - `batchId` groups the rows of one admin send, so the dashboard can report
+ *    "120 of 340 sent, 220 waiting for tomorrow's allowance" for one broadcast.
+ *  - The rendered bodies are stored once per *batch* (`broadcast_batches`), not
+ *    per row: the body is identical for every recipient, and a 2 KB template
+ *    times 5,000 users is not a payload SQLite should carry 5,000 times.
+ *  - `quotaDay` on a batch records the local date the batch was started, for
+ *    reporting; the allowance itself is counted from `sent_at` on the queue
+ *    rows, so it survives a restart and does not depend on clock skew between
+ *    the counter and the rows.
+ */
+function migration037(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS broadcast_batches (
+      id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      html TEXT NOT NULL,
+      text TEXT NOT NULL,
+      total INTEGER NOT NULL,
+      createdBy TEXT,
+      createdAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS broadcast_queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      batchId TEXT NOT NULL,
+      email TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'pending',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      lastError TEXT,
+      nextAttemptAt TEXT,
+      sentAt TEXT,
+      createdAt TEXT NOT NULL,
+      FOREIGN KEY (batchId) REFERENCES broadcast_batches(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_broadcast_queue_state ON broadcast_queue(state);
+    CREATE INDEX IF NOT EXISTS idx_broadcast_queue_batch ON broadcast_queue(batchId);
+    CREATE INDEX IF NOT EXISTS idx_broadcast_queue_sentAt ON broadcast_queue(sentAt);
   `);
 }
 
