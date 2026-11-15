@@ -5,6 +5,8 @@ export default {
   id: "custom-anthropic",
   alias: "custom-ant",
   category: "apikey",
+  compatibleEndpoint: true,
+  needsBaseUrl: true,
   display: {
     name: "Anthropic-Compatible",
     icon: "dns",

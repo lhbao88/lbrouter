@@ -387,6 +387,17 @@ export interface RegistryEntry {
    */
   needsBaseUrl?: boolean;
   /**
+   * This entry stands for *any* server of its wire format, not one fixed vendor.
+   *
+   * The compatible entries (`custom`, `custom-anthropic`, `custom-responses`)
+   * each cover a whole class of self-hosted servers, so a connection under one
+   * needs its own endpoint URL, name and model prefix — several of them coexist
+   * under the same registry id. A connection under a fixed provider like `groq`
+   * has none of that. The API and dashboard read this flag rather than
+   * enumerating the ids, so adding a fourth format is a registry entry alone.
+   */
+  compatibleEndpoint?: boolean;
+  /**
    * A caveat worth knowing before picking this provider, shown in the dashboard
    * and used as the hint when its credentials are rejected. For the handful of
    * providers whose access rules cannot be met by a router, this is the only

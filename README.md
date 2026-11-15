@@ -7,8 +7,8 @@ strategies.
 
 - **Many providers** — OpenAI, Anthropic, Google Gemini, Gemini CLI, OpenRouter,
   Groq, DeepSeek, GLM (智谱AI), Z.AI (GLM), xAI Grok, Grok Build, Qwen, Claude
-  Code, GitHub Copilot, OpenAI Codex, plus generic OpenAI-compatible and
-  Anthropic-compatible endpoints
+  Code, GitHub Copilot, OpenAI Codex, plus generic OpenAI-compatible,
+  Anthropic-compatible and OpenAI Responses-compatible endpoints
 - **Load balancing** — Fallback (sequential), Round-robin (rotate), Weighted
   (traffic split by weight), Cheapest (least-expensive healthy model first,
   climbing a per-member cost ladder on failure), Fusion (parallel panel + judge)
@@ -141,11 +141,21 @@ A client's `model` field is one of:
 
 - `alias/model-id` — a specific provider model, e.g. `oai/gpt-4o-mini`,
   `groq/llama-3.3-70b-versatile`. Self-hosted endpoints use the prefix assigned
-  to the connection instead of the registry alias.
+  to the connection instead of the registry alias. Three compatible endpoint
+  types are available in **Add connection**: OpenAI Chat Completions
+  (`custom`), Anthropic Messages (`custom-anthropic`) and OpenAI Responses
+  (`custom-responses`) — pick the wire format the server implements; brouter
+  appends `/chat/completions`, `/messages` or `/responses` respectively.
 - `combo-name` — a combo, routed by its strategy across every healthy account of
   the models it bundles. `GET /v1/models` lists it in this bare form; the `@`
   prefix is optional and only ever an alternative address. A combo name wins
   over a provider model of the same id because it was created here on purpose.
+
+## Connect coding and agent apps
+
+The public [client connection guide](/docs) covers Codex, Claude Code, OpenCode, ZCode, DeepSeek Harness, Hermes Agent, Minis, WorkBuddy, Cursor, pi/omp, Qoder, Kilo, Cline, Roo Code, Trae, GitHub Copilot, and Grok CLI. It maps each app to the OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages endpoint that brouter actually serves, and marks app-specific configuration as conditional where a custom endpoint is required.
+
+This is wire-protocol compatibility, not vendor-account emulation. Brouter does not impersonate a vendor OAuth login, subscription entitlement, proprietary transport, or first-party identity. An app must expose an official custom endpoint setting to use brouter as its backend.
 
 ## Anthropic-compatible clients
 

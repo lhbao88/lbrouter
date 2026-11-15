@@ -43,6 +43,7 @@ import zcode from "./registry/zcode.js";
 import zcodebigmodel from "./registry/zcodebigmodel.js";
 import custom from "./registry/custom.js";
 import customAnthropic from "./registry/customAnthropic.js";
+import customResponses from "./registry/customResponses.js";
 import type { ModelInfo, ProviderOAuthConfig, RegistryEntry } from "../types.js";
 import { buildTransport, type ResolvedTransport } from "./schema.js";
 
@@ -94,6 +95,7 @@ const REGISTRY: RegistryEntry[] = [
   // for anything the registry does not cover.
   custom,
   customAnthropic,
+  customResponses,
 ];
 
 // Build PROVIDERS map (transport config by id)

@@ -699,7 +699,12 @@ async function editEndpointForGroup(index) {
         name: "baseUrl",
         label: "Endpoint URL",
         value: head.baseUrl,
-        hint: "Where this server lives. lbrouter appends <span class='mono'>/chat/completions</span> for you.",
+        hint:
+          head.provider === "custom-anthropic"
+            ? "Where this server lives. lbrouter appends <span class='mono'>/messages</span> for you."
+            : head.provider === "custom-responses"
+              ? "Where this server lives. lbrouter appends <span class='mono'>/responses</span> for you."
+              : "Where this server lives. lbrouter appends <span class='mono'>/chat/completions</span> for you.",
       },
       /**
        * Shown, but not editable. A combo stores `prefix/model-id` and so does
@@ -761,7 +766,7 @@ function addAccountForGroup(index) {
 }
 
 function isCompatibleProvider(id) {
-  return id === "custom" || id === "custom-anthropic";
+  return providerOf(id)?.compatibleEndpoint === true;
 }
 
 /**
@@ -778,6 +783,34 @@ function isCompatibleProvider(id) {
  */
 function providerNeedsBaseUrl(provider) {
   return provider?.needsBaseUrl === true || isCompatibleProvider(provider?.id);
+}
+
+/**
+ * What to show in an empty Endpoint URL box, per endpoint type.
+ *
+ * Shared by the first paint and the provider-change handler: opening the form
+ * directly on an Anthropic- or Responses-compatible entry must not show the
+ * chat-completions example for one frame, and the two paths must agree.
+ */
+function endpointPlaceholderFor(providerId) {
+  if (providerId === "custom-anthropic" || providerId === "custom-responses") {
+    return "https://gateway.example.com/v1";
+  }
+  return isCompatibleProvider(providerId) ? "http://localhost:11434/v1" : "https://www.sim.ai/w/<workspaceId>";
+}
+
+/** The line under Endpoint URL, matching the path lbrouter appends. */
+function endpointHintFor(providerId) {
+  if (providerId === "custom-anthropic") {
+    return "Your server's Anthropic-compatible base URL. lbrouter appends <span class='mono'>/messages</span> for you.";
+  }
+  if (providerId === "custom-responses") {
+    return "Your server's OpenAI Responses base URL. lbrouter appends <span class='mono'>/responses</span> for you — use this only for servers that implement <span class='mono'>POST /v1/responses</span>.";
+  }
+  if (isCompatibleProvider(providerId)) {
+    return "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. lbrouter appends <span class='mono'>/chat/completions</span> for you.";
+  }
+  return "This provider's endpoint carries your account's own address, so it has to be entered. Sim: <span class='mono'>https://www.sim.ai/w/&lt;workspaceId&gt;</span>, where the workspace id is in the URL when your workspace is open in Sim.";
 }
 
 /**
@@ -1037,17 +1070,13 @@ async function showAddApiKeyConnection(presetProvider, presetEndpoint, presetEnd
          * hint; one that needs an address for its own reasons (Sim's workspace)
          * says what it wants, since a localhost example would be misleading.
          */
-        placeholder: isCompatibleProvider(current?.id)
-          ? "http://localhost:11434/v1"
-          : "https://www.sim.ai/w/<workspaceId>",
+        placeholder: endpointPlaceholderFor(current?.id),
         value: presetEndpoint || "",
         hidden: !providerNeedsBaseUrl(current) || presetSavedEndpoint,
         onMount: (input) => {
           input.addEventListener("input", () => syncPrefixField());
         },
-        hint: isCompatibleProvider(current?.id)
-          ? "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. lbrouter appends <span class='mono'>/chat/completions</span> for you."
-          : "This provider's endpoint carries your account's own address, so it has to be entered. Sim: <span class='mono'>https://www.sim.ai/w/&lt;workspaceId&gt;</span>, where the workspace id is in the URL when your workspace is open in Sim.",
+        hint: endpointHintFor(current?.id),
       },
       {
         name: "apiKey",
@@ -1198,11 +1227,7 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
     endpoint.style.display = needsBaseUrl && !useSavedEndpoint ? "" : "none";
     const input = endpoint.querySelector("input");
     if (input) {
-      input.placeholder = providerId === "custom-anthropic"
-        ? "https://gateway.example.com/v1"
-        : compatible
-          ? "http://localhost:11434/v1"
-          : "https://www.sim.ai/w/<workspaceId>";
+      input.placeholder = endpointPlaceholderFor(providerId);
     }
     /**
      * Choosing "Enter a new endpoint" empties the URL box.
@@ -1215,13 +1240,7 @@ function syncCompatibleEndpointFields(root, providerId, refreshSavedOptions) {
      */
     if (input && savedSelect && !useSavedEndpoint) input.value = "";
     const endpointHint = endpoint.querySelector(".field-hint");
-    if (endpointHint) {
-      endpointHint.innerHTML = compatible
-        ? providerId === "custom-anthropic"
-          ? "Your server's Anthropic-compatible base URL. lbrouter appends <span class='mono'>/messages</span> for you."
-          : "Your server's OpenAI-compatible base URL. Ollama uses <span class='mono'>http://localhost:11434/v1</span>, LM Studio <span class='mono'>http://localhost:1234/v1</span>. lbrouter appends <span class='mono'>/chat/completions</span> for you."
-        : "This provider's endpoint carries your account's own address, so it has to be entered. Sim: <span class='mono'>https://www.sim.ai/w/&lt;workspaceId&gt;</span>, where the workspace id is in the URL when your workspace is open in Sim.";
-    }
+    if (endpointHint) endpointHint.innerHTML = endpointHintFor(providerId);
   }
 
   const keyLabel = root.querySelector('[data-field="apiKey"] label');
@@ -1271,6 +1290,9 @@ function keyHint(provider) {
   }
   if (provider.id === "custom-anthropic") {
     return "Point lbrouter at a gateway or server implementing Anthropic's Messages API. lbrouter appends <span class='mono'>/messages</span> and sends <span class='mono'>x-api-key</span> plus <span class='mono'>anthropic-version</span>.";
+  }
+  if (provider.id === "custom-responses") {
+    return "Point lbrouter at a server that implements OpenAI's Responses API (<span class='mono'>POST /v1/responses</span>), not the older Chat Completions shape. lbrouter appends <span class='mono'>/responses</span> and translates other client formats into it. Leave the key blank if your server does not check one.";
   }
   const caveat = provider.note ? `<strong>Heads up:</strong> ${Modal.escape(provider.note)}<br>` : "";
   if (provider.apiKeyUrl) {

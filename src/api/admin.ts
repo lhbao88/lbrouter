@@ -394,8 +394,14 @@ admin.get("/registry", (c) => {
      * data (Sim's workspace) needs it too, and declares it here rather than
      * being special-cased in the dashboard.
      */
-    needsBaseUrl:
-      entry.needsBaseUrl === true || entry.id === "custom" || entry.id === "custom-anthropic",
+    needsBaseUrl: entry.needsBaseUrl === true || entry.compatibleEndpoint === true,
+    /**
+     * This entry serves any server of its format, so it gets an endpoint URL,
+     * a name and a model prefix per connection. The dashboard reads this rather
+     * than naming the ids, which is what lets a fourth format be a registry
+     * entry alone.
+     */
+    compatibleEndpoint: entry.compatibleEndpoint === true,
     models: entry.models,
     authTypes: [
       ...(entry.oauth || entry.accountLogin ? ["oauth"] : []),
@@ -501,7 +507,7 @@ admin.post("/connections", async (c) => {
     // A self-hosted endpoint replaces the registry URL, so it is required here
     // and rejected everywhere else — a stray override would silently redirect a
     // real provider's traffic.
-    const wantsCustomEndpoint = entry.id === "custom" || entry.id === "custom-anthropic";
+    const wantsCustomEndpoint = entry.compatibleEndpoint === true;
     /**
      * A provider can ask for an endpoint without being a compatible entry, and
      * the two are not the same thing: the compatible entries take *any* server,
@@ -521,7 +527,7 @@ admin.post("/connections", async (c) => {
       }
       const raw = String(data.baseUrl);
       const normalised = wantsCustomEndpoint
-        ? normaliseEndpointUrl(raw, entry.transport.format === "claude" ? "claude" : "openai")
+        ? normaliseEndpointUrl(raw, endpointFormatFor(entry.id))
         : validEndpointUrl(raw);
       if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
       baseUrl = normalised;
@@ -653,13 +659,10 @@ admin.patch("/connections/:id", async (c) => {
     }
     if (typeof data.baseUrl === "string") {
       // Only the custom provider may carry an override; see POST for why.
-      if (existing.provider !== "custom" && existing.provider !== "custom-anthropic") {
+      if (!needsOwnPrefix(existing.provider)) {
         return c.json({ error: "Only compatible connections have an editable endpoint." }, 400);
       }
-      const normalised = normaliseEndpointUrl(
-        data.baseUrl,
-        existing.provider === "custom-anthropic" ? "claude" : "openai"
-      );
+      const normalised = normaliseEndpointUrl(data.baseUrl, endpointFormatFor(existing.provider));
       if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
       patch.baseUrl = normalised;
 
@@ -848,10 +851,7 @@ admin.patch("/endpoints", async (c) => {
    */
   if (typeof data.newBaseUrl === "string") {
     const provider = conns[0].provider;
-    const normalised = normaliseEndpointUrl(
-      data.newBaseUrl,
-      provider === "custom-anthropic" ? "claude" : "openai"
-    );
+    const normalised = normaliseEndpointUrl(data.newBaseUrl, endpointFormatFor(provider));
     if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
     patch.baseUrl = normalised;
   }
@@ -1221,7 +1221,21 @@ function validEndpointUrl(input: string): string | { error: string } {
   return raw;
 }
 
-function normaliseEndpointUrl(input: string, format: "openai" | "claude" = "openai"): string | { error: string } {
+/**
+ * The wire format a compatible endpoint speaks, from its registry id.
+ *
+ * Kept beside the normaliser so a new compatible entry cannot exist without a
+ * decision here: the URL completion depends on which path the format uses.
+ */
+function endpointFormatFor(providerId: string): "openai" | "claude" | "openai-responses" {
+  const format = getRegistryEntry(providerId)?.transport.format;
+  return format === "claude" || format === "openai-responses" ? format : "openai";
+}
+
+function normaliseEndpointUrl(
+  input: string,
+  format: "openai" | "claude" | "openai-responses" = "openai"
+): string | { error: string } {
   const raw = input.trim();
   let url: URL;
   try {
@@ -1234,7 +1248,8 @@ function normaliseEndpointUrl(input: string, format: "openai" | "claude" = "open
   }
 
   let path = url.pathname.replace(/\/+$/, "");
-  const endpoint = format === "claude" ? "/messages" : "/chat/completions";
+  const endpoint =
+    format === "claude" ? "/messages" : format === "openai-responses" ? "/responses" : "/chat/completions";
   if (!path.endsWith(endpoint)) {
     // "" → /v1/chat/completions, "/v1" → /v1/chat/completions
     path = path === "" ? `/v1${endpoint}` : `${path}${endpoint}`;
@@ -1397,7 +1412,13 @@ admin.get("/combos/activity", (c) => c.json(getComboActivity(24)));
  */
 admin.get("/endpoint-prefix", (c) => {
   const name = c.req.query("name") ?? "";
-  const providerId = c.req.query("provider") === "custom-anthropic" ? "custom-anthropic" : "custom";
+  /**
+   * The prefix is suggested from the endpoint type so a new Responses or
+   * Anthropic-compatible endpoint starts from that family's own name rather than
+   * the OpenAI one.
+   */
+  const requested = c.req.query("provider");
+  const providerId = needsOwnPrefix(requested ?? "") ? requested! : "custom";
   const used = assignedPrefixes(getAllConnections());
   return c.json({
     suggested: suggestPrefix(name, providerId, used),

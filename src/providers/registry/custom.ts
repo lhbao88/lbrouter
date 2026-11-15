@@ -13,6 +13,8 @@ export default {
   id: "custom",
   alias: "custom",
   category: "apikey",
+  compatibleEndpoint: true,
+  needsBaseUrl: true,
   display: {
     name: "OpenAI-compatible",
     icon: "dns",

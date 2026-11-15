@@ -21,7 +21,7 @@ import { REGISTRY, getRegistryEntry } from "./index.js";
 
 /** Which providers need a prefix of their own, i.e. one entry per many servers. */
 export function needsOwnPrefix(providerId: string): boolean {
-  return providerId === "custom" || providerId === "custom-anthropic";
+  return getRegistryEntry(providerId)?.compatibleEndpoint === true;
 }
 
 /**

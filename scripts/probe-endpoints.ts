@@ -79,7 +79,7 @@ const results: ProbeResult[] = [];
  *    executor turns into `…:generateContent` — POSTing the bare base is not a
  *    request the provider ever receives, so its 404 means nothing.
  */
-const UNPROBEABLE = new Set(["custom", "custom-anthropic", "geminicli"]);
+const UNPROBEABLE = new Set(["custom", "custom-anthropic", "custom-responses", "geminicli"]);
 
 for (const entry of REGISTRY) {
   if (UNPROBEABLE.has(entry.id)) continue;

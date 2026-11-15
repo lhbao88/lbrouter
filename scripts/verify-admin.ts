@@ -684,10 +684,15 @@ check(
 // is derived from the registry, so it is asserted there rather than in the UI.
 {
   const registry = await (await req("/api/registry")).json();
-  for (const id of ["custom", "custom-anthropic"]) {
+  for (const id of ["custom", "custom-anthropic", "custom-responses"]) {
     const entry = registry.find((p: any) => p.id === id);
     check(`${id} can scan its models`, entry?.canScanModels === true, String(entry?.canScanModels));
+    // Each needs an endpoint URL, its own name and prefix per connection.
+    check(`${id} is a compatible endpoint`, entry?.compatibleEndpoint === true, String(entry?.compatibleEndpoint));
+    check(`${id} asks for a Base URL`, entry?.needsBaseUrl === true, String(entry?.needsBaseUrl));
   }
+  const respFormat = registry.find((p: any) => p.id === "custom-responses")?.format;
+  check("custom-responses speaks the Responses format", respFormat === "openai-responses", String(respFormat));
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

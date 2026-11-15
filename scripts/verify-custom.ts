@@ -26,6 +26,7 @@ function check(name: string, pass: boolean, extra = "") {
 
 const seen: string[] = [];
 const chatBodies: any[] = [];
+const responseBodies: any[] = [];
 const server = createServer((req, res) => {
   seen.push(`${req.method} ${req.url}`);
   res.setHeader("Content-Type", "application/json");
@@ -40,6 +41,39 @@ const server = createServer((req, res) => {
         ],
       })
     );
+    return;
+  }
+
+  if (req.url?.endsWith("/responses")) {
+    let raw = "";
+    req.on("data", (d) => (raw += d));
+    req.on("end", () => {
+      const body = JSON.parse(raw || "{}");
+      responseBodies.push(body);
+      // The Responses API streams typed events; answer the non-streaming probe
+      // with the output-item shape and the streaming probe with `response.completed`.
+      if (body.stream) {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.end([
+          `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "OK from responses" })}`,
+          `data: ${JSON.stringify({ type: "response.completed", response: { id: "resp_local", model: body.model, output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "OK from responses" }] }], usage: { input_tokens: 4, output_tokens: 3 } } })}`,
+          "",
+        ].join("\n\n"));
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          id: "resp_local",
+          object: "response",
+          status: "completed",
+          model: body.model,
+          output: [
+            { type: "message", role: "assistant", content: [{ type: "output_text", text: "OK from responses" }] },
+          ],
+          usage: { input_tokens: 4, output_tokens: 3, total_tokens: 7 },
+        })
+      );
+    });
     return;
   }
 
@@ -392,6 +426,52 @@ try {
   if (anthropicCompatibleBody.id) made.push(anthropicCompatibleBody.id);
   check("API accepts an Anthropic-compatible connection", anthropicCompatible.status === 201, `HTTP ${anthropicCompatible.status} ${JSON.stringify(anthropicCompatibleBody).slice(0, 120)}`);
   check("API completes the Messages path", anthropicCompatibleBody.baseUrl === `${root}/v1/messages`, String(anthropicCompatibleBody.baseUrl));
+
+  /**
+   * The Responses-compatible endpoint: some gateways expose only
+   * `POST /v1/responses`, so a chat-completions connection to them 400s on
+   * every request. It is a third compatible entry, with the same endpoint
+   * rules and a different completed path.
+   */
+  const responsesCompatible = await app.request("/api/connections", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ provider: "custom-responses", label: "verify-custom-responses", baseUrl: root }),
+  });
+  const responsesCompatibleBody: any = await responsesCompatible.json();
+  if (responsesCompatibleBody.id) made.push(responsesCompatibleBody.id);
+  check("API accepts a Responses-compatible connection", responsesCompatible.status === 201, `HTTP ${responsesCompatible.status} ${JSON.stringify(responsesCompatibleBody).slice(0, 120)}`);
+  check("API completes the Responses path", responsesCompatibleBody.baseUrl === `${root}/v1/responses`, String(responsesCompatibleBody.baseUrl));
+  check("Responses endpoint gets its own prefix", Boolean(responsesCompatibleBody.modelPrefix), String(responsesCompatibleBody.modelPrefix));
+
+  if (responsesCompatibleBody.id) {
+    // A real completion routed through the Responses upstream, translated from
+    // the OpenAI-chat shape a client sends. A connection with no catalogue is
+    // still a candidate (it cannot be proven to lack the model), so the
+    // prefix resolves without a scan here.
+    const respConn = getAllConnections().find((c) => c.id === responsesCompatibleBody.id)!;
+    const respTargets = resolveDirectAll(respConn.modelPrefix!, "any-model");
+    seen.length = 0;
+    const respResult = await executeFallback(
+      respTargets,
+      { model: "any-model", messages: [{ role: "user", content: "hi" }] },
+      "openai"
+    );
+    const respPayload: any = await respResult.response.json().catch(() => null);
+    check("Responses-compatible connection routes a chat request", respPayload?.choices?.[0]?.message?.content === "OK from responses", JSON.stringify(respPayload).slice(0, 160));
+    check("...and the upstream saw the Responses body", responseBodies.length > 0 && Array.isArray(responseBodies.at(-1)?.input), JSON.stringify(responseBodies.at(-1)).slice(0, 120));
+    check("...at the Responses path", seen.some((s) => s.includes("/responses")), seen.join(", "));
+
+    // Scan derives /models from the /responses path, and the connection probe
+    // speaks the Responses dialect rather than a chat-completions body.
+    seen.length = 0;
+    const respScan = await discoverModels(respConn);
+    check("Responses endpoint scans its models", respScan.source === "provider", `${respScan.source} ${respScan.error ?? ""}`);
+    check("...at the derived models path", seen.some((s) => s.includes("/v1/models")), seen.join(", "));
+    const respProbe = await testConnection(respConn, "llama3.2:3b");
+    check("Responses endpoint passes a connection test", respProbe.success === true, respProbe.error ?? `status ${respProbe.status}`);
+    check("...with a Responses-shaped probe", Array.isArray(responseBodies.at(-1)?.input), JSON.stringify(responseBodies.at(-1)).slice(0, 100));
+  }
 
   // ── and rejects a nonsense endpoint ──
   const bad = await app.request("/api/connections", {
