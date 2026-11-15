@@ -116,6 +116,22 @@ check("assets are served with a usable type", asset.status === 200 && /javascrip
 const portalAsset = await app.request("/app/app.js");
 check("portal assets are served with a usable type", portalAsset.status === 200 && /javascript/.test(portalAsset.headers.get("content-type") || ""), `${portalAsset.status} ${portalAsset.headers.get("content-type")}`);
 
+/**
+ * A dialog must never outgrow the viewport.
+ *
+ * "Create an API key" lists every published model. Without a height cap on the
+ * modal — and with a backdrop that cannot scroll — a long list pushed the
+ * Create/Cancel buttons off-screen on a phone, leaving the dialogue with no way
+ * to submit or dismiss it. The guarantee is in the stylesheet: the modal is
+ * capped to the viewport, its form scrolls, and the actions stay pinned.
+ */
+const portalCss = await (await app.request("/app/style.css")).text();
+const modalRule = portalCss.match(/\.modal\s*\{[^}]*\}/)?.[0] ?? "";
+check("/app/style.css is served", portalCss.length > 1000, `${portalCss.length} bytes`);
+check("the modal is capped to the viewport", /max-height:\s*calc\(100d?vh/.test(modalRule), modalRule.replace(/\s+/g, " ").slice(0, 100));
+check("...so its form can scroll", /\.modal form\s*\{[^}]*overflow-y:\s*auto/.test(portalCss));
+check("...and its actions stay reachable", /\.modal-actions\s*\{[^}]*position:\s*sticky/.test(portalCss));
+
 const docs = await (await app.request("/docs")).text();
 const documentedApps = [
   "Claude Code", "Codex CLI", "OpenCode", "ZCode", "DeepSeek Harness", "Hermes Agent",

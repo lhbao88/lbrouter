@@ -1869,11 +1869,44 @@ a, .linklike {
   box-shadow: var(--shadow);
   width: 100%; max-width: 30rem;
   padding: 1.6rem;
+  /*
+   * The dialog never outgrows the viewport.
+   *
+   * "Create an API key" lists every published model; on a phone that list made
+   * the dialog taller than the screen, and because the backdrop cannot scroll,
+   * the Create/Cancel buttons were off-screen and unreachable. The form body
+   * scrolls inside the dialog and the actions stay pinned to its bottom; the
+   * title and subtitle stay put. `dvh` tracks mobile browser chrome, with `vh`
+   * as the fallback for browsers that do not support it.
+   */
+  max-height: calc(100vh - 2.4rem);
+  max-height: calc(100dvh - 2.4rem);
+  display: flex;
+  flex-direction: column;
 }
 .modal h3 { font-size: 1.3rem; margin-bottom: 0.4rem; }
 .modal .modal-sub { color: var(--text-dim); font-size: 14px; margin-bottom: 1.2rem; }
 .modal .field { margin-bottom: 1rem; }
-.modal-actions { display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1.2rem; }
+.modal form { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
+.modal-actions {
+  display: flex; justify-content: flex-end; gap: 0.6rem;
+  /*
+   * Stretched to the bottom of the dialog, then pinned there while the form
+   * scrolls. `margin-top: auto` absorbs the slack of a short form, so the
+   * buttons sit against the dialog's own padding rather than leaving a gap.
+   */
+  margin-top: auto;
+  position: sticky; bottom: 0;
+  padding-top: 0.9rem;
+  background: var(--ink-800);
+}
+/* The error line has to keep its own gap above the buttons when the form is short. */
+.modal .modal-error { margin-top: 1.2rem; }
+.modal .modal-error:empty { margin-top: 0; }
+@media (max-width: 460px) {
+  .modal-backdrop { padding: 0.6rem; }
+  .modal { padding: 1.2rem; max-height: calc(100vh - 1.2rem); max-height: calc(100dvh - 1.2rem); }
+}
 
 /* A status modal (error/notice) leads with a badge and centres its text, so a
    bare message reads as a deliberate state, not a stray dialog. */
@@ -1895,6 +1928,20 @@ a, .linklike {
   border: 1px solid color-mix(in srgb, var(--signal) 38%, transparent);
 }
 .checklist { display: grid; gap: 0.5rem; max-height: 15rem; overflow-y: auto; }
+/*
+ * One scroll area, not two, on a phone.
+ *
+ * The modal body already scrolls; if the list keeps its own 15rem scrollbar the
+ * two fight, and a drag that starts on the list never moves the dialog, so the
+ * pinned action buttons read as stuck. Below the same breakpoint as the modal's
+ * own padding the list grows and the dialog's single scroll handles it.
+ *
+ * Declared here rather than in the modal block earlier: this rule must come
+ * after `.checklist` above, or the source order hands the cascade back to it.
+ */
+@media (max-width: 460px) {
+  .modal .checklist { max-height: none; overflow: visible; }
+}
 .checkitem { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0.6rem; border: 1px solid var(--line-soft); border-radius: var(--radius-sm); cursor: pointer; }
 .checkitem:hover { background: var(--ink-700); }
 .checkitem input { width: auto; }
