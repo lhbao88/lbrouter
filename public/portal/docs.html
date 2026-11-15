@@ -82,6 +82,7 @@
         <li><a href="#anthropic">Anthropic Messages</a></li>
         <li><a href="#responses">Responses API</a></li>
         <li><a href="#sdk">Client SDKs</a></li>
+        <li><a href="#apps">Connect a coding app</a></li>
         <li><a href="#models">Model names</a></li>
         <li><a href="#streaming">Streaming</a></li>
         <li><a href="#errors">Errors</a></li>
@@ -129,6 +130,44 @@ resp = client.chat.completions.create(
 )
 print(resp.choices[0].message.content)</pre>
     <p>The Anthropic SDK is the same idea, with its own base URL and the <code>x-api-key</code> header handled for you.</p>
+
+    <h2 id="apps">Connect a coding app</h2>
+    <p>Use a brouter API key and a model name returned by <code>GET BASE/models</code>. These guides connect an app <em>to brouter</em>; they are separate from adding that app's account as an upstream provider inside brouter. A matching wire protocol does not guarantee every app feature or every upstream model capability.</p>
+    <p>OpenAI-compatible settings use <code>BASE</code> (the URL ending in <code>/v1</code>) and <code>br_...</code> as the API key. For a raw Anthropic request, use <code>BASE/messages</code>; for an Anthropic SDK, use the installation origin as its base URL so the SDK calls <code>/v1/messages</code>. Use HTTPS for a remote deployment. Some clients do not fetch a provider's model list; type a published combo name or a listed <code>provider/model</code> id directly in those fields.</p>
+
+    <h3>Recommended routes (protocol verified at the gateway)</h3>
+    <p><b>Claude Code</b> — Anthropic Messages route. Set <code>ANTHROPIC_BASE_URL</code> to the origin shown below, and <code>ANTHROPIC_API_KEY</code> to your brouter key, then start Claude Code from that environment. Example: <code>ANTHROPIC_BASE_URL=https://your-domain</code>. Choose a model name available to the key. This uses the Anthropic-compatible API; it does not use Claude subscription OAuth.</p>
+    <p><b>Codex CLI</b> — OpenAI Responses route, when using a documented custom provider. Configure its provider base URL as <code>BASE</code>, API key as <code>br_...</code>, and API mode as <code>responses</code>; select a model from <code>GET BASE/models</code>. Keep the official ChatGPT sign-in separate; brouter does not impersonate or reuse that account.</p>
+    <p><b>OpenCode</b> — OpenAI-compatible custom provider. Add a provider using the OpenAI-compatible adapter, set its base URL to <code>BASE</code>, key to <code>br_...</code>, and model ID to one listed by <code>GET BASE/models</code>. Exact config schema depends on the OpenCode version/provider package; follow that version's custom-provider documentation.</p>
+
+    <h3>Conditional: configure only if your edition exposes a custom endpoint</h3>
+    <p>For these clients, use the OpenAI-compatible route <code>BASE</code> and the brouter key only when the installed edition/version exposes a supported custom OpenAI-compatible endpoint setting. Select a model from <code>GET BASE/models</code>. The gateway protocol exists, but this page does not claim app-specific end-to-end verification:</p>
+    <ul>
+      <li><b>Cline</b> — pick the <b>OpenAI Compatible</b> provider, enter <code>BASE</code> and <code>br_...</code>, and type a model from <code>GET BASE/models</code>; do not select the Cline-hosted account login.</li>
+      <li><b>Roo Code</b> — pick the <b>OpenAI Compatible</b> provider where the installed version offers it; enter <code>BASE</code>, the brouter key, and a listed model.</li>
+      <li><b>Kilo</b> — pick the <b>OpenAI Compatible</b> provider where the installed version offers it; enter <code>BASE</code>, the brouter key, and a listed model.</li>
+      <li><b>Cursor</b> — use a custom OpenAI-compatible model/API setting only if the current plan and version allow a custom base URL; some built-in features may require Cursor's own models.</li>
+      <li><b>Qoder</b> — use a custom OpenAI-compatible provider only where the current edition exposes one; vendor-managed models/login are not redirected by brouter.</li>
+      <li><b>Trae</b> — use a custom OpenAI-compatible provider only where exposed by the installed edition/region.</li>
+      <li><b>pi / omp</b> — configure an OpenAI-compatible provider endpoint and model in the installed CLI's provider settings; exact setting names vary by distribution.</li>
+      <li><b>Hermes Agent</b> — configure an OpenAI-compatible base URL only if the installed harness supports a custom OpenAI endpoint; tool-loop behavior remains client-specific.</li>
+      <li><b>DeepSeek Harness</b> — configure a custom OpenAI-compatible endpoint only if supported by that harness build; otherwise use its vendor-hosted service normally.</li>
+      <li><b>Minis</b> — configure a custom OpenAI-compatible endpoint only if the installed client exposes one; this integration has not been verified against a specific release.</li>
+    </ul>
+
+    <h3>Vendor-account integrations are not inbound client setup</h3>
+    <p>The following brouter integrations are primarily for brouter to call the vendor service, not proof that the vendor's own app can connect to brouter. Use a documented custom endpoint in the app, if the vendor provides one; otherwise there is no supported connection recipe through that app's private account flow:</p>
+    <ul>
+      <li><b>ZCode</b> — brouter has a ZCode upstream integration. It does not make the ZCode desktop/CLI app a configurable brouter client; use a custom endpoint only if ZCode exposes one.</li>
+      <li><b>WorkBuddy</b> — brouter has a WorkBuddy upstream integration. Do not substitute its account OAuth or enterprise headers for a public custom-provider setting.</li>
+      <li><b>GitHub Copilot</b> — brouter has a Copilot upstream integration, but the GitHub Copilot app's first-party sign-in is not a custom brouter endpoint. Use only an officially supported custom-provider option if one is available in your edition.</li>
+      <li><b>Grok CLI</b> — brouter has a Grok CLI upstream integration. That is distinct from connecting the Grok CLI app to brouter; use only a public custom endpoint option if the CLI offers one.</li>
+    </ul>
+
+    <div class="doc-banner">
+      <span class="doc-banner-icon" aria-hidden="true">!</span>
+      <p><strong>Compatibility boundary:</strong> brouter supports OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages wire formats. It does not emulate a vendor's private OAuth, subscription entitlement, proprietary transport, or first-party identity. If an app has no supported custom endpoint setting, it cannot be pointed at brouter through its official configuration.</p>
+    </div>
 
     <h2 id="models">7. Model names</h2>
     <ul>

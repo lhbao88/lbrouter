@@ -14,8 +14,7 @@
  */
 import { createServer } from "node:http";
 import { getDb } from "../src/store/db.js";
-import { setSetting } from "../src/store/repos.js";
-import { getEffectiveSettings } from "../src/settings.js";
+import { getEffectiveSettings, updateSetting } from "../src/settings.js";
 import { BaseExecutor } from "../src/executors/base.js";
 
 let passing = 0;
@@ -40,7 +39,7 @@ const BODY_MS = 12_000;
 const FRAMES = 8;
 
 const previous = getEffectiveSettings().streamTimeoutMs;
-setSetting("streamTimeoutMs", STREAM_TIMEOUT_MS);
+updateSetting("streamTimeoutMs", STREAM_TIMEOUT_MS);
 check(
   "the stream timeout is the one under test",
   getEffectiveSettings().streamTimeoutMs === STREAM_TIMEOUT_MS,
@@ -277,7 +276,7 @@ check("a stream that starts late is streamed, not failed", slowError === null, s
 check("...with its first event intact", slowBody.includes('"content":"first"'), slowBody.slice(0, 120));
 check("...and its ending intact", slowBody.includes("data: [DONE]"));
 
-setSetting("streamTimeoutMs", previous);
+updateSetting("streamTimeoutMs", previous);
 server.close();
 
 console.log(`\n${passing} passing, ${failing} failing`);

@@ -393,11 +393,12 @@ try {
    * first event, so the request moves to the next key instead.
    */
   {
-    const { setSetting } = await import("../src/store/repos.js");
-    const { getEffectiveSettings } = await import("../src/settings.js");
+    const { updateSetting, getEffectiveSettings } = await import("../src/settings.js");
     const previous = getEffectiveSettings().streamTimeoutMs;
     // The minimum the setting allows; two silent keys then cost 10s.
-    setSetting("streamTimeoutMs", 5_000);
+    // Write through updateSetting, which drops the settings cache — a raw
+    // repos.setSetting leaves the first attempt reading the old 120s timeout.
+    updateSetting("streamTimeoutMs", 5_000);
     try {
       hits.length = 0;
       clearUsageLogs();
@@ -424,7 +425,7 @@ try {
       const lastRow = getUsageLogs(1)[0];
       check("...each attempt logged as a timeout, not a client abort", lastRow?.status === 0 && /timed out/i.test(lastRow?.error ?? ""), `${lastRow?.status} ${lastRow?.error}`);
     } finally {
-      setSetting("streamTimeoutMs", previous);
+      updateSetting("streamTimeoutMs", previous);
       mode = "ok";
     }
     // Let the failure writes from the case above settle before the next one

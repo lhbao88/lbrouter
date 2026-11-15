@@ -10,6 +10,9 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -63,15 +66,38 @@ function tally(output: string, token: "PASS" | "FAIL"): number {
 // quieter and faster.
 const TSX_CLI = createRequire(import.meta.url).resolve("tsx/cli");
 
+const TEST_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+const CHILD_TIMEOUT_MS = 120_000;
+
 function run(script: string): Promise<{ out: string; code: number }> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [TSX_CLI, join(HERE, `${script}.ts`)], {
-      env: process.env,
-    });
+    const dataDir = mkdtempSync(join(tmpdir(), `brouter-test-${script}-`));
+    const env = {
+      ...process.env,
+      DATA_DIR: dataDir,
+      ADMIN_PASSWORD: "test-admin-password",
+      ENCRYPTION_KEY: TEST_ENCRYPTION_KEY,
+      // Keep dotenv from reading the repository's real .env in a child.
+      DOTENV_CONFIG_PATH: join(dataDir, ".env.test-do-not-create"),
+    };
+    const child = spawn(process.execPath, [TSX_CLI, join(HERE, `${script}.ts`)], { env });
     let out = "";
+    let settled = false;
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      rmSync(dataDir, { recursive: true, force: true });
+      resolve({ out, code });
+    };
+    const timer = setTimeout(() => {
+      out += `\nTest timed out after ${CHILD_TIMEOUT_MS}ms`;
+      child.kill();
+    }, CHILD_TIMEOUT_MS);
     child.stdout.on("data", (d) => (out += d.toString()));
     child.stderr.on("data", (d) => (out += d.toString()));
-    child.on("close", (code) => resolve({ out, code: code ?? 1 }));
+    child.on("error", () => finish(1));
+    child.on("close", (code, signal) => finish(signal ? 1 : code ?? 1));
   });
 }
 

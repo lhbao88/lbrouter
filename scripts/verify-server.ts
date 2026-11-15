@@ -116,6 +116,21 @@ check("assets are served with a usable type", asset.status === 200 && /javascrip
 const portalAsset = await app.request("/app/app.js");
 check("portal assets are served with a usable type", portalAsset.status === 200 && /javascript/.test(portalAsset.headers.get("content-type") || ""), `${portalAsset.status} ${portalAsset.headers.get("content-type")}`);
 
+const docs = await (await app.request("/docs")).text();
+const documentedApps = [
+  "Claude Code", "Codex CLI", "OpenCode", "ZCode", "DeepSeek Harness", "Hermes Agent",
+  "Minis", "WorkBuddy", "Cursor", "pi / omp", "Qoder", "Kilo", "Cline", "Roo Code",
+  "Trae", "GitHub Copilot", "Grok CLI",
+];
+for (const name of documentedApps) check(`/docs names ${name}`, docs.includes(name));
+check("/docs documents Chat Completions", docs.includes("/chat/completions"));
+check("/docs documents Responses", docs.includes("/responses"));
+check("/docs documents Anthropic Messages", docs.includes("/messages"));
+check("/docs documents brouter key format", docs.includes("br_..."));
+check("/docs states private OAuth boundary", /does not (?:emulate|use|provide).*(?:OAuth|account)/i.test(docs));
+check("/docs avoids universal compatibility claim", !/all 17 apps are fully compatible/i.test(docs));
+check("/docs has app guide anchor", docs.includes('id="apps"'));
+
 /**
  * Every miss used to redirect to "/", which answered a request for a script with
  * the dashboard's HTML: the browser reported a MIME error and never mentioned

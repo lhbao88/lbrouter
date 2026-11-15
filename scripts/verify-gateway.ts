@@ -196,6 +196,108 @@ check(
   JSON.stringify(responsesBody).slice(0, 150)
 );
 
+/**
+ * Anthropic Messages surface, end to end.
+ *
+ * The route existed but nothing drove a real request through it: the gateway
+ * tests covered gating only. A Claude Code-style client sends `x-api-key`,
+ * `anthropic-version`, `max_tokens`, and expects an Anthropic envelope (or
+ * Anthropic SSE), while the executor speaks to a `claude` upstream. A fake
+ * Anthropic server stands in for the upstream so this runs without a provider.
+ */
+const anthropicUpstream = createServer((req, res) => {
+  const body: any[] = [];
+  req.on("data", (c) => body.push(c));
+  req.on("end", () => {
+    const payload = JSON.parse(Buffer.concat(body).toString() || "{}");
+    if (payload.stream) {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write("event: message_start\n");
+      res.write(`data: ${JSON.stringify({ type: "message_start", message: { id: "msg_gw", role: "assistant", content: [], model: payload.model, usage: { input_tokens: 3, output_tokens: 0 } } })}\n\n`);
+      res.write("event: content_block_start\n");
+      res.write(`data: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}\n\n`);
+      res.write("event: content_block_delta\n");
+      res.write(`data: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "CLAUDEGW" } })}\n\n`);
+      res.write("event: content_block_stop\n");
+      res.write(`data: ${JSON.stringify({ type: "content_block_stop", index: 0 })}\n\n`);
+      res.write("event: message_delta\n");
+      res.write(`data: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } })}\n\n`);
+      res.write("event: message_stop\n");
+      res.write(`data: ${JSON.stringify({ type: "message_stop" })}\n\n`);
+      return res.end();
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      id: "msg_gw", type: "message", role: "assistant", model: payload.model,
+      content: [{ type: "text", text: "CLAUDEGW" }],
+      stop_reason: "end_turn", stop_sequence: null,
+      usage: { input_tokens: 3, output_tokens: 2 },
+    }));
+  });
+});
+await new Promise<void>((resolve) => anthropicUpstream.listen(0, "127.0.0.1", () => resolve()));
+const anthropicPort = (anthropicUpstream.address() as any).port;
+
+const antConn = repos.createConnection({
+  provider: "custom-anthropic", label: "gw-anthropic", authType: "apikey",
+  credentials: { apiKey: "ant-secret" },
+  baseUrl: `http://127.0.0.1:${anthropicPort}/v1/messages`,
+  modelPrefix: "gw-ant",
+  proxyIds: [], proxyStrategy: "none", enabled: true,
+  cooldownUntil: null, lastError: null, weight: 1, priority: 0,
+  models: [{ id: "claude-gw", name: "claude-gw" }],
+} as any);
+
+const claudeJson = await app.request("/v1/messages", {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    "x-api-key": apiKey,
+    "anthropic-version": "2023-06-01",
+  },
+  body: JSON.stringify({ model: "gw-ant/claude-gw", max_tokens: 64, messages: [{ role: "user", content: "hi" }] }),
+});
+const claudeJsonBody: any = await claudeJson.clone().json().catch(() => null);
+check("Anthropic Messages accepts x-api-key", claudeJson.status === 200, `status ${claudeJson.status}`);
+check(
+  "Anthropic Messages returns an Anthropic envelope",
+  claudeJsonBody?.type === "message" && claudeJsonBody?.content?.[0]?.text === "CLAUDEGW",
+  JSON.stringify(claudeJsonBody).slice(0, 150)
+);
+check(
+  "Anthropic Messages echoes anthropic-version",
+  claudeJson.headers.get("anthropic-version") === "2023-06-01",
+  String(claudeJson.headers.get("anthropic-version"))
+);
+
+const claudeStream = await app.request("/v1/messages", {
+  method: "POST",
+  headers: {
+    "content-type": "application/json",
+    authorization: `Bearer ${apiKey}`,
+    "anthropic-version": "2023-06-01",
+  },
+  body: JSON.stringify({ model: "gw-ant/claude-gw", max_tokens: 64, stream: true, messages: [{ role: "user", content: "hi" }] }),
+});
+const claudeStreamText = await claudeStream.clone().text();
+check("Anthropic Messages streams SSE", claudeStream.status === 200 && (claudeStream.headers.get("content-type") || "").includes("text/event-stream"), String(claudeStream.headers.get("content-type")));
+check(
+  "Anthropic stream carries content and a terminal event",
+  /CLAUDEGW/.test(claudeStreamText) && claudeStreamText.includes("message_stop"),
+  claudeStreamText.slice(0, 160)
+);
+
+const claudeBad = await app.request("/v1/messages", {
+  method: "POST",
+  headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+  body: JSON.stringify({ model: "gw-ant/claude-gw", max_tokens: 64, messages: [] }),
+});
+const claudeBadBody: any = await claudeBad.clone().json().catch(() => null);
+check("Anthropic validation uses its error envelope", claudeBad.status === 400 && claudeBadBody?.type === "error", JSON.stringify(claudeBadBody).slice(0, 120));
+
+await new Promise<void>((resolve) => anthropicUpstream.close(() => resolve()));
+repos.deleteConnection(antConn.id);
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 4. Request validation
 // ────────────────────────────────────────────────────────────────────────────────
