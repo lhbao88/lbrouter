@@ -84,6 +84,39 @@ const server = createServer((req, res) => {
       return res.end(JSON.stringify({ error: { message: "`temperature` is deprecated for this model." } }));
     }
     /**
+     * Both a token-cap refusal AND a temperature refusal on the same model, each
+     * checked under its own field — the reported Runware cascade. A client sends
+     * `max_tokens` + `temperature`; the upstream refuses one, the retry then
+     * refuses the other. The repair has to apply both before the request can be
+     * served, which a one-repair-per-attempt loop could not.
+     *
+     * Temperature checked FIRST so a body carrying both is answered about the
+     * cap first (the order does not matter for the fix; it only makes the
+     * request count deterministic).
+     */
+    if (payload.model === "model-cap-and-temp" && payload.max_tokens !== undefined) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          error: {
+            message:
+              "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+          },
+        })
+      );
+    }
+    if (payload.model === "model-cap-and-temp" && payload.temperature !== undefined) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          error: {
+            message:
+              "Unsupported value: 'temperature' does not support 0.7 with this model. Only the default (1) value is supported.",
+          },
+        })
+      );
+    }
+    /**
      * A GPT-5-family endpoint that refuses the legacy `max_tokens` cap and names
      * the spelling it wants — the reported Runware failure. Refused only while
      * `max_tokens` is present, so the retry (with `max_completion_tokens`) is
@@ -1375,6 +1408,60 @@ try {
       seenBodies.at(-1)?.max_completion_tokens === 256 && seenBodies.at(-1)?.max_tokens === undefined,
       JSON.stringify(seenBodies.at(-1))
     );
+
+    /**
+     * ── Two refusals in one attempt are both repaired ────────────────────────
+     *
+     * The reported Runware cascade: the body carries `max_tokens` *and*
+     * `temperature`; the upstream refuses the cap first, then — on the retry
+     * that renamed it — refuses the temperature. A repair loop limited to one
+     * fix per attempt fixed the cap and then handed the temperature 400 to the
+     * client, which is exactly what the operator saw. Both must be applied
+     * before the request is served.
+     */
+    mode = "ok";
+    const cascadeConn = createConnection({
+      provider: "groq", label: "cap-and-temp", authType: "apikey", credentials: { apiKey: "cascade-key" },
+      priority: 0, models: [{ id: "model-cap-and-temp", name: "CT" }],
+    });
+    made.push(cascadeConn.id);
+    const cascadeTargets = [
+      { provider: "groq", model: "model-cap-and-temp", connection: cascadeConn, proxy: null },
+    ];
+    const cascadeBody = {
+      model: "model-cap-and-temp",
+      messages: [{ role: "user", content: "hi" }],
+      max_tokens: 256,
+      temperature: 0.7,
+    };
+
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    let cascadeResult = await executeFallback(cascadeTargets, cascadeBody);
+    check("a cap + temperature cascade is repaired in one attempt", cascadeResult.response.status === 200, `status=${cascadeResult.response.status}`);
+    check("...and stays inside one attempt", cascadeResult.attempts === 1, `attempts=${cascadeResult.attempts}`);
+    const cascadeSend = seenBodies.at(-1);
+    check(
+      "the served body carried the renamed cap and no temperature",
+      cascadeSend?.max_completion_tokens === 256 &&
+        cascadeSend?.max_tokens === undefined &&
+        cascadeSend?.temperature === undefined,
+      JSON.stringify(cascadeSend)
+    );
+    const cascadeRow = getUsageLogs(1)[0];
+    check(
+      "both repairs are named in the usage row",
+      /max_completion_tokens/.test(cascadeRow?.error ?? "") && /temperature/.test(cascadeRow?.error ?? ""),
+      String(cascadeRow?.error)
+    );
+
+    // Both verdicts are remembered: the next request pays no 400 at all.
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    cascadeResult = await executeFallback(cascadeTargets, cascadeBody);
+    check("the cascade's repairs are remembered — one upstream call", cascadeResult.response.status === 200 && hits.length === 1, `status=${cascadeResult.response.status} calls=${hits.length}`);
 
     /**
      * A rename is only remembered once its retry has actually served a request.

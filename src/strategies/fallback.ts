@@ -34,6 +34,7 @@ import {
   describeRepair,
   planParamRepair,
   rememberParamRepair,
+  type ParamRepair,
 } from "./paramRecovery.js";
 
 export interface FallbackResult {
@@ -415,7 +416,7 @@ export async function executeFallback(
       }
 
       /**
-       * A 400 that names one parameter is worth one more try without it.
+       * A 400 that names one parameter is worth another try without it.
        *
        * This endpoint refused a field, not the request: "`temperature` is
        * deprecated for this model", "response_format.type: Input should be
@@ -426,44 +427,69 @@ export async function executeFallback(
        * is worse than failing once, and a cooldown would punish a connection that
        * behaved exactly as configured. So the field is dropped, rewritten, or
        * renamed to the spelling the endpoint asked for, and the request is sent
-       * once more here, inside the same attempt.
+       * again here, inside the same attempt.
        *
-       * Retried exactly once per attempt, with no loop: the repair removes or
-       * re-spells something, so a second refusal is about something else and
-       * belongs to the ordinary error path. The verdict is remembered per endpoint
-       * + model, so the *next* request applies it before anything is sent and no
-       * round trip is wasted at all.
+       * **Another try, not exactly one.** A real request can be refused on more
+       * than one field in turn: a GPT-5 model refuses `max_tokens` (renamed, then
+       * the retry is refused on `temperature` because only its default is
+       * accepted). Fixing a single field per attempt fixed the cap and then handed
+       * the temperature 400 to the caller, so the model stayed unusable. The loop
+       * therefore keeps repairing as long as each attempt yields a *new* verdict
+       * for a field still present — a repair always removes or re-spells
+       * something, so there is no way to loop forever; the field set is the bound.
+       *
+       * A verdict is remembered only once a served request has confirmed it (a
+       * `drop` is trusted as soon as it leaves a servable body; a `rename` only
+       * once the attempt ends on a success). A `rename` whose attempt never
+       * succeeded would otherwise send `max_completion_tokens` forever on every
+       * later request, all failing, with no way back.
        */
-      if (!response.ok && (response.status === 400 || response.status === 422) && responseError) {
+      const repairedFields = new Set<string>();
+      /**
+       * Renames applied this attempt but not yet confirmed by a served request.
+       *
+       * A rename is proven by the attempt's *final* outcome, not by the next hop:
+       * in a cascade (rename the cap, then drop the temperature) the retry after
+       * the rename is still refused — on the other field — yet the rename was
+       * right, and a later request must not have to earn it again. Confirmed once
+       * the loop exits successfully; dropped if the attempt never succeeds.
+       */
+      const unprovenRenames: ParamRepair[] = [];
+      while (
+        !response.ok &&
+        (response.status === 400 || response.status === 422) &&
+        responseError
+      ) {
         const repair = planParamRepair(response.status, responseError, shippedBody);
-        if (repair) {
-          applyParamRepair(shippedBody, repair);
-          /**
-           * Remember the verdict *after* the retry, and — for a `rename` — only
-           * if the retry then worked. A `drop` that still fails left a servable
-           * request, so remembering it costs nothing. A rename rewrites a
-           * semantic field: remembering one whose retry also failed would send
-           * `max_completion_tokens` forever on every later request, all of them
-           * failing, with no way back. So a rename is believed only once it has
-           * been seen to serve the request.
-           */
-          paramNote = `Upstream refused '${repair.field}' (${response.status}); retried: ${describeRepair(repair)} — ${repair.reason.slice(0, 140)}`;
-          console.warn(`[param-repair] ${targetLabel(target)} — ${paramNote}`);
-          response = await paced(connection.id, pacing, () =>
-            executor.execute(
-              target.model,
-              shippedBody,
-              connection.credentials,
-              proxyConfig,
-              connection.baseUrl,
-              extraHeaders
-            )
-          );
-          responseError = response.ok ? null : await executor.parseError(response);
-          if (repair.how !== "rename" || response.ok) {
-            rememberParamRepair(endpoint, target.model, repair);
-          }
-        }
+        // Only a *new* field; every repair removes or re-spells its field, so a
+        // repeat could only be a verdict reached before the body changed.
+        if (!repair || repairedFields.has(repair.field)) break;
+        repairedFields.add(repair.field);
+
+        applyParamRepair(shippedBody, repair);
+        const note = `Upstream refused '${repair.field}' (${response.status}); retried: ${describeRepair(repair)} — ${repair.reason.slice(0, 140)}`;
+        paramNote = paramNote ? `${paramNote}
+${note}` : note;
+        console.warn(`[param-repair] ${targetLabel(target)} — ${note}`);
+        response = await paced(connection.id, pacing, () =>
+          executor.execute(
+            target.model,
+            shippedBody,
+            connection.credentials,
+            proxyConfig,
+            connection.baseUrl,
+            extraHeaders
+          )
+        );
+        responseError = response.ok ? null : await executor.parseError(response);
+
+        // A drop leaves a servable body the moment it is applied. A rename is
+        // held until the attempt is seen to succeed (see `unprovenRenames`).
+        if (repair.how === "rename") unprovenRenames.push(repair);
+        else rememberParamRepair(endpoint, target.model, repair);
+      }
+      if (response.ok) {
+        for (const rename of unprovenRenames) rememberParamRepair(endpoint, target.model, rename);
       }
 
       const latencyMs = Date.now() - startTime;
