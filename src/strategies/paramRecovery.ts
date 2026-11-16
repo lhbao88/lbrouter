@@ -240,10 +240,20 @@ export function repairKeys(text: string, repair: ParamRepair): string[] {
      * and `names` deliberately treats `.` as part of a token (so `gpt-4` cannot
      * match inside `gpt-4o`), which would make it miss every dotted member.
      */
-    const members = ["strict", "name", "description"].filter((m) =>
-      new RegExp(`\\b${m}\\b`, "i").test(text)
-    );
-    if (members.length) return members.map((m) => `${repair.field}.${m}`);
+    const keys = ["strict", "name", "description"]
+      .filter((m) => new RegExp(`\\b${m}\\b`, "i").test(text))
+      .map((m) => `${repair.field}.${m}`);
+    /**
+     * "Input should be True" is a *value* complaint about `strict`, distinct
+     * from "Field required" — a body can be missing `strict` first and then be
+     * refused for the `false` an earlier pass filled. Both are keyed the same
+     * (`…strict`) unless the value case adds its own suffix, so the loop would
+     * treat the second as already done. Give the flip its own key.
+     */
+    if (/input\s+should\s+be\s+`?true`?\b|must\s+be\s+true|should\s+be\s+true|only\s+(the\s+)?(value\s+)?true/i.test(text)) {
+      keys.push(`${repair.field}.strict=true`);
+    }
+    if (keys.length) return keys;
   }
   return [repair.field];
 }

@@ -221,6 +221,31 @@ const server = createServer((req, res) => {
         );
       }
     }
+    /**
+     * The same endpoint, but it reports the two failures *in sequence*: first
+     * "strict: Field required" (absent), then — once the repair fills `false` —
+     * "Input should be True". Both are about the same member, so they must not
+     * collapse to one repair key or the loop quits after the fill.
+     */
+    if (payload.model === "model-schema-strict-cascade") {
+      const js = payload.response_format?.json_schema;
+      if (payload.response_format?.type !== "json_schema" || !js || js.strict === undefined) {
+        res.writeHead(422, { "Content-Type": "application/json" });
+        return res.end(
+          JSON.stringify({
+            detail: [{ type: "missing", loc: ["body", "response_format", "json_schema", "strict"], msg: "Field required" }],
+          })
+        );
+      }
+      if (js.strict !== true) {
+        res.writeHead(422, { "Content-Type": "application/json" });
+        return res.end(
+          JSON.stringify({
+            detail: [{ type: "literal_error", loc: ["body", "response_format", "json_schema", "strict"], msg: "Input should be True" }],
+          })
+        );
+      }
+    }
 
     /**
      * A gateway that requires *both* `strict` and `name` on the schema entry —
@@ -1381,6 +1406,40 @@ try {
     clearUsageLogs();
     r = await executeFallback(trueTargets, trueBody);
     check("...and the flip is remembered", r.response.status === 200 && hits.length === 1 && seenBodies.at(-1)?.response_format?.json_schema?.strict === true, `status=${r.response.status} calls=${hits.length}`);
+
+    /**
+     * ── Missing, then refused-as-false: two complaints about one member ─────
+     *
+     * The gateway reports "strict: Field required" first, then — after the fill
+     * writes `false` — "Input should be True". Keying both as `response_format.
+     * strict` made the loop consider the second already done and quit with the
+     * request failing. The two must carry distinct keys so the flip still runs.
+     */
+    resetParamRepairs();
+    mode = "ok";
+    const strictCascConn = createConnection({
+      provider: "groq", label: "schema-strict-cascade", authType: "apikey", credentials: { apiKey: "casc-key" },
+      priority: 0, models: [{ id: "model-schema-strict-cascade", name: "CS" }],
+    });
+    made.push(strictCascConn.id);
+    const strictCascTargets = [
+      { provider: "groq", model: "model-schema-strict-cascade", connection: strictCascConn, proxy: null },
+    ];
+    const strictCascBody = {
+      model: "model-schema-strict-cascade",
+      messages: [{ role: "user", content: "hi" }],
+      response_format: { type: "json_schema", json_schema: { name: "out", schema: { type: "object" } } },
+    };
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(strictCascTargets, strictCascBody);
+    check("a missing-then-false strict cascade is recovered in one attempt", r.response.status === 200, `status=${r.response.status}`);
+    check("...shipping strict:true", seenBodies.at(-1)?.response_format?.json_schema?.strict === true, JSON.stringify(seenBodies.at(-1)?.response_format?.json_schema));
+    hits.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(strictCascTargets, strictCascBody);
+    check("...and the cascade is remembered", r.response.status === 200 && hits.length === 1, `status=${r.response.status} calls=${hits.length}`);
 
     resetParamRepairs();
 
