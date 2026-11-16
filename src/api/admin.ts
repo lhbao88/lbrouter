@@ -231,6 +231,11 @@ function publicConnection(conn: Connection) {
      * the registry already names, whose alias is the prefix.
      */
     modelPrefix: conn.modelPrefix || null,
+    /**
+     * The headers this endpoint's server requires, so the Edit-endpoint dialog
+     * can show them. Endpoint-level, shared with every key on the URL.
+     */
+    headers: conn.headers ?? {},
     /** What a model id from this connection actually looks like. */
     modelPrefixInUse: prefixFor(conn),
     /** The operator's free-text note on this account's provider. */
@@ -579,11 +584,32 @@ admin.post("/connections", async (c) => {
       : "";
     if (typeof modelPrefix === "object") return c.json({ error: modelPrefix.error }, 400);
 
+    /**
+     * Request headers the endpoint's server requires, validated at the door.
+     *
+     * A second key on a known URL inherits them the same way it inherits the
+     * name and prefix: they describe the server, so a key that did not restate
+     * them is not asking for a different server. Only compatible endpoints have
+     * them — a fixed provider's headers are the registry's business.
+     */
+    let headers: Record<string, string> = {};
+    if (data.headers !== undefined) {
+      if (!wantsCustomEndpoint) {
+        return c.json({ error: `${entry.display.name} has a fixed endpoint — request headers are not overridable.` }, 400);
+      }
+      const parsed = parseRequestHeaders(data.headers);
+      if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+      headers = parsed;
+    } else if (wantsCustomEndpoint) {
+      headers = existingEndpointHeaders(baseUrl);
+    }
+
     const connection = createConnection({
       provider: entry.id,
       label: data.label?.trim() || `${entry.display.name} key`,
       endpointName,
       modelPrefix,
+      headers,
       note: typeof data.note === "string" ? data.note.slice(0, 2000) : "",
       authType,
       credentials: { apiKey: apiKey || "no-auth" },
@@ -644,6 +670,24 @@ admin.patch("/connections/:id", async (c) => {
         {
           error:
             "The model prefix cannot be changed — combos and client configs address models by it. Remove this connection and add it again under the prefix you want.",
+        },
+        400
+      );
+    }
+
+    /**
+     * Endpoint request headers are the endpoint's, not one key's.
+     *
+     * They describe what the *server* requires of every caller, so accepting
+     * them here would let one key on a URL diverge from its siblings and make
+     * the same server answer one key and refuse another. Refused with the
+     * reason rather than ignored, like `modelPrefix`.
+     */
+    if (data.headers !== undefined) {
+      return c.json(
+        {
+          error:
+            "Request headers belong to the endpoint, not to one key — edit them from the endpoint's Edit endpoint dialog so every key on it shares them.",
         },
         400
       );
@@ -823,6 +867,12 @@ admin.get("/endpoints", (c) => {
     modelPrefix: conns[0].modelPrefix || null,
     /** What models are actually addressed by, prefix or fallback alias. */
     modelPrefixInUse: prefixFor(conns[0]),
+    /**
+     * The headers this server requires of every caller. Read from whichever key
+     * carries them: a row written before the column existed has `{}` even on an
+     * endpoint whose other keys were given some.
+     */
+    headers: conns.find((conn) => Object.keys(conn.headers ?? {}).length > 0)?.headers ?? {},
     note: conns[0].note || "",
     keys: conns.length,
   });
@@ -932,6 +982,20 @@ admin.patch("/endpoints", async (c) => {
 
   if (typeof data.note === "string") {
     patch.note = data.note.slice(0, 2000);
+  }
+
+  /**
+   * The headers this server requires — the whole endpoint's, not one key's.
+   *
+   * Applied through the same fan-out below that moves a name or a URL, so every
+   * key on the endpoint follows. An empty object clears them, which is a real
+   * state: the endpoint no longer needs an override, and leaving stale ones would
+   * keep sending a client identity nobody asked for.
+   */
+  if (data.headers !== undefined) {
+    const parsed = parseRequestHeaders(data.headers);
+    if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+    patch.headers = parsed;
   }
 
   if (data.modelPrefix !== undefined) {
@@ -2963,6 +3027,108 @@ function sanitiseModels(input: any): ModelInfo[] | null {
   }
 
   return models;
+}
+
+/**
+ * Header names the router owns, so an override cannot quietly take them over.
+ *
+ * These are spread last over the executor's own headers (`BaseExecutor.execute`),
+ * which is what makes a per-endpoint override usable at all — but it also means
+ * an entry here would replace something the request depends on: the credential's
+ * auth header, the JSON content type, or the framing of the call itself. Refused
+ * on save with the reason rather than silently dropped at send time.
+ */
+const RESERVED_REQUEST_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "x-api-key",
+  "cookie",
+  "content-type",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "host",
+]);
+
+/** RFC 7230 token: what a header name may contain. */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * Validate an endpoint's request-header map from a request body.
+ *
+ * Returns the normalised map (names and values kept as given — HTTP header
+ * names are case-insensitive and `fetch` sends them verbatim), or `{ error }`
+ * describing the one thing to fix. `{}` is a valid answer and means "no
+ * overrides", so clearing the field is just saving an empty map.
+ */
+function parseRequestHeaders(input: any): Record<string, string> | { error: string } {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { error: "Request headers must be an object of header names to values." };
+  }
+
+  const entries = Object.entries(input as Record<string, unknown>);
+  if (entries.length > 20) {
+    return { error: `At most 20 request headers are allowed (this has ${entries.length}).` };
+  }
+
+  const headers: Record<string, string> = {};
+  const seen = new Set<string>();
+  let total = 0;
+
+  for (const [rawName, rawValue] of entries) {
+    const name = String(rawName).trim();
+    if (!name) return { error: "A request header name cannot be empty." };
+    if (name.length > 64) return { error: `The header name "${name.slice(0, 24)}…" is longer than 64 characters.` };
+    if (!HEADER_NAME.test(name)) {
+      return { error: `"${name}" is not a valid header name — use letters, digits and dashes.` };
+    }
+
+    const lower = name.toLowerCase();
+    if (RESERVED_REQUEST_HEADERS.has(lower)) {
+      return {
+        error:
+          `"${name}" is set by lbrouter itself (the API key, the JSON content type, or the request framing) ` +
+          `and cannot be overridden. Remove it — only the headers this endpoint's server additionally requires belong here.`,
+      };
+    }
+    /**
+     * Two spellings of one name cannot both be sent. `fetch` would keep one and
+     * silently drop the other, so which value reached the server would depend on
+     * map order — refused instead of guessed.
+     */
+    if (seen.has(lower)) {
+      return { error: `"${name}" appears twice (header names are case-insensitive). Keep one.` };
+    }
+    seen.add(lower);
+
+    if (typeof rawValue !== "string") {
+      return { error: `The value of "${name}" must be a string.` };
+    }
+    if (/[\r\n]/.test(rawValue)) {
+      return { error: `The value of "${name}" must be a single line — a header value cannot contain a line break.` };
+    }
+    if (rawValue.length > 2048) {
+      return { error: `The value of "${name}" is longer than 2048 characters.` };
+    }
+
+    total += name.length + rawValue.length;
+    if (total > 8192) return { error: "The request headers total more than 8 KB. Keep them to what the server needs." };
+
+    headers[name] = rawValue;
+  }
+
+  return headers;
+}
+
+/** The headers already stored for an endpoint, for a key inheriting them. */
+function existingEndpointHeaders(baseUrl: string): Record<string, string> {
+  if (!baseUrl) return {};
+  for (const conn of getAllConnections()) {
+    if (conn.baseUrl === baseUrl && conn.headers && Object.keys(conn.headers).length > 0) {
+      return conn.headers;
+    }
+  }
+  return {};
 }
 
 /** Only the fields brouter writes itself, so a client cannot store arbitrary JSON. */

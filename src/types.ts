@@ -490,6 +490,30 @@ export interface Connection {
    * connection created before this existed does, so their combos keep working.
    */
   modelPrefix: string;
+  /**
+   * Request headers this endpoint's server requires on every call.
+   *
+   * Some relays only serve a caller that identifies itself as one of a fixed set
+   * of coding agents, and answer an anonymous HTTP client ("User-Agent: node",
+   * which is what undici sends) with a refusal that names neither the header nor
+   * the reason. There is nothing protocol-shaped to translate there, so the only
+   * honest fix is to let the operator state the identity that server wants.
+   *
+   * Like `endpointName` and `modelPrefix`, this describes the *server*: one
+   * `custom` registry entry stands for any number of gateways, so a second key on
+   * the same URL inherits them rather than repeating the quirk. Sent on every
+   * request — routed turns, the connection test, and the model scan — so what the
+   * card reports is what traffic actually does.
+   *
+   * Merged *last*, over the headers the executor builds, which means these win
+   * over the registry's defaults. That is also why the admin route refuses names
+   * it owns (`authorization`, `content-type`, …): an override there would replace
+   * the stored credential or the JSON body type rather than supplement it.
+   *
+   * Empty for a provider the registry already knows how to talk to, and for every
+   * connection written before this column existed.
+   */
+  headers: Record<string, string>;
   proxyIds: string[]; // assigned proxy IDs
   proxyStrategy: "none" | "round-robin" | "random";
   /**

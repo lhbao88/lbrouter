@@ -27,8 +27,17 @@ function check(name: string, pass: boolean, extra = "") {
 const seen: string[] = [];
 const chatBodies: any[] = [];
 const responseBodies: any[] = [];
+/**
+ * The headers each request actually arrived with, in order.
+ *
+ * An endpoint's configured headers are the only way a server-specific gate can
+ * be satisfied, so the assertion has to be made on the wire, not on the stored
+ * row: a map that is saved and never sent fixes nothing.
+ */
+const seenHeaders: Array<Record<string, any>> = [];
 const server = createServer((req, res) => {
   seen.push(`${req.method} ${req.url}`);
+  seenHeaders.push({ ...req.headers });
   res.setHeader("Content-Type", "application/json");
 
   if (req.url?.endsWith("/models")) {
@@ -161,6 +170,63 @@ try {
   });
   made.push(conn.id);
   check("custom connection stores its endpoint", conn.baseUrl === `${root}/v1/chat/completions`, conn.baseUrl);
+  check("with no request headers by default", Object.keys(conn.headers).length === 0, JSON.stringify(conn.headers));
+
+  /**
+   * ── an endpoint's own headers reach the wire ──
+   *
+   * The relay these exist for admits only a caller it recognises as a coding
+   * client, and sends undici's `node` User-Agent otherwise — so the assertion
+   * that matters is the request the server actually received.
+   */
+  const gated = createConnection({
+    provider: "custom",
+    label: "verify-custom-gated",
+    authType: "apikey",
+    credentials: { apiKey: "no-auth" },
+    baseUrl: `${root}/v1/chat/completions`,
+    headers: { "User-Agent": "codex_cli_rs/0.1", "x-gate": "yes" },
+    models: [{ id: "llama3.2:3b", name: "Llama 3.2" }],
+  });
+  made.push(gated.id);
+  check("a connection stores the headers it was given", gated.headers["x-gate"] === "yes", JSON.stringify(gated.headers));
+
+  seen.length = 0;
+  seenHeaders.length = 0;
+  const gatedTest = await testConnection(gated, "llama3.2:3b");
+  check("a gated connection still tests OK", gatedTest.success === true, gatedTest.error ?? `status ${gatedTest.status}`);
+  check(
+    "the probe carries the endpoint's User-Agent",
+    seenHeaders.some((h) => h["user-agent"] === "codex_cli_rs/0.1"),
+    JSON.stringify(seenHeaders.map((h) => h["user-agent"]))
+  );
+  check(
+    "the probe carries the endpoint's other header",
+    seenHeaders.some((h) => h["x-gate"] === "yes"),
+    JSON.stringify(seenHeaders.map((h) => h["x-gate"]))
+  );
+
+  seenHeaders.length = 0;
+  await discoverModels(gated);
+  check(
+    "the model scan carries them too",
+    seenHeaders.some((h) => h["user-agent"] === "codex_cli_rs/0.1" && h["x-gate"] === "yes"),
+    JSON.stringify(seenHeaders.map((h) => [h["user-agent"], h["x-gate"]]))
+  );
+
+  const gatedTargets = resolveDirectAll("custom", "llama3.2:3b").filter((t) => t.connection.id === gated.id);
+  seenHeaders.length = 0;
+  await executeFallback(
+    gatedTargets,
+    { model: "llama3.2:3b", messages: [{ role: "user", content: "hi" }] },
+    "openai"
+  );
+  check(
+    "a routed turn carries them",
+    seenHeaders.some((h) => h["user-agent"] === "codex_cli_rs/0.1" && h["x-gate"] === "yes"),
+    JSON.stringify(seenHeaders.map((h) => [h["user-agent"], h["x-gate"]]))
+  );
+  deleteConnection(gated.id);
 
   // ── model discovery must hit the override, not the registry placeholder ──
   seen.length = 0;
@@ -416,6 +482,44 @@ try {
   if (createdBody.id) made.push(createdBody.id);
   check("API accepts a custom connection with no key", created.status === 201, `HTTP ${created.status} ${JSON.stringify(createdBody).slice(0, 120)}`);
   check("API completes the chat path", createdBody.baseUrl === `${root}/v1/chat/completions`, String(createdBody.baseUrl));
+
+  /**
+   * ── request headers through the API, and inheritance ──
+   *
+   * The quirk belongs to the server, so a second key on the same URL inherits
+   * the headers the first gave — the same rule the endpoint's name and prefix
+   * follow. A fixed provider never accepts them at all.
+   */
+  const headerKey = await app.request("/api/connections", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({
+      provider: "custom",
+      label: "verify-custom-headers",
+      baseUrl: `${root}/v1/chat/completions`,
+      credentials: { apiKey: "k" },
+      headers: { "User-Agent": "codex_cli_rs/0.1" },
+    }),
+  });
+  const headerKeyBody: any = await headerKey.json();
+  if (headerKeyBody.id) made.push(headerKeyBody.id);
+  check("API accepts endpoint headers", headerKey.status === 201 && headerKeyBody.headers?.["User-Agent"] === "codex_cli_rs/0.1", `HTTP ${headerKey.status} ${JSON.stringify(headerKeyBody.headers)}`);
+
+  const inheritKey = await app.request("/api/connections", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ provider: "custom", label: "verify-custom-inherit", baseUrl: `${root}/v1/chat/completions`, credentials: { apiKey: "k2" } }),
+  });
+  const inheritBody: any = await inheritKey.json();
+  if (inheritBody.id) made.push(inheritBody.id);
+  check("a second key inherits the endpoint's headers", inheritBody.headers?.["User-Agent"] === "codex_cli_rs/0.1", JSON.stringify(inheritBody.headers));
+
+  const fixedProviderHeaders = await app.request("/api/connections", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({ provider: "groq", credentials: { apiKey: "k" }, headers: { "x-any": "1" } }),
+  });
+  check("a fixed provider refuses request headers", fixedProviderHeaders.status === 400, `HTTP ${fixedProviderHeaders.status}`);
 
   const anthropicCompatible = await app.request("/api/connections", {
     method: "POST",

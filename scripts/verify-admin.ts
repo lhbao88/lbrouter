@@ -1076,6 +1076,107 @@ check(
   }
 
   /**
+   * ── The endpoint's request headers ─────────────────────────────────────
+   *
+   * Written through the endpoint route, like the name and prefix: they describe
+   * what the server requires of every caller, so one key must not be able to
+   * diverge from its siblings. The names brouter owns are refused because they
+   * would replace the credential's auth header or the JSON content type.
+   */
+  {
+    const wrongShape = await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({ provider: "custom", baseUrl: "https://hdrs.example.com/v1", credentials: { apiKey: "k" }, headers: ["x"] }),
+    });
+    check("a non-object header map is refused", wrongShape.status === 400, `got ${wrongShape.status}`);
+
+    const reserved = await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({ provider: "custom", baseUrl: "https://hdrs.example.com/v1", credentials: { apiKey: "k" }, headers: { Authorization: "Bearer evil" } }),
+    });
+    check("a header lbrouter owns is refused", reserved.status === 400, `got ${reserved.status}`);
+
+    const newline = await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({ provider: "custom", baseUrl: "https://hdrs.example.com/v1", credentials: { apiKey: "k" }, headers: { "x-a": "one\r\ntwo" } }),
+    });
+    check("a line break in a header value is refused", newline.status === 400, `got ${newline.status}`);
+
+    const duplicate = await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({ provider: "custom", baseUrl: "https://hdrs.example.com/v1", credentials: { apiKey: "k" }, headers: { "x-dup": "a", "X-Dup": "b" } }),
+    });
+    check("two spellings of one header name are refused", duplicate.status === 400, `got ${duplicate.status}`);
+
+    const fixedProvider = await req("/api/connections", {
+      method: "POST",
+      body: JSON.stringify({ provider: "groq", credentials: { apiKey: "k" }, headers: { "x-a": "1" } }),
+    });
+    check("a fixed provider refuses request headers", fixedProvider.status === 400, `got ${fixedProvider.status}`);
+
+    const withHeaders = await (
+      await req("/api/connections", {
+        method: "POST",
+        body: JSON.stringify({
+          provider: "custom", label: "hdrs", baseUrl: "https://hdrs.example.com/v1",
+          credentials: { apiKey: "k" }, headers: { "User-Agent": "codex_cli_rs/0.200.0", originator: "codex_cli_rs" },
+        }),
+      })
+    ).json();
+    check("a valid header map is stored", withHeaders.headers?.["User-Agent"] === "codex_cli_rs/0.200.0", JSON.stringify(withHeaders.headers));
+
+    // One key's own route cannot change the endpoint's headers.
+    const viaKey = await req(`/api/connections/${withHeaders.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ headers: { "x-other": "1" } }),
+    });
+    check("a single key cannot set the endpoint's headers", viaKey.status === 400, `got ${viaKey.status}`);
+
+    /**
+     * The endpoint route reaches every key on the URL. The keys are matched by
+     * the URL the API stored — the root form is completed with the protocol
+     * path — so the second key is created through the same route rather than by
+     * hand, which would otherwise make a second endpoint of it.
+     */
+    const storedUrl = withHeaders.baseUrl as string;
+    const again = await (
+      await req("/api/connections", {
+        method: "POST",
+        body: JSON.stringify({ provider: "custom", label: "hdrs-second", baseUrl: storedUrl, credentials: { apiKey: "k2" } }),
+      })
+    ).json();
+    check("the second key inherits the endpoint's headers", again.headers?.["User-Agent"] === "codex_cli_rs/0.200.0", JSON.stringify(again.headers));
+
+    const patched = await (
+      await req("/api/endpoints", {
+        method: "PATCH",
+        body: JSON.stringify({ baseUrl: storedUrl, headers: { "User-Agent": "codex_cli_rs/0.201.0" } }),
+      })
+    ).json();
+    check("the endpoint route sets the headers", patched.headers?.["User-Agent"] === "codex_cli_rs/0.201.0", JSON.stringify(patched.headers));
+    check(
+      "and every key on it follows",
+      repos.getConnectionById(withHeaders.id)?.headers["User-Agent"] === "codex_cli_rs/0.201.0" &&
+        repos.getConnectionById(again.id)?.headers["User-Agent"] === "codex_cli_rs/0.201.0",
+      JSON.stringify([repos.getConnectionById(withHeaders.id)?.headers, repos.getConnectionById(again.id)?.headers])
+    );
+
+    const readBack = await (await req(`/api/endpoints?baseUrl=${encodeURIComponent(storedUrl)}`)).json();
+    check("the endpoint read returns them", readBack.headers?.["User-Agent"] === "codex_cli_rs/0.201.0", JSON.stringify(readBack.headers));
+
+    const cleared = await (
+      await req("/api/endpoints", {
+        method: "PATCH",
+        body: JSON.stringify({ baseUrl: storedUrl, headers: {} }),
+      })
+    ).json();
+    check("an empty map clears them", Object.keys(cleared.headers ?? {}).length === 0, JSON.stringify(cleared.headers));
+
+    repos.deleteConnection(withHeaders.id);
+    repos.deleteConnection(again.id);
+  }
+
+  /**
    * ── Switching an endpoint's wire format ────────────────────────────────
    *
    * A gateway can serve Chat Completions one day and Responses the next. The

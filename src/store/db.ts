@@ -265,6 +265,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 37");
   }
 
+  if (version < 38) {
+    console.log("Running migration 038...");
+    migration038(db);
+    db.pragma("user_version = 38");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -1496,6 +1502,23 @@ function migration037(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_broadcast_queue_batch ON broadcast_queue(batchId);
     CREATE INDEX IF NOT EXISTS idx_broadcast_queue_sentAt ON broadcast_queue(sentAt);
   `);
+}
+
+/**
+ * Request headers a compatible endpoint's server requires.
+ *
+ * A JSON object of header names to values, stored per connection but describing
+ * the endpoint: every key on a URL shares it, the same way `endpointName` and
+ * `modelPrefix` are shared. Its reason to exist is the relay that refuses any
+ * caller it cannot identify as a named coding agent — a server-side gate with
+ * nothing protocol-shaped to translate, so the operator states the identity.
+ *
+ * Default `'{}'` rather than `''`, matching `models` (`'[]'`) and `stats`
+ * (`'{}'`): every JSON column holds a parseable literal, so a reader never has to
+ * know which empty spelling a row predates.
+ */
+function migration038(db: Database.Database) {
+  addColumn(db, "connections", "headers", "TEXT NOT NULL DEFAULT '{}'");
 }
 
 /**

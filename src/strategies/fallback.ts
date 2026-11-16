@@ -317,12 +317,26 @@ export async function executeFallback(
           carryReasoning: outboundFormat === "openai-responses",
         }
       );
-      // A one-hour cache mark is gated by a beta header, and the caller's own
-      // `anthropic-beta` is forwarded the same way on every route into Claude —
-      // not only `/v1/messages`, so a chat-completions or Responses client
-      // routed here keeps whatever it asked for. Never sent to another format.
-      const extraHeaders =
-        outboundFormat === "claude" ? cacheBetaHeaders(options.extraHeaders, cacheTtlLong) : options.extraHeaders;
+      /**
+       * Every header this request goes out with, beyond what the executor builds.
+       *
+       * Two sources, in this order:
+       *
+       *  - the endpoint's own headers (`connection.headers`), which describe what
+       *    *this server* requires of any caller — the relay that only answers a
+       *    client identifying as a named coding agent, for instance. They are
+       *    endpoint-level, so every key on the URL sends the same identity, and
+       *    they are sent on the test and the model scan too.
+       *  - the caller's `anthropic-beta`, last so it wins: a client that asked for
+       *    a one-hour cache TTL stated something about its own request, while the
+       *    endpoint map is a server quirk. Forwarded on every route into Claude —
+       *    not only `/v1/messages` — so a chat-completions or Responses client
+       *    routed here keeps what it asked for. Never sent to another format.
+       */
+      const extraHeaders = {
+        ...connection.headers,
+        ...(outboundFormat === "claude" ? cacheBetaHeaders(options.extraHeaders, cacheTtlLong) : options.extraHeaders),
+      };
 
       /**
        * A parameter this endpoint refused on an earlier request is left out (or

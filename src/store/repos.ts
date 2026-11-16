@@ -81,6 +81,32 @@ function safeParseJson<T>(value: string | null | undefined, fallback: T): T {
   }
 }
 
+/**
+ * An endpoint's stored request headers, made safe to hand to `fetch`.
+ *
+ * The column is written only by the admin route, which validates it already —
+ * but a database is a file people restore, copy between machines and edit by
+ * hand, so what comes back is not assumed to be well-formed. A single bad row
+ * must not make the whole connection list throw (the same reasoning as the
+ * unreadable-credentials fallback), and a value carrying CR/LF would be rejected
+ * by `fetch` on every request rather than on the one that stored it.
+ *
+ * Everything that does not survive is dropped rather than repaired: a header
+ * that is not a plain string is not a header anyone meant to send.
+ */
+function sanitiseStoredHeaders(value: unknown): Record<string, string> {
+  const parsed = typeof value === "string" ? safeParseJson<unknown>(value, {}) : value;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+
+  const headers: Record<string, string> = {};
+  for (const [name, raw] of Object.entries(parsed as Record<string, unknown>)) {
+    if (typeof raw !== "string" || !name.trim()) continue;
+    if (/[\r\n]/.test(name) || /[\r\n]/.test(raw)) continue;
+    headers[name] = raw;
+  }
+  return headers;
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // Proxies
 // ────────────────────────────────────────────────────────────────────────────────
@@ -274,6 +300,7 @@ function rowToConnection(row: any): Connection {
     baseUrl: row.baseUrl ?? "",
     endpointName: row.endpointName ?? "",
     modelPrefix: row.modelPrefix ?? "",
+    headers: sanitiseStoredHeaders(row.headers),
     note: row.note ?? "",
     proxyIds: safeParseJson<string[]>(row.proxyIds, []),
     proxyStrategy: row.proxyStrategy,
@@ -361,6 +388,7 @@ export type NewConnection = Omit<
   | "baseUrl"
   | "endpointName"
   | "modelPrefix"
+  | "headers"
   | "note"
   | "pacing"
 > &
@@ -380,6 +408,7 @@ export type NewConnection = Omit<
       | "baseUrl"
       | "endpointName"
       | "modelPrefix"
+      | "headers"
       | "note"
       | "pacing"
     >
@@ -399,6 +428,7 @@ export function createConnection(data: NewConnection): Connection {
     baseUrl: data.baseUrl ?? "",
     endpointName: data.endpointName ?? "",
     modelPrefix: data.modelPrefix ?? "",
+    headers: data.headers ?? {},
     note: data.note ?? "",
     proxyIds: data.proxyIds ?? [],
     proxyStrategy: data.proxyStrategy ?? "none",
@@ -419,9 +449,9 @@ export function createConnection(data: NewConnection): Connection {
 
   stmt(`
     INSERT INTO connections (
-      id, provider, label, authType, credentials, baseUrl, endpointName, modelPrefix, note, proxyIds, proxyStrategy,
+      id, provider, label, authType, credentials, baseUrl, endpointName, modelPrefix, note, headers, proxyIds, proxyStrategy,
       proxyPinned, enabled, cooldownUntil, lastError, weight, priority, models, stats, pacing, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     conn.provider,
@@ -432,6 +462,7 @@ export function createConnection(data: NewConnection): Connection {
     conn.endpointName ?? "",
     conn.modelPrefix ?? "",
     conn.note ?? "",
+    JSON.stringify(conn.headers ?? {}),
     JSON.stringify(conn.proxyIds || []),
     conn.proxyStrategy || "none",
     conn.proxyPinned ? 1 : 0,
@@ -486,7 +517,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
 
   stmt(`
     UPDATE connections SET
-      provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, modelPrefix = ?, note = ?, proxyIds = ?, proxyStrategy = ?,
+      provider = ?, label = ?, authType = ?, credentials = ?, baseUrl = ?, endpointName = ?, modelPrefix = ?, note = ?, headers = ?, proxyIds = ?, proxyStrategy = ?,
       proxyPinned = ?, enabled = ?, cooldownUntil = ?, lastError = ?, weight = ?, priority = ?, models = ?,
       stats = ?, pacing = ?, updatedAt = ?
     WHERE id = ?
@@ -499,6 +530,7 @@ export function updateConnection(id: string, data: Partial<Connection>): Connect
     updated.endpointName ?? "",
     updated.modelPrefix ?? "",
     updated.note ?? "",
+    JSON.stringify(updated.headers ?? {}),
     JSON.stringify(updated.proxyIds || []),
     updated.proxyStrategy,
     updated.proxyPinned ? 1 : 0,

@@ -39,6 +39,25 @@ function hintFor(status: number, error: string, note?: string): string | undefin
   if (/(bind|associate|link) your .*account|account before use/i.test(error)) {
     return error.trim();
   }
+  /**
+   * A gateway that admits only named coding clients, refusing an anonymous caller.
+   *
+   * These relays (sub2api and its forks are the common ones) gate on the
+   * `User-Agent` and `originator` a client presents, so undici's default
+   * `node` reads as "script / SDK" and is rejected — with a body that names the
+   * clients it wants and says nothing about which header carried the verdict.
+   * The fix is a configuration, not a different key, and it lives in the
+   * endpoint's own headers; pointing at it is the whole value of this hint.
+   * Matched in both languages because the marketplace forks localise the copy.
+   */
+  if (/(coding client|编程客户端|third-party chat client|official clients only|only allows? .*official clients)/i.test(error)) {
+    return (
+      "This relay only serves callers it recognises as a coding client (Codex, Claude Code, and similar). " +
+      "Add that client's identity in the endpoint's Edit endpoint → Request headers, for example " +
+      "`User-Agent: codex_cli_rs/0.200.0` and `originator: codex_cli_rs` — plus an `x-codex-*` header " +
+      "if the relay also enforces its strict fingerprint gate — then test again."
+    );
+  }
   if (status === 401 || status === 403) {
     // A provider with a documented access caveat explains itself here: "re-check
     // the API key" is useless advice when the credentials are fine and the
@@ -266,12 +285,21 @@ async function attempt(
       executor.getFormat()
     );
 
+    /**
+     * The endpoint's own headers, exactly as routing sends them.
+     *
+     * A server that gates on the caller's identity refuses an anonymous probe
+     * just as it refuses an anonymous turn — and a test that omits the headers
+     * real traffic carries would report a working connection as broken, or worse,
+     * hide a genuine failure. Whatever `executeFallback` sends, this sends.
+     */
     let response = await executor.execute(
       model,
       probe,
       fresh.credentials,
       proxyConfig,
-      fresh.baseUrl
+      fresh.baseUrl,
+      fresh.headers
     );
 
     // A few OpenAI-compatible providers (including TheHive's DeepSeek models)
@@ -292,7 +320,8 @@ async function attempt(
           streamingProbe,
           fresh.credentials,
           proxyConfig,
-          fresh.baseUrl
+          fresh.baseUrl,
+          fresh.headers
         );
         probeError = undefined;
       }
@@ -468,6 +497,16 @@ export async function discoverModels(
 
     const headers = executor.buildHeaders(credentials, false);
     delete headers["Content-Type"];
+    /**
+     * The endpoint's own headers go on the scan too.
+     *
+     * A relay that only answers a recognised coding client gates its `/models`
+     * the same way it gates a chat turn, so an unidentified scan reads as an
+     * empty catalogue — and the dashboard then offers the registry's placeholder
+     * list instead of what the account can actually use, with an error that
+     * describes the catalogue rather than the gate.
+     */
+    Object.assign(headers, connection.headers);
 
     const response = await proxyFetch(
       modelsUrl,

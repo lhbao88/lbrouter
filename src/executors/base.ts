@@ -254,9 +254,16 @@ export class BaseExecutor {
     proxyConfig: ProxyConfig | null,
     baseUrlOverride?: string,
     /**
-     * Headers the caller supplied that the translated body cannot express —
-     * `anthropic-beta`, today. Applied last so they win over the registry's
-     * defaults, but never over the auth header built below.
+     * Headers the translated body cannot express, applied last so they win over
+     * the registry's defaults.
+     *
+     * Two kinds arrive here: the caller's own (`anthropic-beta`), and the
+     * endpoint's configured headers (`Connection.headers` — what a gateway's
+     * server demands of every caller). Because they win, the admin route refuses
+     * the names the request itself depends on (auth, content type, framing).
+     *
+     * An executor that overrides `execute` must forward this argument: dropping
+     * it silently unconfigures every compatible endpoint behind that executor.
      */
     extraHeaders?: Record<string, string>
   ): Promise<Response> {

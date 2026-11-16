@@ -734,12 +734,37 @@ async function editEndpointForGroup(index) {
           when the endpoint is created and fixed from then on — combos and client configs store
           it — so changing it means adding this endpoint again under the prefix you want.</p>`,
       },
+      {
+        /**
+         * The headers this server wants on every call.
+         *
+         * Some relays admit only a caller they recognise as one of a fixed set of
+         * coding agents, and answer anything else — including an anonymous HTTP
+         * client — with a refusal that names neither the header nor the reason.
+         * There is no protocol to translate there; the operator states the
+         * identity the server asks for. Applied to every request on this
+         * endpoint, including Test and model scans, so the verdict those report
+         * is about the server rather than about a header lbrouter left off.
+         */
+        name: "headers",
+        label: "Request headers (optional)",
+        type: "textarea",
+        rows: 4,
+        value: headersToText(head.headers),
+        placeholder: "User-Agent: codex_cli_rs/0.200.0\noriginator: codex_cli_rs",
+        hint:
+          "Sent on every request to this endpoint. One <span class='mono'>Name: value</span> per line. " +
+          "Names lbrouter sets itself (Authorization, Content-Type) cannot be overridden. " +
+          "Use this for a server that only answers a particular client identity.",
+      },
     ],
     {
       submitLabel: "Save endpoint",
       validate: (v) => {
         if (!v.baseUrl) return "Enter the endpoint URL.";
         if (!/^https?:\/\//i.test(v.baseUrl)) return "The endpoint must start with http:// or https://";
+        const parsed = parseHeaderText(v.headers);
+        if (parsed.error) return parsed.error;
         return null;
       },
     }
@@ -763,6 +788,9 @@ async function editEndpointForGroup(index) {
       // completion and every key on it. Sent even when unchanged so the route
       // always knows which format the URL it was given belongs to.
       format: values.format,
+      // An empty object is a real answer: it clears any override this endpoint
+      // used to need, rather than leaving a stale client identity going out.
+      headers: parseHeaderText(values.headers).headers ?? {},
     });
     const keys = group.conns.length;
     const formatChanged = values.format !== endpointFormatOf(head);
@@ -871,6 +899,45 @@ function prefixSlug(name) {
     .replace(/^-+|-+$/g, "")
     .replace(/-{2,}/g, "-")
     .slice(0, 24);
+}
+
+/**
+ * An endpoint's stored headers as the lines its form shows.
+ *
+ * One `Name: value` per line, the form a person writes and reads — the stored
+ * shape is an object, but an object field cannot be edited as text and would
+ * mean a bespoke widget for five lines of configuration.
+ */
+function headersToText(headers) {
+  return Object.entries(headers || {})
+    .map(([name, value]) => `${name}: ${value}`)
+    .join("\n");
+}
+
+/**
+ * Read the header lines back into the map the server stores.
+ *
+ * Splits on the *first* colon only, so a value may legally contain one (a URL, a
+ * timestamp). Blank lines and `#` comments are skipped, because a comment is the
+ * one way to leave a note beside a value in a plain text box. A line with no
+ * colon at all is an error rather than a skipped line: either the user meant a
+ * header and mistyped it, or it will vanish silently — and on this field a
+ * silently dropped entry is a request that keeps being refused for no visible
+ * reason.
+ */
+function parseHeaderText(text) {
+  const headers = {};
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const colon = line.indexOf(":");
+    if (colon <= 0) return { error: `“${line}” is not a header — write it as Name: value.` };
+    const name = line.slice(0, colon).trim();
+    const value = line.slice(colon + 1).trim();
+    if (!name) return { error: `“${line}” has no header name before the colon.` };
+    headers[name] = value;
+  }
+  return { headers };
 }
 
 function connectionCard(conn) {
