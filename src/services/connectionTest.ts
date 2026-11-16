@@ -43,19 +43,28 @@ function hintFor(status: number, error: string, note?: string): string | undefin
    * A gateway that admits only named coding clients, refusing an anonymous caller.
    *
    * These relays (sub2api and its forks are the common ones) gate on the
-   * `User-Agent` and `originator` a client presents, so undici's default
-   * `node` reads as "script / SDK" and is rejected — with a body that names the
-   * clients it wants and says nothing about which header carried the verdict.
-   * The fix is a configuration, not a different key, and it lives in the
-   * endpoint's own headers; pointing at it is the whole value of this hint.
+   * `User-Agent` a client presents, so undici's default `node` reads as
+   * "script / SDK" and is rejected — with a body that names the clients it
+   * wants and says nothing about which header carried the verdict. The fix is a
+   * configuration, not a different key, and it lives in the endpoint's own
+   * headers; pointing at it is the whole value of this hint.
+   *
+   * Verified against a live sub2api relay: the `User-Agent` alone is not enough.
+   * It also requires *any* header whose name starts with `x-codex-` (the engine
+   * fingerprint sub2api's default policy demands), and the browser-ish ones such
+   * as `x-codex-window-id` are what a real Codex client sends. Both halves are
+   * spelled out because a hint that omits the second one sends the operator
+   * straight back to a second 403.
+   *
    * Matched in both languages because the marketplace forks localise the copy.
    */
   if (/(coding client|编程客户端|third-party chat client|official clients only|only allows? .*official clients)/i.test(error)) {
     return (
       "This relay only serves callers it recognises as a coding client (Codex, Claude Code, and similar). " +
-      "Add that client's identity in the endpoint's Edit endpoint → Request headers, for example " +
-      "`User-Agent: codex_cli_rs/0.200.0` and `originator: codex_cli_rs` — plus an `x-codex-*` header " +
-      "if the relay also enforces its strict fingerprint gate — then test again."
+      "It needs two headers in the endpoint's Edit endpoint → Request headers: a client identity — " +
+      "`User-Agent: codex_cli_rs/0.200.0` (or `originator: codex_cli_rs`) — and an engine fingerprint, " +
+      "any header whose name starts with `x-codex-`, such as `x-codex-window-id: <a uuid>`. " +
+      "Add both, then test again."
     );
   }
   if (status === 401 || status === 403) {

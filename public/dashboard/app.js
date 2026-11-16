@@ -751,11 +751,14 @@ async function editEndpointForGroup(index) {
         type: "textarea",
         rows: 4,
         value: headersToText(head.headers),
-        placeholder: "User-Agent: codex_cli_rs/0.200.0\noriginator: codex_cli_rs",
+        placeholder:
+          "User-Agent: codex_cli_rs/0.200.0\nx-codex-window-id: 3f1a9c62-7d5e-4b8a-9c1d-2e4f6a8b0c1d",
         hint:
           "Sent on every request to this endpoint. One <span class='mono'>Name: value</span> per line. " +
           "Names lbrouter sets itself (Authorization, Content-Type) cannot be overridden. " +
-          "Use this for a server that only answers a particular client identity.",
+          "For a server that only answers a particular client, give both the identity " +
+          "(<span class='mono'>User-Agent</span> or <span class='mono'>originator</span>) and an " +
+          "<span class='mono'>x-codex-*</span> header — those relays check for both.",
       },
     ],
     {
