@@ -204,6 +204,12 @@ function publicConnection(conn: Connection) {
     providerName: entry?.display.name ?? conn.provider,
     providerIcon: entry?.display.icon,
     providerColor: entry?.display.color,
+    /**
+     * The wire format this endpoint speaks, so the dashboard can show and edit
+     * which one it is (the "format" control on Edit endpoint) without having to
+     * map the registry id itself.
+     */
+    format: entry?.transport.format ?? "openai",
     label: conn.label,
     authType: conn.authType,
     /**
@@ -811,6 +817,8 @@ admin.get("/endpoints", (c) => {
   return c.json({
     baseUrl: conns[0].baseUrl,
     provider: conns[0].provider,
+    /** The wire format, so the Edit dialog can preselect the current one. */
+    format: endpointFormatFor(conns[0].provider),
     endpointName: conns[0].endpointName || null,
     modelPrefix: conns[0].modelPrefix || null,
     /** What models are actually addressed by, prefix or fallback alias. */
@@ -841,6 +849,60 @@ admin.patch("/endpoints", async (c) => {
   const patch: Partial<Connection> = {};
 
   /**
+   * Switching the endpoint's wire format.
+   *
+   * A gateway may serve Chat Completions one day and Responses the next (often
+   * as a different path on the same host), and the prefix — which is what every
+   * client and combo addresses — must survive that switch. The registry entry
+   * is what encodes the format, so switching it means moving the whole endpoint
+   * to the sibling compatible entry: same URL, same name, same prefix, new path
+   * completion. The endpoint's other keys follow; leaving any behind would split
+   * one server into two groups.
+   */
+  let formatForUrl = endpointFormatFor(conns[0].provider);
+  if (data.format !== undefined) {
+    const requested = String(data.format);
+    const targetProvider = providerForFormat(requested);
+    if (!targetProvider) {
+      return c.json(
+        {
+          error:
+            `Unknown format "${requested}". Use one of: ` +
+            REGISTRY.filter((e) => e.compatibleEndpoint).map((e) => e.transport.format).join(", ") +
+            ".",
+        },
+        400
+      );
+    }
+    formatForUrl = endpointFormatFor(targetProvider);
+    if (targetProvider !== conns[0].provider) {
+      /**
+       * A prefix is unique across every endpoint. The current endpoint owns its
+       * own, so the check must exclude the connections being moved — otherwise
+       * the endpoint collides with itself and the switch is refused.
+       */
+      const movedIds = new Set(conns.map((c) => c.id));
+      const prefix = conns.find((c) => c.modelPrefix)?.modelPrefix ?? "";
+      if (prefix) {
+        const clash = getAllConnections().find(
+          (c) => !movedIds.has(c.id) && needsOwnPrefix(c.provider) && prefixFor(c) === prefix
+        );
+        if (clash) {
+          return c.json(
+            {
+              error:
+                `Another endpoint (${clash.endpointName || clash.baseUrl}) already answers to the prefix "${prefix}". ` +
+                `Switching this endpoint would make both address the same models — rename or remove the other one first.`,
+            },
+            400
+          );
+        }
+      }
+      patch.provider = targetProvider;
+    }
+  }
+
+  /**
    * Re-pointing the URL moves the whole endpoint.
    *
    * The URL is the identity a name and prefix are attached to and the key the
@@ -850,10 +912,18 @@ admin.patch("/endpoints", async (c) => {
    * was not editing.
    */
   if (typeof data.newBaseUrl === "string") {
-    const provider = conns[0].provider;
-    const normalised = normaliseEndpointUrl(data.newBaseUrl, endpointFormatFor(provider));
+    // Completed with the *new* format's path, so switching to Responses turns
+    // ".../v1/chat/completions" into ".../v1/responses" rather than re-appending
+    // the old one. The previous format's path is stripped first, so a URL that
+    // already carries the old endpoint path is rewritten rather than doubled.
+    const normalised = normaliseEndpointUrlForFormat(data.newBaseUrl, formatForUrl);
     if (typeof normalised !== "string") return c.json({ error: normalised.error }, 400);
     patch.baseUrl = normalised;
+  } else if (patch.provider && conns[0].baseUrl) {
+    // The format changed but the caller did not resend the URL: keep the endpoint
+    // where it is and re-complete its path for the new format.
+    const renormalised = normaliseEndpointUrlForFormat(conns[0].baseUrl, formatForUrl);
+    if (typeof renormalised === "string") patch.baseUrl = renormalised;
   }
 
   if (typeof data.endpointName === "string") {
@@ -1230,6 +1300,51 @@ function validEndpointUrl(input: string): string | { error: string } {
 function endpointFormatFor(providerId: string): "openai" | "claude" | "openai-responses" {
   const format = getRegistryEntry(providerId)?.transport.format;
   return format === "claude" || format === "openai-responses" ? format : "openai";
+}
+
+/** The registry id a compatible endpoint takes when switched to `format`. */
+function providerForFormat(format: string): string | null {
+  const match = REGISTRY.find((e) => e.compatibleEndpoint === true && e.transport.format === format);
+  return match?.id ?? null;
+}
+
+/** The path a compatible endpoint's format uses, for URL completion. */
+const FORMAT_PATHS = ["/chat/completions", "/messages", "/responses"] as const;
+
+/**
+ * Complete a URL for `format`, replacing any other compatible format's path.
+ *
+ * `normaliseEndpointUrl` only appends when the requested path is absent, which
+ * is right for a fresh URL but wrong when switching format: an existing
+ * `…/v1/chat/completions` would become `…/v1/chat/completions/responses`. Here
+ * the previous format's path is stripped first, so the switch rewrites the URL
+ * rather than stacking paths on it.
+ */
+function normaliseEndpointUrlForFormat(
+  input: string,
+  format: "openai" | "claude" | "openai-responses"
+): string | { error: string } {
+  const raw = input.trim();
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { error: `"${raw}" is not a valid URL. Try http://localhost:11434/v1` };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return { error: `Endpoint must use http or https, not "${url.protocol.replace(":", "")}".` };
+  }
+
+  // Drop whichever compatible path the URL carries now, then let the ordinary
+  // normaliser append the path for the format being switched to.
+  let base = url.pathname.replace(/\/+$/, "");
+  for (const suffix of FORMAT_PATHS) {
+    if (base.endsWith(suffix)) {
+      base = base.slice(0, -suffix.length);
+      break;
+    }
+  }
+  return normaliseEndpointUrl(base === "" ? url.origin : url.origin + base, format);
 }
 
 function normaliseEndpointUrl(

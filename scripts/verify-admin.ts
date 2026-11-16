@@ -1075,6 +1075,101 @@ check(
     repos.deleteConnection(legacy.id);
   }
 
+  /**
+   * ── Switching an endpoint's wire format ────────────────────────────────
+   *
+   * A gateway can serve Chat Completions one day and Responses the next. The
+   * switch must keep what a client addresses — the prefix — and rewrite the path
+   * instead of stacking one on top of the other, and every key on the endpoint
+   * has to follow so one server never splits into two groups.
+   */
+  {
+    const switchHost = "https://switch.example.com";
+    const swA = repos.createConnection({
+      provider: "custom", label: "switch-a", authType: "apikey",
+      credentials: { apiKey: "k" }, baseUrl: `${switchHost}/v1/chat/completions`,
+      endpointName: "Switch GW", modelPrefix: "switchgw",
+      proxyIds: [], proxyStrategy: "none", enabled: true, cooldownUntil: null,
+      lastError: null, weight: 1, priority: 0,
+      models: [{ id: "m1", name: "m1" }],
+    });
+    const swB = repos.createConnection({
+      provider: "custom", label: "switch-b", authType: "apikey",
+      credentials: { apiKey: "k2" }, baseUrl: `${switchHost}/v1/chat/completions`,
+      endpointName: "Switch GW", modelPrefix: "switchgw",
+      proxyIds: [], proxyStrategy: "none", enabled: true, cooldownUntil: null,
+      lastError: null, weight: 1, priority: 0,
+      models: [{ id: "m1", name: "m1" }],
+    });
+
+    const readFormat = await (await req(`/api/endpoints?baseUrl=${encodeURIComponent(`${switchHost}/v1/chat/completions`)}`)).json();
+    check("an endpoint reports its format", readFormat.format === "openai", String(readFormat.format));
+
+    const switched = await (
+      await req("/api/endpoints", {
+        method: "PATCH",
+        body: JSON.stringify({ baseUrl: `${switchHost}/v1/chat/completions`, format: "openai-responses" }),
+      })
+    ).json();
+    check("switching to Responses succeeds", switched.provider === "custom-responses", String(switched.provider));
+    check(
+      "...and rewrites the path instead of appending to it",
+      switched.baseUrl === `${switchHost}/v1/responses`,
+      String(switched.baseUrl)
+    );
+    check("...keeping the endpoint's prefix", switched.modelPrefixInUse === "switchgw", String(switched.modelPrefixInUse));
+    check(
+      "...and moving every key on it",
+      repos.getAllConnections().filter((c) => c.label.startsWith("switch-")).every((c) =>
+        c.provider === "custom-responses" && c.baseUrl === `${switchHost}/v1/responses`
+      )
+    );
+
+    // Switching the format without resending the URL still re-completes it.
+    const viaFormatOnly = await (
+      await req("/api/endpoints", {
+        method: "PATCH",
+        body: JSON.stringify({ baseUrl: `${switchHost}/v1/responses`, format: "claude" }),
+      })
+    ).json();
+    check("switching again without a URL re-completes its path", viaFormatOnly.baseUrl === `${switchHost}/v1/messages`, String(viaFormatOnly.baseUrl));
+    check("...and moves the provider again", viaFormatOnly.provider === "custom-anthropic", String(viaFormatOnly.provider));
+
+    const badFormat = await req("/api/endpoints", {
+      method: "PATCH",
+      body: JSON.stringify({ baseUrl: `${switchHost}/v1/messages`, format: "not-a-format" }),
+    });
+    check("an unknown format is refused", badFormat.status === 400, `got ${badFormat.status}`);
+
+    /**
+     * The switch must not let two endpoints answer to one prefix.
+     *
+     * A prefix is unique across every endpoint; the switch moves the provider,
+     * not the address. If another compatible endpoint already uses this one, the
+     * change is refused rather than leaving two servers on the same model ids.
+     */
+    const squatter = repos.createConnection({
+      provider: "custom-anthropic", label: "switch-squatter", authType: "apikey",
+      credentials: { apiKey: "k3" }, baseUrl: "https://other.example.com/v1/messages",
+      endpointName: "Other GW", modelPrefix: "switchgw",
+      proxyIds: [], proxyStrategy: "none", enabled: true, cooldownUntil: null,
+      lastError: null, weight: 1, priority: 0, models: [],
+    });
+    const clash = await req("/api/endpoints", {
+      method: "PATCH",
+      body: JSON.stringify({ baseUrl: `${switchHost}/v1/messages`, format: "openai" }),
+    });
+    check("a switch that would collide on the prefix is refused", clash.status === 400, `got ${clash.status}`);
+    check(
+      "...and the endpoint stays on its old format",
+      repos.getConnectionById(swA.id)?.provider === "custom-anthropic",
+      String(repos.getConnectionById(swA.id)?.provider)
+    );
+    repos.deleteConnection(squatter.id);
+
+    for (const c of [swA, swB]) repos.deleteConnection(c.id);
+  }
+
   for (const c of [alpha, beta, alphaSecond, chosen, repeated]) repos.deleteConnection(c.id);
 }
 

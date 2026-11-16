@@ -696,15 +696,27 @@ async function editEndpointForGroup(index) {
         hint: "Shown as this endpoint's title in the list. Without one it reads &ldquo;OpenAI-compatible&rdquo;, and the only way to tell two gateways apart is the URL.",
       },
       {
+        name: "format",
+        label: "API format",
+        type: "select",
+        value: endpointFormatOf(head),
+        options: ENDPOINT_FORMATS.map((f) => ({ value: f.value, label: f.label })),
+        hint:
+          "Which wire format this server speaks. Switching keeps the URL, name and model prefix; " +
+          "lbrouter re-completes the path (<span class='mono'>/chat/completions</span>, " +
+          "<span class='mono'>/messages</span> or <span class='mono'>/responses</span>) and every key on the endpoint follows.",
+        onChange: (value) => {
+          // Keep the URL hint in step with the format as it is changed, before
+          // Save, so the user sees the path that will be written.
+          const urlHint = document.querySelector('[data-field="baseUrl"] .field-hint');
+          if (urlHint) urlHint.innerHTML = endpointUrlHintFor(value);
+        },
+      },
+      {
         name: "baseUrl",
         label: "Endpoint URL",
         value: head.baseUrl,
-        hint:
-          head.provider === "custom-anthropic"
-            ? "Where this server lives. lbrouter appends <span class='mono'>/messages</span> for you."
-            : head.provider === "custom-responses"
-              ? "Where this server lives. lbrouter appends <span class='mono'>/responses</span> for you."
-              : "Where this server lives. lbrouter appends <span class='mono'>/chat/completions</span> for you.",
+        hint: endpointUrlHintFor(endpointFormatOf(head)),
       },
       /**
        * Shown, but not editable. A combo stores `prefix/model-id` and so does
@@ -747,12 +759,19 @@ async function editEndpointForGroup(index) {
       baseUrl: head.baseUrl,
       endpointName: values.endpointName || "",
       newBaseUrl: values.baseUrl,
+      // The server switches the whole endpoint to this format: provider, path
+      // completion and every key on it. Sent even when unchanged so the route
+      // always knows which format the URL it was given belongs to.
+      format: values.format,
     });
     const keys = group.conns.length;
+    const formatChanged = values.format !== endpointFormatOf(head);
     Toast.ok(
-      keys > 1
-        ? `Endpoint saved — moved all ${keys} keys on it.`
-        : "Endpoint saved."
+      formatChanged
+        ? `Endpoint switched to ${ENDPOINT_FORMATS.find((f) => f.value === values.format)?.label || values.format}${keys > 1 ? ` — all ${keys} keys follow` : ""}.`
+        : keys > 1
+          ? `Endpoint saved — moved all ${keys} keys on it.`
+          : "Endpoint saved."
     );
     await refreshAll();
   } catch (error) {
@@ -797,6 +816,30 @@ function endpointPlaceholderFor(providerId) {
     return "https://gateway.example.com/v1";
   }
   return isCompatibleProvider(providerId) ? "http://localhost:11434/v1" : "https://www.sim.ai/w/<workspaceId>";
+}
+
+/**
+ * The wire formats a compatible endpoint can be switched between.
+ *
+ * Kept in step with `FORMAT_PATHS` on the server: the value is the registry
+ * entry's `format`, which is what the PATCH /endpoints route matches on.
+ */
+const ENDPOINT_FORMATS = [
+  { value: "openai", label: "OpenAI Chat Completions", path: "/chat/completions" },
+  { value: "openai-responses", label: "OpenAI Responses", path: "/responses" },
+  { value: "claude", label: "Anthropic Messages", path: "/messages" },
+];
+
+/** The format a connection's provider speaks, from the registry projection. */
+function endpointFormatOf(connOrProviderId) {
+  const providerId = typeof connOrProviderId === "string" ? connOrProviderId : connOrProviderId?.provider;
+  return providerOf(providerId)?.format || "openai";
+}
+
+/** The line under Endpoint URL on the Edit-endpoint dialog, per format. */
+function endpointUrlHintFor(format) {
+  const path = ENDPOINT_FORMATS.find((f) => f.value === format)?.path || "/chat/completions";
+  return `Where this server lives. lbrouter appends <span class='mono'>${path}</span> for you.`;
 }
 
 /** The line under Endpoint URL, matching the path lbrouter appends. */
