@@ -201,6 +201,28 @@ const server = createServer((req, res) => {
       }
     }
 
+    /**
+     * A gateway that requires *both* `strict` and `name` on the schema entry —
+     * reported together in one validation error. Filling only the first member
+     * (which `missingSchemaDetail` does per pass) then quitting leaves the second
+     * missing, so the request fails once and succeeds only when the client
+     * retries. The repair must come back for the second member.
+     */
+    if (payload.model === "model-schema-two-members") {
+      const js = payload.response_format?.json_schema;
+      const missing: any[] = [];
+      if (payload.response_format?.type !== "json_schema" || !js) {
+        missing.push({ type: "missing", loc: ["body", "response_format"], msg: "Field required" });
+      } else {
+        if (js.strict === undefined) missing.push({ type: "missing", loc: ["body", "response_format", "json_schema", "strict"], msg: "Field required" });
+        if (js.name === undefined) missing.push({ type: "missing", loc: ["body", "response_format", "json_schema", "name"], msg: "Field required" });
+      }
+      if (missing.length) {
+        res.writeHead(422, { "Content-Type": "application/json" });
+        return res.end(JSON.stringify({ detail: missing }));
+      }
+    }
+
     // Rate-limit only the first attempt so the second key can answer.
     if (mode === "429-then-ok" && attempt === 1) {
       res.writeHead(429, { "Content-Type": "application/json", "retry-after": "1" });
@@ -1250,6 +1272,49 @@ try {
     clearUsageLogs();
     r = await executeFallback(strictTargets, strictBody);
     check("...and the filled member is remembered", r.response.status === 200 && hits.length === 1, `status=${r.response.status} calls=${hits.length}`);
+
+    /**
+     * ── A schema entry missing two members is completed in one attempt ───────
+     *
+     * The reported Claude case: the gateway requires both `strict` and `name`
+     * and reports them together. Filling only the first and then quitting left
+     * the request failing once and succeeding only when the client retried. Both
+     * members must be filled before the request is served.
+     */
+    resetParamRepairs();
+    mode = "ok";
+    const twoConn = createConnection({
+      provider: "groq", label: "schema-two-members", authType: "apikey", credentials: { apiKey: "two-key" },
+      priority: 0, models: [{ id: "model-schema-two-members", name: "T" }],
+    });
+    made.push(twoConn.id);
+    const twoTargets = [
+      { provider: "groq", model: "model-schema-two-members", connection: twoConn, proxy: null },
+    ];
+    const twoBody = {
+      model: "model-schema-two-members",
+      messages: [{ role: "user", content: "hi" }],
+      response_format: { type: "json_schema", json_schema: { schema: { type: "object", properties: { a: { type: "string" } } } } },
+    };
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(twoTargets, twoBody);
+    check("a schema missing two members is completed in one attempt", r.response.status === 200, `status=${r.response.status}`);
+    const twoSend = seenBodies.at(-1)?.response_format?.json_schema;
+    check(
+      "...both strict and name are filled",
+      twoSend?.strict !== undefined && twoSend?.name !== undefined,
+      JSON.stringify(twoSend)
+    );
+
+    // And the next request pays no 422: both members come from the remembered verdicts.
+    hits.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(twoTargets, twoBody);
+    check("...and the two replies are remembered", r.response.status === 200 && hits.length === 1, `status=${r.response.status} calls=${hits.length}`);
+
+    resetParamRepairs();
 
     // The caller's own contract must come through untouched.
     const wired: any = { response_format: { type: "json_schema", json_schema: { name: "out", schema: ownSchema } } };

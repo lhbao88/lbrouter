@@ -222,6 +222,32 @@ function names(text: string, field: string): boolean {
   );
 }
 
+/**
+ * The distinct repair keys named by one error, so the retry loop can apply a
+ * `json-schema-detail` repair once per *missing member* rather than once for the
+ * whole `response_format` field.
+ *
+ * A gateway that requires both `strict` and `name` reports them together, and
+ * `missingSchemaDetail` fills only the first; the loop must be allowed to come
+ * back for the second. Ordinary drops/renames are keyed by their field alone —
+ * re-planning the same field means no progress.
+ */
+export function repairKeys(text: string, repair: ParamRepair): string[] {
+  if (repair.how === "json-schema-detail") {
+    /**
+     * Members are matched with a plain word boundary, not `names`. Pydantic
+     * writes the loc as a *dot path* — `response_format.json_schema.strict` —
+     * and `names` deliberately treats `.` as part of a token (so `gpt-4` cannot
+     * match inside `gpt-4o`), which would make it miss every dotted member.
+     */
+    const members = ["strict", "name", "description"].filter((m) =>
+      new RegExp(`\\b${m}\\b`, "i").test(text)
+    );
+    if (members.length) return members.map((m) => `${repair.field}.${m}`);
+  }
+  return [repair.field];
+}
+
 /** The OpenAI-documented members a `json_schema` entry carries, and that validators commonly require. */
 type SchemaDetail = "strict" | "name" | "schema-description";
 
@@ -412,10 +438,21 @@ export function applyParamRepair(body: any, repair: ParamRepair): void {
   if (repair.how === "json-schema-detail") {
     const target = emitted && typeof emitted === "object" ? emitted : {};
     const detail = target.json_schema && typeof target.json_schema === "object" ? target.json_schema : {};
-    const filled = missingSchemaDetail(repair.reason, detail);
-    if (filled === "strict") detail.strict = false;
-    else if (filled === "name") detail.name = "response";
-    else if (filled === "schema-description") detail.description = "Structured output requested by the client.";
+    /**
+     * Fill every member this reason names that is still absent, not just the
+     * first. A validator that requires both `strict` and `name` reports them
+     * together; filling one and returning would leave the other for a second
+     * round trip — which, with a single repair per field, never came, so the
+     * request failed once and only succeeded when the *client* retried.
+     */
+    for (const member of repairKeys(repair.reason, repair)) {
+      const field = member.slice(repair.field.length + 1);
+      if (field === "strict" && detail.strict === undefined) detail.strict = false;
+      else if (field === "name" && detail.name === undefined) detail.name = "response";
+      else if (field === "description" && detail.description === undefined) {
+        detail.description = "Structured output requested by the client.";
+      }
+    }
     target.json_schema = detail;
     if (wireFormat) wireFormat.parent[wireFormat.key] = target;
     else body.response_format = target;
@@ -604,9 +641,22 @@ export function applyRememberedRepairs(
        * `json-schema-detail` applies while the member is still absent. Once the
        * caller starts sending `strict` themselves the repair is spent, and
        * filling it again would overwrite their choice.
+       *
+       * `missingSchemaDetail` returns the *first* member its reason names, so
+       * comparing against it would leave a repair recorded for `name` re-firing
+       * after `strict` was already filled. Whether the repair is still needed is
+       * decided per member instead — apply if *any* member its reason names is
+       * absent from the caller's schema.
        */
       if (emitted?.type !== "json_schema") return false;
-      return missingSchemaDetail(entry.repair.reason, emitted.json_schema) !== null;
+      const detail = emitted.json_schema && typeof emitted.json_schema === "object" ? emitted.json_schema : {};
+      // A missing `schema` is never filled (see `missingSchemaDetail`), so a
+      // body without one is not a candidate however the members look.
+      if (!("schema" in detail)) return false;
+      const members = repairKeys(entry.repair.reason, entry.repair)
+        .map((k) => k.slice(entry.repair.field.length + 1))
+        .filter(Boolean);
+      return members.some((m) => detail[m] === undefined);
     })();
     if (!present) continue;
 

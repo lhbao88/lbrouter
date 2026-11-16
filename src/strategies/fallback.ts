@@ -34,6 +34,7 @@ import {
   describeRepair,
   planParamRepair,
   rememberParamRepair,
+  repairKeys,
   type ParamRepair,
 } from "./paramRecovery.js";
 
@@ -461,10 +462,20 @@ export async function executeFallback(
         responseError
       ) {
         const repair = planParamRepair(response.status, responseError, shippedBody);
-        // Only a *new* field; every repair removes or re-spells its field, so a
-        // repeat could only be a verdict reached before the body changed.
-        if (!repair || repairedFields.has(repair.field)) break;
-        repairedFields.add(repair.field);
+        /**
+         * Only a *new* repair. A drop or rename removes or re-spells its field,
+         * so re-planning the same field means no progress and the loop stops.
+         *
+         * A `json-schema-detail` repair is keyed per *missing member* instead: a
+         * gateway that requires both `strict` and `name` names them together, and
+         * each member is filled on its own pass — keying it by the field alone
+         * filled one and then quit with the other still missing, which is exactly
+         * the "fails once, passes on retry" report.
+         */
+        if (!repair) break;
+        const keys = repairKeys(responseError, repair);
+        if (keys.every((k) => repairedFields.has(k))) break;
+        for (const k of keys) repairedFields.add(k);
 
         applyParamRepair(shippedBody, repair);
         const note = `Upstream refused '${repair.field}' (${response.status}); retried: ${describeRepair(repair)} — ${repair.reason.slice(0, 140)}`;
