@@ -132,6 +132,19 @@ check("the modal is capped to the viewport", /max-height:\s*calc\(100d?vh/.test(
 check("...so its form can scroll", /\.modal form\s*\{[^}]*overflow-y:\s*auto/.test(portalCss));
 check("...and its actions stay reachable", /\.modal-actions\s*\{[^}]*position:\s*sticky/.test(portalCss));
 
+/**
+ * A dialog is dismissed only by its own controls.
+ *
+ * Clicking the backdrop used to close it, which discarded a half-filled form
+ * (a key being created, a password being changed) with no way to get it back.
+ * The portal must therefore ship an explicit × and must not wire the backdrop
+ * to `closeModal`.
+ */
+const portalJs = await (await app.request("/app/app.js")).text();
+check("the portal dialog has an explicit close control", /class="modal-close"[^>]*onclick="closeModal\(\)"/.test(portalJs));
+check("a backdrop click no longer dismisses the dialog", !/modalBackdrop"\)\.addEventListener\("click"/.test(portalJs));
+check("...and Escape is not a dismissal path", !/Escape/.test(portalJs.match(/function closeModal[\s\S]{0,400}/)?.[0] ?? ""));
+
 const docs = await (await app.request("/docs")).text();
 const documentedApps = [
   "Claude Code", "Codex CLI", "OpenCode", "ZCode", "DeepSeek Harness", "Hermes Agent",

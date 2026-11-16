@@ -1869,6 +1869,8 @@ a, .linklike {
   box-shadow: var(--shadow);
   width: 100%; max-width: 30rem;
   padding: 1.6rem;
+  /* Anchors the absolutely-positioned × in the corner. */
+  position: relative;
   /*
    * The dialog never outgrows the viewport.
    *
@@ -1884,7 +1886,24 @@ a, .linklike {
   display: flex;
   flex-direction: column;
 }
+/*
+ * The × is the dialog's own dismiss control. A dialog is dismissed only by this
+ * or by one of its buttons — never by a click on the backdrop, which used to
+ * discard an in-progress form.
+ */
+.modal-close {
+  position: absolute; top: 0.7rem; right: 0.8rem;
+  width: 2rem; height: 2rem; padding: 0;
+  display: grid; place-items: center;
+  border: 0; border-radius: 7px; background: transparent;
+  color: var(--text-dim); font-size: 1.4rem; line-height: 1;
+  cursor: pointer;
+}
+.modal-close:hover, .modal-close:focus-visible { background: var(--ink-700); color: var(--text); }
+/* Reserve the × corner only where the title is left-aligned; a status modal
+   centres its title under a badge, so padding there would just skew it. */
 .modal h3 { font-size: 1.3rem; margin-bottom: 0.4rem; }
+.modal:not(.modal-status) h3 { padding-right: 2.2rem; }
 .modal .modal-sub { color: var(--text-dim); font-size: 14px; margin-bottom: 1.2rem; }
 .modal .field { margin-bottom: 1rem; }
 .modal form { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }

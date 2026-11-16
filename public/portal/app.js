@@ -3449,9 +3449,16 @@ function modal({ title, sub, fields, confirmLabel, onConfirm, wide, info, icon, 
   const badge = icon
     ? `<div class="modal-badge modal-badge-${tone || "accent"}" aria-hidden="true">${icon}</div>`
     : "";
+  /**
+   * A dialog closes only through an explicit control — its × or one of its
+   * buttons. A stray click on the backdrop used to dismiss it, which threw away
+   * a half-filled form (a key being created, a password being changed) with no
+   * way to get it back. There is deliberately no backdrop or Escape handler.
+   */
   root.innerHTML = `
     <div class="modal-backdrop" id="modalBackdrop">
       <div class="modal${wide ? " modal-wide" : ""}${icon ? " modal-status" : ""}" role="dialog" aria-modal="true">
+        <button type="button" class="modal-close" aria-label="Close dialog" title="Close" onclick="closeModal()">&times;</button>
         ${badge}
         <h3>${esc(title)}</h3>
         ${sub ? `<p class="modal-sub">${esc(sub)}</p>` : ""}
@@ -3460,7 +3467,6 @@ function modal({ title, sub, fields, confirmLabel, onConfirm, wide, info, icon, 
         </form>
       </div>
     </div>`;
-  $("#modalBackdrop").addEventListener("click", (e) => { if (e.target.id === "modalBackdrop") closeModal(); });
   $("#modalForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     $("#modalError").textContent = "";
