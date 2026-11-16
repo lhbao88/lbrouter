@@ -223,14 +223,14 @@ function names(text: string, field: string): boolean {
 }
 
 /**
- * The distinct repair keys named by one error, so the retry loop can apply a
- * `json-schema-detail` repair once per *missing member* rather than once for the
- * whole `response_format` field.
+ * The distinct repair keys named by one error, so the retry loop can treat a
+ * `json-schema-detail` repair once per *member* rather than once for the whole
+ * `response_format` field.
  *
- * A gateway that requires both `strict` and `name` reports them together, and
- * `missingSchemaDetail` fills only the first; the loop must be allowed to come
- * back for the second. Ordinary drops/renames are keyed by their field alone —
- * re-planning the same field means no progress.
+ * A gateway that requires both `strict` and `name` names them together; keying
+ * the repair by the field alone made the loop consider it done after filling the
+ * first. Ordinary drops/renames are keyed by their field alone — re-planning the
+ * same field means no progress.
  */
 export function repairKeys(text: string, repair: ParamRepair): string[] {
   if (repair.how === "json-schema-detail") {
@@ -248,32 +248,51 @@ export function repairKeys(text: string, repair: ParamRepair): string[] {
   return [repair.field];
 }
 
-/** The OpenAI-documented members a `json_schema` entry carries, and that validators commonly require. */
-type SchemaDetail = "strict" | "name" | "schema-description";
+/** The members of a `json_schema` entry brouter may fill, and how. */
+type SchemaMember = "strict" | "name" | "description";
 
 /**
- * Which members of a `json_schema` entry the validator says are missing.
+ * Members of a `json_schema` entry that the error names as needing a value —
+ * either because they are *absent* ("Field required") or because their value is
+ * *wrong* for this endpoint ("Input should be True").
  *
  * Deliberately narrow: only members brouter can supply without inventing
- * anything about the caller's intent. `strict: false` is OpenAI's documented
- * default and says "do not enforce" — the honest representation of a request
- * that did not ask for strictness. `name` has to be some label and carries no
- * semantics. But `schema` itself is never synthesized: if that is what is
- * missing, the caller did not describe an output shape, and guessing one would
- * be brouter inventing a contract on their behalf.
+ * anything about the caller's intent. A missing `strict` is filled with `false`
+ * (OpenAI's documented default, "do not enforce") and `name` with a fixed label;
+ * `schema` itself is never synthesized, because guessing an output shape would
+ * be inventing a contract on the caller's behalf.
  */
-function missingSchemaDetail(text: string, detail: any): SchemaDetail | null {
-  const entry = detail && typeof detail === "object" ? detail : {};
-  if (!("schema" in entry)) return null;
+function schemaMembersNeedingValue(text: string, entry: any): SchemaMember[] {
+  if (!entry || typeof entry !== "object" || !("schema" in entry)) return [];
 
-  // "Field required" / "missing", naming the member — Pydantic's `loc` path
+  const members: SchemaMember[] = [];
+  // "Field required" / "missing" names an absent member — Pydantic's `loc` path
   // usually lands in the text as `response_format.json_schema.strict`.
-  if (!("strict" in entry) && /\bstrict\b/i.test(text) && /required|missing/i.test(text)) return "strict";
-  if (!("name" in entry) && /\bname\b/i.test(text) && /required|missing/i.test(text)) return "name";
-  if (!("description" in entry) && /\bdescription\b/i.test(text) && /required|missing/i.test(text)) {
-    return "schema-description";
+  const required = /required|missing/i.test(text);
+  if (strictWantsTrue(text, entry) || (!("strict" in entry) && required && /\bstrict\b/i.test(text))) {
+    members.push("strict");
   }
-  return null;
+  if (!("name" in entry) && required && /\bname\b/i.test(text)) members.push("name");
+  if (!("description" in entry) && required && /\bdescription\b/i.test(text)) members.push("description");
+  return members;
+}
+
+/**
+ * Whether the error says `strict` must be `true` while the body carries another
+ * value — a capability statement ("this endpoint only takes strict schemas"),
+ * not the caller's mistake. Flipping `false` to `true` serves the request and
+ * constrains the model more, never less.
+ */
+function strictWantsTrue(text: string, entry: any): boolean {
+  return (
+    entry &&
+    typeof entry === "object" &&
+    "schema" in entry &&
+    "strict" in entry &&
+    entry.strict !== true &&
+    /\bstrict\b/i.test(text) &&
+    /input\s+should\s+be\s+`?true`?\b|must\s+be\s+true|should\s+be\s+true|only\s+(the\s+)?(value\s+)?true/i.test(text)
+  );
 }
 
 /**
@@ -333,8 +352,10 @@ export function planParamRepair(status: number, errorText: string, body: any): P
    * the form the endpoint wants.
    */
   if (isSchemaForm && /json_schema|response_?format|text\.format/i.test(text)) {
-    const detail = missingSchemaDetail(text, emitted.json_schema);
-    if (detail) return { field: "response_format", how: "json-schema-detail", reason: text.slice(0, 300) };
+    const members = schemaMembersNeedingValue(text, emitted.json_schema);
+    if (members.length > 0) {
+      return { field: "response_format", how: "json-schema-detail", reason: text.slice(0, 300) };
+    }
   }
 
   /**
@@ -427,8 +448,8 @@ export function applyParamRepair(body: any, repair: ParamRepair): void {
   const emitted = wireFormat ? wireFormat.parent[wireFormat.key] : body.response_format;
 
   /**
-   * The schema form was already right; fill in the one member the validator
-   * named and change nothing else.
+   * The schema form was already right; give each named member a value the
+   * endpoint will accept and change nothing else.
    *
    * Everything the caller sent — their `name`, their `description`, above all
    * their `schema` — is left exactly as it is. This is the difference between
@@ -439,16 +460,23 @@ export function applyParamRepair(body: any, repair: ParamRepair): void {
     const target = emitted && typeof emitted === "object" ? emitted : {};
     const detail = target.json_schema && typeof target.json_schema === "object" ? target.json_schema : {};
     /**
-     * Fill every member this reason names that is still absent, not just the
-     * first. A validator that requires both `strict` and `name` reports them
-     * together; filling one and returning would leave the other for a second
-     * round trip — which, with a single repair per field, never came, so the
-     * request failed once and only succeeded when the *client* retried.
+     * Fill every member this reason names, not just the first. A validator that
+     * requires both `strict` and `name` reports them together; filling one and
+     * returning would leave the other for a second round trip.
+     *
+     * `strict` is the one member whose *existing* value may also be wrong: a
+     * gateway can reject `strict: false` with "Input should be True", and a
+     * filled `false` from an earlier pass then has to be flipped. `name` and
+     * `description` are only ever filled when absent — an existing value there
+     * is the caller's.
      */
+    if (strictWantsTrue(repair.reason, detail)) detail.strict = true;
     for (const member of repairKeys(repair.reason, repair)) {
       const field = member.slice(repair.field.length + 1);
+      // An absent `strict` takes OpenAI's documented default, `false`; only the
+      // value complaint above flips it to `true`.
       if (field === "strict" && detail.strict === undefined) detail.strict = false;
-      else if (field === "name" && detail.name === undefined) detail.name = "response";
+      if (field === "name" && detail.name === undefined) detail.name = "response";
       else if (field === "description" && detail.description === undefined) {
         detail.description = "Structured output requested by the client.";
       }
@@ -638,21 +666,22 @@ export function applyRememberedRepairs(
       const emitted = wire ? wire.parent[wire.key] : body.response_format;
       if (entry.repair.how === "json-schema") return emitted?.type === "json_object";
       /**
-       * `json-schema-detail` applies while the member is still absent. Once the
-       * caller starts sending `strict` themselves the repair is spent, and
-       * filling it again would overwrite their choice.
+       * `json-schema-detail` applies while a member its reason names is still
+       * absent — or, for `strict`, while it is present but wrong (`false` where
+       * the endpoint demands `true`). Once the caller starts sending a value
+       * themselves the repair is spent, and filling it again would overwrite
+       * their choice.
        *
-       * `missingSchemaDetail` returns the *first* member its reason names, so
-       * comparing against it would leave a repair recorded for `name` re-firing
-       * after `strict` was already filled. Whether the repair is still needed is
-       * decided per member instead — apply if *any* member its reason names is
-       * absent from the caller's schema.
+       * Decided per member rather than by re-planning: `schemaMembersNeedingValue`
+       * returns the first member it can act on, so re-running it would stop
+       * firing for `name` once `strict` was filled.
        */
       if (emitted?.type !== "json_schema") return false;
       const detail = emitted.json_schema && typeof emitted.json_schema === "object" ? emitted.json_schema : {};
-      // A missing `schema` is never filled (see `missingSchemaDetail`), so a
-      // body without one is not a candidate however the members look.
+      // A missing `schema` is never filled, so a body without one is not a
+      // candidate however the members look.
       if (!("schema" in detail)) return false;
+      if (strictWantsTrue(entry.repair.reason, detail)) return true;
       const members = repairKeys(entry.repair.reason, entry.repair)
         .map((k) => k.slice(entry.repair.field.length + 1))
         .filter(Boolean);

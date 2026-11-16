@@ -202,6 +202,27 @@ const server = createServer((req, res) => {
     }
 
     /**
+     * A gateway that demands `strict: true` and rejects `strict: false` — the
+     * reported "response_format.json_schema.strict: Input should be True". This
+     * is *not* a missing member: `strict` is present, just wrong. An earlier
+     * pass may have filled `false` (the OpenAI default), and the flip to `true`
+     * must still happen.
+     */
+    if (payload.model === "model-schema-strict-true") {
+      const js = payload.response_format?.json_schema;
+      if (payload.response_format?.type !== "json_schema" || !js || js.strict !== true) {
+        res.writeHead(422, { "Content-Type": "application/json" });
+        return res.end(
+          JSON.stringify({
+            detail: [
+              { type: "literal_error", loc: ["body", "response_format", "json_schema", "strict"], msg: "Input should be True" },
+            ],
+          })
+        );
+      }
+    }
+
+    /**
      * A gateway that requires *both* `strict` and `name` on the schema entry —
      * reported together in one validation error. Filling only the first member
      * (which `missingSchemaDetail` does per pass) then quitting leaves the second
@@ -1313,6 +1334,53 @@ try {
     clearUsageLogs();
     r = await executeFallback(twoTargets, twoBody);
     check("...and the two replies are remembered", r.response.status === 200 && hits.length === 1, `status=${r.response.status} calls=${hits.length}`);
+
+    /**
+     * ── A `strict: false` the gateway refuses is flipped to `true` ───────────
+     *
+     * "response_format.json_schema.strict: Input should be True" is a capability
+     * statement, not a missing member: `strict` is present but wrong. A caller
+     * whose JSON-schema genuinely has `strict: false`, or an earlier pass that
+     * filled the OpenAI default, both have to become `true` for this endpoint.
+     */
+    resetParamRepairs();
+    mode = "ok";
+    const trueConn = createConnection({
+      provider: "groq", label: "schema-strict-true", authType: "apikey", credentials: { apiKey: "true-key" },
+      priority: 0, models: [{ id: "model-schema-strict-true", name: "TT" }],
+    });
+    made.push(trueConn.id);
+    const trueTargets = [
+      { provider: "groq", model: "model-schema-strict-true", connection: trueConn, proxy: null },
+    ];
+    const trueBody = {
+      model: "model-schema-strict-true",
+      messages: [{ role: "user", content: "hi" }],
+      response_format: { type: "json_schema", json_schema: { name: "out", strict: false, schema: { type: "object", properties: { a: { type: "string" } } } } },
+    };
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(trueTargets, trueBody);
+    check("a strict:false the gateway refuses is recovered", r.response.status === 200, `status=${r.response.status}`);
+    check(
+      "...and the shipped strict is true",
+      seenBodies.at(-1)?.response_format?.json_schema?.strict === true,
+      JSON.stringify(seenBodies.at(-1)?.response_format?.json_schema)
+    );
+    // The caller's schema is still theirs.
+    check(
+      "...with the caller's schema untouched",
+      JSON.stringify(seenBodies.at(-1)?.response_format?.json_schema?.schema) ===
+        JSON.stringify({ type: "object", properties: { a: { type: "string" } } }),
+      JSON.stringify(seenBodies.at(-1)?.response_format?.json_schema?.schema)
+    );
+
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    r = await executeFallback(trueTargets, trueBody);
+    check("...and the flip is remembered", r.response.status === 200 && hits.length === 1 && seenBodies.at(-1)?.response_format?.json_schema?.strict === true, `status=${r.response.status} calls=${hits.length}`);
 
     resetParamRepairs();
 
