@@ -31,6 +31,7 @@ import {
 import {
   applyParamRepair,
   applyRememberedRepairs,
+  describeRepair,
   planParamRepair,
   rememberParamRepair,
 } from "./paramRecovery.js";
@@ -322,10 +323,10 @@ export async function executeFallback(
         outboundFormat === "claude" ? cacheBetaHeaders(options.extraHeaders, cacheTtlLong) : options.extraHeaders;
 
       /**
-       * A parameter this endpoint refused on an earlier request is left out
-       * before the request goes, so a client that always sets it — every OpenAI
-       * SDK sets `temperature` by default — does not pay a 400 on every call to
-       * a model that will not take it. See `paramRecovery`.
+       * A parameter this endpoint refused on an earlier request is left out (or
+       * re-spelled) before the request goes, so a client that always sets it —
+       * every OpenAI SDK sets `temperature` by default — does not pay a 400 on
+       * every call to a model that will not take it. See `paramRecovery`.
        *
        * Applied to the *translated* body, which is what actually ships: the
        * caller's field may have been renamed on the way (`stop_sequences` →
@@ -347,9 +348,18 @@ export async function executeFallback(
        */
       let paramNote: string | null =
         pruned.length > 0
-          ? `Note: left out ${pruned.map((f) => `'${f}'`).join(", ")} — this endpoint refused ${
-              pruned.length > 1 ? "them" : "it"
-            } before. The request was served without ${pruned.length > 1 ? "them" : "it"}.`
+          ? (() => {
+              const what = pruned.map(describeRepair).join(", ");
+              // A rename serves the request under the other name; a drop serves
+              // it without the field. The closing sentence has to say which.
+              const renamed = pruned.some((r) => r.how === "rename");
+              const served = renamed
+                ? "The request was served with it under the other name."
+                : `The request was served without ${pruned.length > 1 ? "them" : "it"}.`;
+              return `Note: ${what} — this endpoint refused ${
+                pruned.length > 1 ? "them" : "it"
+              } before. ${served}`;
+            })()
           : null;
 
       let response = await paced(connection.id, pacing, () =>
@@ -409,31 +419,35 @@ export async function executeFallback(
        *
        * This endpoint refused a field, not the request: "`temperature` is
        * deprecated for this model", "response_format.type: Input should be
-       * 'json_schema'". Every other recovery the strategies own is wrong for
-       * this — `classifyError` deliberately stops a combo on a body-shaped 400,
-       * because marching a malformed request through every member is worse than
-       * failing once, and a cooldown would punish a connection that behaved
-       * exactly as configured. So the field is dropped (or rewritten) and the
-       * request is sent once more here, inside the same attempt.
+       * 'json_schema'", "'max_tokens' is not supported with this model. Use
+       * 'max_completion_tokens' instead." Every other recovery the strategies own
+       * is wrong for this — `classifyError` deliberately stops a combo on a
+       * body-shaped 400, because marching a malformed request through every member
+       * is worse than failing once, and a cooldown would punish a connection that
+       * behaved exactly as configured. So the field is dropped, rewritten, or
+       * renamed to the spelling the endpoint asked for, and the request is sent
+       * once more here, inside the same attempt.
        *
-       * Retried exactly once per attempt, with no loop: the repair removes
-       * something, so a second refusal is about something else and belongs to
-       * the ordinary error path. The verdict is remembered per endpoint + model,
-       * so the *next* request leaves the field out before anything is sent and
-       * no round trip is wasted at all.
+       * Retried exactly once per attempt, with no loop: the repair removes or
+       * re-spells something, so a second refusal is about something else and
+       * belongs to the ordinary error path. The verdict is remembered per endpoint
+       * + model, so the *next* request applies it before anything is sent and no
+       * round trip is wasted at all.
        */
       if (!response.ok && (response.status === 400 || response.status === 422) && responseError) {
         const repair = planParamRepair(response.status, responseError, shippedBody);
         if (repair) {
           applyParamRepair(shippedBody, repair);
-          rememberParamRepair(endpoint, target.model, repair);
-          const how =
-            repair.how === "json-schema"
-              ? "in the json_schema form"
-              : repair.how === "json-schema-detail"
-                ? "with the required schema members filled in"
-                : "without it";
-          paramNote = `Upstream refused '${repair.field}' (${response.status}); retried ${how}: ${repair.reason.slice(0, 140)}`;
+          /**
+           * Remember the verdict *after* the retry, and — for a `rename` — only
+           * if the retry then worked. A `drop` that still fails left a servable
+           * request, so remembering it costs nothing. A rename rewrites a
+           * semantic field: remembering one whose retry also failed would send
+           * `max_completion_tokens` forever on every later request, all of them
+           * failing, with no way back. So a rename is believed only once it has
+           * been seen to serve the request.
+           */
+          paramNote = `Upstream refused '${repair.field}' (${response.status}); retried: ${describeRepair(repair)} — ${repair.reason.slice(0, 140)}`;
           console.warn(`[param-repair] ${targetLabel(target)} — ${paramNote}`);
           response = await paced(connection.id, pacing, () =>
             executor.execute(
@@ -446,6 +460,9 @@ export async function executeFallback(
             )
           );
           responseError = response.ok ? null : await executor.parseError(response);
+          if (repair.how !== "rename" || response.ok) {
+            rememberParamRepair(endpoint, target.model, repair);
+          }
         }
       }
 

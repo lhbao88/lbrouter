@@ -30,6 +30,14 @@ let mode: "ok" | "429" | "500" | "401" | "403" | "410" | "404" | "400-model" | "
 const hits: string[] = [];
 /** Every model the fake upstream was asked for, in order. */
 const askedModels: string[] = [];
+/**
+ * Every request body the fake upstream received, in order.
+ *
+ * Needed for the repairs that rewrite a body (`rename`, `json-schema`): those
+ * are only proven by what actually went on the wire, which `hits`/`askedModels`
+ * never captured.
+ */
+const seenBodies: any[] = [];
 
 const server = createServer((req, res) => {
   const auth = String(req.headers.authorization || "");
@@ -41,6 +49,7 @@ const server = createServer((req, res) => {
   req.on("end", () => {
     const payload = JSON.parse(Buffer.concat(body).toString() || "{}");
     askedModels.push(payload.model);
+    seenBodies.push(payload);
 
     // An exhausted pass for one specific member, leaving the other members to
     // answer normally. Used by the combo-memory cases below.
@@ -73,6 +82,40 @@ const server = createServer((req, res) => {
     if (payload.model === "model-temp-deprecated" && payload.temperature !== undefined) {
       res.writeHead(400, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "`temperature` is deprecated for this model." } }));
+    }
+    /**
+     * A GPT-5-family endpoint that refuses the legacy `max_tokens` cap and names
+     * the spelling it wants — the reported Runware failure. Refused only while
+     * `max_tokens` is present, so the retry (with `max_completion_tokens`) is
+     * answered and the *next* request must already omit the old name.
+     */
+    if (payload.model === "model-max-tokens-renamed" && payload.max_tokens !== undefined) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          error: {
+            message:
+              "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+          },
+        })
+      );
+    }
+    /**
+     * The rename is planned, but the retry under the new name fails too. Always
+     * refuses with the same message, so attempt 1 earns the rename and attempt 2
+     * (now `max_completion_tokens`) still fails — proving a rename is only
+     * remembered once it has actually served a request.
+     */
+    if (payload.model === "model-max-tokens-poisoned") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          error: {
+            message:
+              "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+          },
+        })
+      );
     }
     /**
      * The same field, but the complaint is about the *value*. Note the wording
@@ -1050,7 +1093,7 @@ try {
 
     const sameBody = { temperature: 0.2 };
     const applied = applyRememberedRepairs(sameBody, { provider: "custom", baseUrl: "https://a.example/v1" }, "gpt-4");
-    check("...but does apply to the endpoint and model that earned it", applied.includes("temperature") && sameBody.temperature === undefined, JSON.stringify(sameBody));
+    check("...but does apply to the endpoint and model that earned it", applied.some((r) => r.field === "temperature") && sameBody.temperature === undefined, JSON.stringify(sameBody));
 
     /**
      * A field the body never carried is never "repaired". Acting on it would
@@ -1201,6 +1244,166 @@ try {
       planParamRepair(422, "response_format.json_schema.strict: Field required", {
         response_format: { type: "json_schema", json_schema: { name: "x" } },
       }) === null
+    );
+
+    /**
+     * ── A cap the endpoint wants under another name is renamed, not dropped ──
+     *
+     * GPT-5-family (and o-series) models reject the legacy `max_tokens` cap and
+     * accept only `max_completion_tokens`. Dropping it would silently change how
+     * much of the answer survives, so the value is moved to the spelling the
+     * endpoint named. This is the reported Runware failure.
+     */
+    const capRefusal =
+      "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.";
+    const planned = planParamRepair(400, capRefusal, { max_tokens: 100 });
+    check(
+      "a refused max_tokens is planned as a rename to max_completion_tokens",
+      planned?.how === "rename" && planned.field === "max_tokens" && planned.to === "max_completion_tokens",
+      JSON.stringify(planned)
+    );
+    // The source must be on the body, or nothing is planned.
+    check("a body without max_tokens is not renamed", planParamRepair(400, capRefusal, { messages: [] }) === null);
+    // The per-model cap ("limited to 32768") names only the long form and is a
+    // ceiling, not a spelling — `looksLikeContextLimit`'s case, never a rename.
+    check(
+      "a per-model cap message is not mistaken for a rename",
+      planParamRepair(400, "payload validation: max_completion_tokens is limited to 32768 for this model", {
+        max_tokens: 40000,
+      }) === null
+    );
+    // A range complaint about the old name is the caller's mistake, not a rename.
+    check(
+      "a max_tokens range complaint is not renamed",
+      planParamRepair(400, "max_tokens must be between 1 and 4096", { max_tokens: 9000 }) === null
+    );
+
+    const renamed: any = { model: "m", max_tokens: 100 };
+    applyParamRepair(renamed, { field: "max_tokens", how: "rename", to: "max_completion_tokens", reason: "" });
+    check(
+      "the cap value moves to max_completion_tokens",
+      renamed.max_completion_tokens === 100 && renamed.max_tokens === undefined,
+      JSON.stringify(renamed)
+    );
+    // The json-schema code below `applyParamRepair`'s rename branch must not run.
+    check("a rename does not inject response_format", renamed.response_format === undefined, JSON.stringify(renamed));
+
+    const callerWins: any = { max_tokens: 100, max_completion_tokens: 200 };
+    applyParamRepair(callerWins, { field: "max_tokens", how: "rename", to: "max_completion_tokens", reason: "" });
+    check(
+      "the caller's own max_completion_tokens wins over the renamed max_tokens",
+      callerWins.max_completion_tokens === 200 && callerWins.max_tokens === undefined,
+      JSON.stringify(callerWins)
+    );
+
+    // A Gemini body keeps its cap inside generationConfig — nothing top-level
+    // is invented by a rename there.
+    const gemCap: any = { generationConfig: { maxOutputTokens: 100 } };
+    applyParamRepair(gemCap, { field: "max_tokens", how: "rename", to: "max_completion_tokens", reason: "" });
+    check(
+      "a Gemini body gains no top-level max_completion_tokens from a rename",
+      gemCap.max_completion_tokens === undefined && gemCap.generationConfig.maxOutputTokens === 100,
+      JSON.stringify(gemCap)
+    );
+
+    /**
+     * End to end: the retry is inside the attempt (attempts stays 1), the body
+     * that actually shipped carried the new name, and the verdict is remembered
+     * so the second request pays no 400.
+     */
+    mode = "ok";
+    const capConn = createConnection({
+      provider: "groq", label: "max-tokens-renamed", authType: "apikey", credentials: { apiKey: "cap-key" },
+      priority: 0, models: [{ id: "model-max-tokens-renamed", name: "C" }],
+    });
+    made.push(capConn.id);
+    const capTargets = [
+      { provider: "groq", model: "model-max-tokens-renamed", connection: capConn, proxy: null },
+    ];
+    const capBody = {
+      model: "model-max-tokens-renamed",
+      messages: [{ role: "user", content: "hi" }],
+      max_tokens: 256,
+    };
+
+    hits.length = 0;
+    askedModels.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    let capResult = await executeFallback(capTargets, capBody);
+    check("a refused max_tokens is retried, not failed", capResult.response.status === 200, `status=${capResult.response.status}`);
+    check("...inside the same attempt", capResult.attempts === 1, `attempts=${capResult.attempts}`);
+    const repairedSend = seenBodies.at(-1);
+    check(
+      "the retried body carried max_completion_tokens, not max_tokens",
+      repairedSend?.max_completion_tokens === 256 && repairedSend?.max_tokens === undefined,
+      JSON.stringify(repairedSend)
+    );
+
+    hits.length = 0;
+    askedModels.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    capResult = await executeFallback(capTargets, capBody);
+    check("the next request omits it without a wasted 400", capResult.response.status === 200 && hits.length === 1, `status=${capResult.response.status} calls=${hits.length}`);
+    check(
+      "...and ships max_completion_tokens from the remembered verdict",
+      seenBodies.at(-1)?.max_completion_tokens === 256 && seenBodies.at(-1)?.max_tokens === undefined,
+      JSON.stringify(seenBodies.at(-1))
+    );
+
+    const capRow = getUsageLogs(1)[0];
+    check(
+      "a renamed parameter is named in the usage row",
+      /'max_tokens'/.test(capRow?.error ?? "") && /max_completion_tokens/.test(capRow?.error ?? "") && /refused/.test(capRow?.error ?? ""),
+      String(capRow?.error)
+    );
+
+    /**
+     * The same on a stream: the retry happens on the raw upstream response,
+     * before any SSE body is handed to the client, so a streaming caller is
+     * recovered just as a non-streaming one is.
+     */
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    const capStream = await executeFallback(capTargets, { ...capBody, stream: true });
+    check("a streaming request with the refused cap is recovered", capStream.response.status === 200, `status=${capStream.response.status}`);
+    await capStream.response.text();
+    check(
+      "the streaming retry shipped the renamed field",
+      seenBodies.at(-1)?.max_completion_tokens === 256 && seenBodies.at(-1)?.max_tokens === undefined,
+      JSON.stringify(seenBodies.at(-1))
+    );
+
+    /**
+     * A rename is only remembered once its retry has actually served a request.
+     * If the new spelling is refused too, the verdict must NOT be kept — else
+     * every later request would ship a body that always fails.
+     */
+    const poisonConn = createConnection({
+      provider: "groq", label: "max-tokens-poisoned", authType: "apikey", credentials: { apiKey: "poison-key" },
+      priority: 0, models: [{ id: "model-max-tokens-poisoned", name: "P" }],
+    });
+    made.push(poisonConn.id);
+    const poisonTargets = [
+      { provider: "groq", model: "model-max-tokens-poisoned", connection: poisonConn, proxy: null },
+    ];
+    const poisonBody = { model: "model-max-tokens-poisoned", messages: [{ role: "user", content: "hi" }], max_tokens: 256 };
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    let poisonResult = await executeFallback(poisonTargets, poisonBody);
+    check("a rename whose retry fails is not served", poisonResult.response.status === 400, `status=${poisonResult.response.status}`);
+
+    hits.length = 0;
+    seenBodies.length = 0;
+    clearUsageLogs();
+    poisonResult = await executeFallback(poisonTargets, poisonBody);
+    check(
+      "an unproven rename is not remembered — the next request still sends max_tokens",
+      seenBodies[0]?.max_tokens === 256 && seenBodies[0]?.max_completion_tokens === undefined,
+      JSON.stringify(seenBodies[0])
     );
 
     resetParamRepairs();

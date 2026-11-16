@@ -43,7 +43,9 @@
  *
  *  - `model`, `messages`/`input`, `stream`: the request itself.
  *  - `max_tokens`/`max_output_tokens`: dropping it changes how much of the
- *    answer survives, and Anthropic requires it.
+ *    answer survives, and Anthropic requires it. When an endpoint refuses it
+ *    under *one name but accepts another*, it is renamed rather than dropped —
+ *    see `RENAMABLE` and the `rename` repair kind.
  *  - `tools`/`tool_choice`: dropping them silently turns a tool-calling client
  *    into a chat client, and the failure that follows is far harder to read
  *    than the 400 it replaced.
@@ -177,21 +179,47 @@ export type ParamRepair = {
   /** The outbound field to act on — `temperature`, `response_format`, ... */
   field: string;
   /**
-   * `drop` omits the field. `json-schema` rewrites a `json_object` request into
-   * the schema form the endpoint says it requires, because omitting it would
-   * drop the caller's request for JSON output. `json-schema-detail` keeps the
-   * caller's own schema and only supplies the members its validator insists on
-   * — a different failure with a different fix: the form was right, the detail
-   * was incomplete.
+   * `drop` omits the field. `rename` moves its *value* to another spelling the
+   * endpoint names (`max_tokens` → `max_completion_tokens`) — dropping instead
+   * would silently change how much of the answer survives, so the cap is kept,
+   * just under the name this model accepts. `json-schema` rewrites a
+   * `json_object` request into the schema form the endpoint says it requires,
+   * because omitting it would drop the caller's request for JSON output.
+   * `json-schema-detail` keeps the caller's own schema and only supplies the
+   * members its validator insists on — a different failure with a different fix:
+   * the form was right, the detail was incomplete.
    */
-  how: "drop" | "json-schema" | "json-schema-detail";
+  how: "drop" | "rename" | "json-schema" | "json-schema-detail";
+  /** For `rename`, the spelling the upstream asked for. Unused by the others. */
+  to?: string;
   /** The upstream's own words, kept so the log says why this happened. */
   reason: string;
 };
 
-/** Whether `text` names `field` as a whole token, not as part of a longer word. */
+/**
+ * A field this router can re-spell when an endpoint refuses the old name.
+ *
+ * One entry, not a per-model table: the replacement is chosen by the *upstream's
+ * own words* (see `planParamRepair`), so brouter never guesses by model id. GPT-5
+ * and the o-series reasoning models reject the legacy `max_tokens` cap and accept
+ * only `max_completion_tokens`; most SDKs and agent CLIs still send `max_tokens`
+ * on every call, which made such a model unusable through the router.
+ */
+const RENAMABLE: Record<string, string> = {
+  max_tokens: "max_completion_tokens",
+};
+
+/**
+ * Whether `text` names `field` as a whole token, not as part of a longer word.
+ *
+ * Lowercased so a provider that writes `Max_Completion_Tokens` still matches the
+ * lowercase name brouter looks for; every field name passed here is lowercase,
+ * so this only widens what is recognised.
+ */
 function names(text: string, field: string): boolean {
-  return new RegExp(`(^|[^\\w.])${field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w]|$)`).test(text);
+  return new RegExp(`(^|[^\\w.])${field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w]|$)`).test(
+    text.toLowerCase()
+  );
 }
 
 /** The OpenAI-documented members a `json_schema` entry carries, and that validators commonly require. */
@@ -300,6 +328,27 @@ export function planParamRepair(status: number, errorText: string, body: any): P
   if (!REFUSAL.test(text)) return null;
   if (VALUE_ERROR.test(text)) return null;
 
+  /**
+   * A field the endpoint refuses under one name and accepts under another.
+   *
+   * Placed inside the refusal guards on purpose: the per-model cap message
+   * ("max_completion_tokens is limited to 32768") contains no refusal wording,
+   * so it has already returned above and can never be mistaken for a rename —
+   * that is a ceiling, not a spelling, and is `looksLikeContextLimit`'s case.
+   *
+   * Both names must appear in the error. The endpoint naming the replacement is
+   * what makes the rewrite ours to perform; a message that only names the old
+   * field says nothing about what to put in its place. `names` cannot confuse the
+   * two: `max_tokens` is not a substring of `max_completion_tokens`, and the
+   * regex demands a non-word character before a match, so neither name matches
+   * inside the other.
+   */
+  for (const [from, to] of Object.entries(RENAMABLE)) {
+    if (body[from] === undefined) continue;
+    if (!names(text, from) || !names(text, to)) continue;
+    return { field: from, how: "rename", to, reason: text.slice(0, 300) };
+  }
+
   for (const field of DROPPABLE) {
     if (!hasField(body, field)) continue;
     if (!names(text, field)) continue;
@@ -320,6 +369,23 @@ export function planParamRepair(status: number, errorText: string, body: any): P
  * the remembered field name from one dialect still works on the other.
  */
 export function applyParamRepair(body: any, repair: ParamRepair): void {
+  if (repair.how === "rename") {
+    /**
+     * Top level only, and it must return here: the json-schema code below writes
+     * `body.response_format` unconditionally, so a rename that fell through
+     * would inject a spurious `response_format` onto a chat body.
+     *
+     * A rename has no dialect-nested spelling — on a Gemini body the cap lives at
+     * `generationConfig.maxOutputTokens`, where `body.max_tokens` is absent, so
+     * this is a harmless no-op there.
+     */
+    if (!repair.to || body[repair.field] === undefined) return;
+    // The caller's own value under the new name wins; only fill it if absent.
+    if (body[repair.to] === undefined) body[repair.to] = body[repair.field];
+    delete body[repair.field];
+    return;
+  }
+
   if (repair.how === "drop") {
     const names = repair.field === "stop" || repair.field === "stop_sequences"
       ? ["stop", "stop_sequences"]
@@ -376,6 +442,27 @@ export function applyParamRepair(body: any, repair: ParamRepair): void {
   };
   if (wireFormat) wireFormat.parent[wireFormat.key] = replacement;
   else body.response_format = replacement;
+}
+
+/**
+ * One phrasing of what a repair did, for both the console and the usage row.
+ *
+ * Kept in one place so the two call sites that used to spell it out separately
+ * (`applyRememberedRepairs` and the retry in `executeFallback`) cannot drift —
+ * a rename described as an omission reads as "this endpoint dropped your cap",
+ * which is the opposite of what happened.
+ */
+export function describeRepair(repair: ParamRepair): string {
+  switch (repair.how) {
+    case "drop":
+      return `omitted '${repair.field}'`;
+    case "rename":
+      return `renamed '${repair.field}' to '${repair.to}'`;
+    case "json-schema":
+      return `rewrote '${repair.field}' into the json_schema form`;
+    case "json-schema-detail":
+      return `completed '${repair.field}.json_schema'`;
+  }
 }
 
 // ────────────────────────────────────────────────────────────────────────────────
@@ -459,15 +546,17 @@ export function rememberParamRepair(
 /**
  * Apply every verdict known for this endpoint + model to `body`.
  *
- * Returns the field names that were removed or rewritten, so the caller can say
- * so in the log — a request silently missing a parameter the operator set is
- * the kind of thing that takes an hour to explain otherwise.
+ * Returns the repairs that took effect, so the caller can say in the log what
+ * changed — a request silently missing (or re-spelled) a parameter the operator
+ * set is the kind of thing that takes an hour to explain otherwise. The repair
+ * object, not just the field name, is returned because a rename and an omission
+ * describe themselves differently (see {@link describeRepair}).
  */
 export function applyRememberedRepairs(
   body: any,
   endpoint: { provider: string; baseUrl: string },
   model: string
-): string[] {
+): ParamRepair[] {
   if (!body || typeof body !== "object" || repairs.size === 0) return [];
 
   /**
@@ -489,7 +578,7 @@ export function applyRememberedRepairs(
    * `gpt-4o`, because the next character after `4` is `"` here and `o` there.
    */
   const prefix = JSON.stringify([endpoint.provider, endpoint.baseUrl || "", model]).slice(0, -1);
-  const applied: string[] = [];
+  const applied: ParamRepair[] = [];
 
   for (const [key, entry] of repairs) {
     if (!key.startsWith(prefix)) continue;
@@ -505,6 +594,9 @@ export function applyRememberedRepairs(
      */
     const present = (() => {
       if (entry.repair.how === "drop") return hasField(body, entry.repair.field);
+      // A rename acts only on a top-level field that is still there; once the
+      // body already carries the new name it has nothing left to do.
+      if (entry.repair.how === "rename") return body[entry.repair.field] !== undefined;
       const wire = readField(body, "response_format");
       const emitted = wire ? wire.parent[wire.key] : body.response_format;
       if (entry.repair.how === "json-schema") return emitted?.type === "json_object";
@@ -519,7 +611,7 @@ export function applyRememberedRepairs(
     if (!present) continue;
 
     applyParamRepair(body, entry.repair);
-    applied.push(entry.repair.field);
+    applied.push(entry.repair);
 
     if (!announced.has(key)) {
       announced.set(key, true);
@@ -528,14 +620,8 @@ export function applyRememberedRepairs(
         if (oldest.done) break;
         announced.delete(oldest.value);
       }
-      const what =
-        entry.repair.how === "json-schema"
-          ? `rewriting '${entry.repair.field}' into the json_schema form`
-          : entry.repair.how === "json-schema-detail"
-            ? `completing '${entry.repair.field}.json_schema'`
-            : `omitting '${entry.repair.field}'`;
       console.warn(
-        `[param-repair] ${model} on ${endpoint.provider}: ${what} — this endpoint refused it: ${entry.repair.reason}`
+        `[param-repair] ${model} on ${endpoint.provider}: ${describeRepair(entry.repair)} — this endpoint refused it: ${entry.repair.reason}`
       );
     }
   }
