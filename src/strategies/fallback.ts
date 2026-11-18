@@ -21,6 +21,7 @@ import { updateConnection, logUsage, recordConnectionResult, getConnectionById }
 import { beginLiveRequest, finishLiveRequest } from "../store/liveTraffic.js";
 import { ensureFreshConnection, OAuthRefreshError } from "../oauth/refresh.js";
 import { getSettings } from "../settings.js";
+import { estimateInputTokens } from "../net/promptDelta.js";
 import { conversationKey, preferAffineGroups, rememberAffine, forgetAffine } from "./affinity.js";
 import {
   demoteExhausted,
@@ -102,6 +103,34 @@ function inferScope(targets: ResolvedTarget[]): FallbackScope {
   return targets.every((t) => t.provider === first.provider && t.model === first.model)
     ? "same-model"
     : "distinct-models";
+}
+
+/**
+ * Move members whose context window is known to be too small to the back.
+ *
+ * Only members with a known `contextWindow` smaller than the request are moved;
+ * every other member keeps its position, and relative order is preserved within
+ * both groups. Members with no window (null/absent) stay put — an unknown window
+ * is "do not touch", never "assume small". Exported for tests.
+ */
+export function orderByContextFit(
+  targets: ResolvedTarget[],
+  inputTokens: number
+): ResolvedTarget[] {
+  if (targets.length < 2 || inputTokens <= 0) return targets;
+  const fits: ResolvedTarget[] = [];
+  const tooSmall: ResolvedTarget[] = [];
+  for (const target of targets) {
+    const window = target.contextWindow;
+    if (typeof window === "number" && window > 0 && window < inputTokens) {
+      tooSmall.push(target);
+    } else {
+      fits.push(target);
+    }
+  }
+  // Nothing to reorder when every member fits (or none is known to be small).
+  if (tooSmall.length === 0) return targets;
+  return [...fits, ...tooSmall];
 }
 
 /**
@@ -212,7 +241,15 @@ export async function executeFallback(
   // after affinity (which only reorders *within* a member's own group) so the
   // two never fight, and never removing anything: if every member is demoted the
   // chain still runs, just in a different order.
-  const ordered = demoteExhausted(affineOrdered, combo, settings.passExhaustedTtlSeconds * 1000);
+  const demoted = demoteExhausted(affineOrdered, combo, settings.passExhaustedTtlSeconds * 1000);
+  // Context-aware routing: a member whose window is known to be too small for
+  // this request goes to the back, so a larger model answers first instead of a
+  // doomed round-trip. Runs last so affinity and pass-demotion keep their slots;
+  // a member with no known window is never moved, so this can only miss, never
+  // mis-route. See `orderByContextFit`.
+  const ordered = settings.contextAwareRouting
+    ? orderByContextFit(demoted, estimateInputTokens(body))
+    : demoted;
 
   for (let i = 0; i < ordered.length; i++) {
     const target = ordered[i];
@@ -281,6 +318,29 @@ export async function executeFallback(
         ok: ok || opts?.blameUpstream === false,
         latencyMs,
       });
+      /**
+       * Auto-cooldown: park a connection that keeps failing *upstream*.
+       *
+       * `classifyError` already hands a failing attempt a short cooldown, but a
+       * flaky account returns the moment it lapses and burns another fallback
+       * slot — every cycle. Once it has failed `autoCooldownThreshold` times in a
+       * row it is parked for `autoCooldownMs`, so the healthier accounts serve
+       * while it recovers. The success path clears `cooldownUntil` separately, so
+       * a parked account that answers again is let back in immediately.
+       *
+       * Only real upstream faults count: a client error (400/404/422, marked
+       * `blameUpstream: false`) is the request's fault, not the connection's.
+       */
+      const isUpstreamFault = !ok && opts?.blameUpstream !== false;
+      if (isUpstreamFault && settings.autoCooldownThreshold > 0) {
+        // recordConnectionResult just incremented the streak, so read it fresh.
+        const fresh = getConnectionById(target.connection.id);
+        if (fresh && fresh.stats.consecutiveFailures >= settings.autoCooldownThreshold) {
+          updateConnection(fresh.id, {
+            cooldownUntil: calculateCooldownUntil(settings.autoCooldownMs),
+          });
+        }
+      }
       // Settle the live pulse so the view shows this attempt as finished.
       finishLiveRequest(liveSeq, {
         status,

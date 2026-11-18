@@ -184,6 +184,33 @@ check(
   catalog.every((c: any) => c.rpmLimit === null && c.tpmLimit === null),
   JSON.stringify(catalog.map((c: any) => [c.comboName, c.rpmLimit, c.tpmLimit]))
 );
+/**
+ * Best-value scoring is published on every card. A combo that has never served
+ * traffic has no success rate, so its `valueScore` must be null (never a guess)
+ * and it must never be crowned "best value" — the badge only lands on a healthy,
+ * scorable entry.
+ */
+check(
+  "valueScore is present on every card",
+  catalog.every((c: any) => "valueScore" in c && typeof c.bestValue === "boolean"),
+  JSON.stringify(catalog.map((c: any) => [c.comboName, c.valueScore, c.bestValue]))
+);
+check(
+  "a never-used combo has no value score and is not best value",
+  catalog.every((c: any) => c.status !== "healthy" || c.valueScore === null) &&
+    !catalog.some((c: any) => c.bestValue),
+  JSON.stringify(catalog.map((c: any) => [c.comboName, c.status, c.valueScore, c.bestValue]))
+);
+
+// Give paidcombo a clean serving record so it becomes healthy and scorable; a
+// priced model with a good success rate should then be crowned the best value.
+{
+  repos.recordComboResult("paidcombo", { ok: true, latencyMs: 500 });
+  const scored = await (await portalReq("/catalog", {}, userToken)).json();
+  const paid = scored.find((c: any) => c.comboName === "paidcombo");
+  check("a healthy priced combo earns a value score", typeof paid?.valueScore === "number", String(paid?.valueScore));
+  check("the healthy priced combo is crowned best value", paid?.bestValue === true, String(paid?.bestValue));
+}
 
 // ── Active-time budget: publish with a budget, then spend it ──────────────────
 {

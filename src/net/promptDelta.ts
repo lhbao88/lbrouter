@@ -206,3 +206,24 @@ export function estimateNewTokens(apiKeyId: string | null, body: any, now = Date
 export function resetPromptDeltaCache(): void {
   store.clear();
 }
+
+/**
+ * The request's whole input size in tokens — not the "new" part, but everything
+ * the upstream would have to load into its context window.
+ *
+ * `estimateNewTokens` deliberately measures only the prefix delta, because that
+ * is what a TPM ceiling should charge. Context-aware routing is the opposite
+ * question: "will this model's window hold the whole prompt?", so it sums every
+ * block rather than the part past the cached prefix.
+ */
+export function estimateInputTokens(body: any): number {
+  let blocks: string[];
+  try {
+    blocks = blocksOf(body);
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const block of blocks) total += tokensOf(block);
+  return total;
+}

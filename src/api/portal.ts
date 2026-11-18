@@ -86,6 +86,7 @@ import {
 import type { ApiKeyPolicy } from "../store/repos.js";
 import type { UsageLogFilter } from "../store/userRepos.js";
 import { routeRequest } from "./v1.js";
+import { computeValueScore } from "../services/valueScore.js";
 import type { ApiKey, OAuthProviderId, User } from "../types.js";
 
 type Vars = { Variables: { user: User } };
@@ -875,8 +876,40 @@ portal.get("/catalog", (c) => {
       activity: act
         ? { ticks: act.ticks, successRate: act.successRate, avgLatencyMs: act.avgLatencyMs, tps: act.tps }
         : null,
+      /**
+       * A "value for money" figure and, for one card, the "best value" badge.
+       *
+       * `valueScore` is null when the combo has not served traffic (no success
+       * rate) or has no price — the UI then omits the figure rather than showing
+       * a guess. `bestValue` is assigned to exactly one card, the highest
+       * *non-null* score among healthy entries, so the badge never lands on an
+       * unpriced, unused or failing model. See `src/services/valueScore.ts`.
+       */
+      valueScore: computeValueScore({
+        successRate,
+        avgLatencyMs: act?.avgLatencyMs ?? stats?.avgLatencyMs ?? 0,
+        priceInputPerMTokensMicros: e.priceInputPerMTokensMicros,
+        priceOutputPerMTokensMicros: e.priceOutputPerMTokensMicros,
+      }),
+      bestValue: false,
     };
   });
+
+  // Crown the one healthy, scorable entry with the highest value score. Doing it
+  // here, after every entry has a score, means "best" is relative to the whole
+  // list — not per card — and ties go to the first in catalogue order.
+  let best: { comboName: string; score: number } | null = null;
+  for (const entry of entries) {
+    if (entry.status !== "healthy" || entry.valueScore === null) continue;
+    if (!best || entry.valueScore > best.score) {
+      best = { comboName: entry.comboName, score: entry.valueScore };
+    }
+  }
+  if (best) {
+    const winner = entries.find((entry) => entry.comboName === best!.comboName);
+    if (winner) winner.bestValue = true;
+  }
+
   return c.json(entries);
 });
 

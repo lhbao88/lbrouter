@@ -51,6 +51,8 @@ const SCRIPTS = [
   "verify-ratelimit",
   "verify-clientip",
   "verify-promptdelta",
+  "verify-context",
+  "verify-autocooldown",
   "verify-redact",
   "verify-signup-guard",
 ];

@@ -387,6 +387,7 @@
     "All free models draw from this same allowance. Paid models are billed to your credit instead.": "所有免费模型都从这一份额度中扣除。付费模型则从你的余额中计费。",
     "Model id": "模型 ID",
     "Try it": "试一试",
+    "Best value": "最佳性价比",
     "Copy the id to use in a request": "复制 ID 以在请求中使用",
     "Billing default — the operator has not set this cache price.":
       "计费默认值——运营者尚未设置此缓存价格。",
@@ -1688,6 +1689,7 @@
     "All free models draw from this same allowance. Paid models are billed to your credit instead.": "Mọi mô hình miễn phí đều trừ vào cùng một hạn mức này. Mô hình trả phí được tính vào số dư của bạn.",
     "Model id": "ID mô hình",
     "Try it": "Thử ngay",
+    "Best value": "Giá trị tốt nhất",
     "Copy the id to use in a request": "Sao chép ID để dùng trong yêu cầu",
     "Billing default — the operator has not set this cache price.":
       "Mặc định tính phí — người vận hành chưa đặt giá bộ đệm này.",
