@@ -100,6 +100,36 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "General",
   },
   {
+    key: "autoCooldownThreshold",
+    label: "Auto-cooldown failures",
+    help: "How many consecutive upstream failures (5xx, timeouts, rate limits — not client errors) a connection may rack up before it is parked out of rotation for the duration below. 0 disables auto-cooldown; 3 means the fourth failure in a row parks the account.",
+    type: "number",
+    default: 3,
+    min: 0,
+    max: 20,
+    unit: "failures",
+    group: "General",
+  },
+  {
+    key: "autoCooldownMs",
+    label: "Auto-cooldown duration",
+    help: "How long a connection parked by the auto-cooldown threshold stays out of rotation. A flaky account returns by itself when this lapses, so no manual intervention is needed. Ignored when the failure threshold is 0.",
+    type: "number",
+    default: 300_000,
+    min: 1_000,
+    max: 3_600_000,
+    unit: "ms",
+    group: "General",
+  },
+  {
+    key: "contextAwareRouting",
+    label: "Context-aware routing",
+    help: "When a combo member's context window is known and the request is longer than it, move that member to the back of the chain so a larger model answers first instead of burning a failed round-trip. A member whose window is unknown is never moved.",
+    type: "boolean",
+    default: true,
+    group: "General",
+  },
+  {
     key: "usageRetentionDays",
     label: "Usage log retention",
     help: "Older request logs are deleted automatically. 0 keeps everything, which grows the database without bound.",
@@ -767,6 +797,9 @@ export interface Settings {
   streamTimeoutMs: number;
   balanceMode: BalanceMode;
   maxFailurePenalty: number;
+  autoCooldownThreshold: number;
+  autoCooldownMs: number;
+  contextAwareRouting: boolean;
   usageRetentionDays: number;
   promptCacheAuto: boolean;
   promptCacheTtl: "short" | "long";
@@ -939,6 +972,9 @@ export function getSettings(): Settings {
     streamTimeoutMs: readNumber("streamTimeoutMs"),
     balanceMode: readSelect("balanceMode") as BalanceMode,
     maxFailurePenalty: readNumber("maxFailurePenalty"),
+    autoCooldownThreshold: readNumber("autoCooldownThreshold"),
+    autoCooldownMs: readNumber("autoCooldownMs"),
+    contextAwareRouting: readBoolean("contextAwareRouting"),
     usageRetentionDays: readNumber("usageRetentionDays"),
     promptCacheAuto: readBoolean("promptCacheAuto"),
     promptCacheTtl: readSelect("promptCacheTtl") === "long" ? "long" : "short",

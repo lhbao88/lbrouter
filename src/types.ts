@@ -186,6 +186,15 @@ export interface ModelInfo {
   enabled?: boolean;
   /** Verdict from the last time this single model was tested. */
   lastTest?: ModelTestResult;
+  /**
+   * Context window (input tokens) this model accepts, when known.
+   *
+   * Null/absent means "unknown", which routing treats as "do not touch" — a
+   * model whose window was never discovered is never reordered for fear of
+   * breaking a combo that worked before the field existed. See
+   * `src/strategies/contextWindow.ts`.
+   */
+  contextWindow?: number | null;
 }
 
 export interface ProviderTransport {
@@ -1063,6 +1072,12 @@ export interface ResolvedTarget {
    * failed; absent for registry aliases, where the two already agree.
    */
   address?: string;
+  /**
+   * Context window (input tokens) for this target's model, when known. Null/
+   * absent means unknown; used only by context-aware routing to move a member
+   * that cannot fit the request to the back of the chain.
+   */
+  contextWindow?: number | null;
 }
 
 // ────────────────────────────────────────────────────────────────────────────────

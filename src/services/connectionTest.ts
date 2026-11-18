@@ -573,9 +573,14 @@ function normaliseModelList(payload: any): ModelInfo[] {
     if (seen.has(id)) continue;
     seen.add(id);
 
+    // A catalogue that carries a context window is the authoritative number;
+    // context-aware routing uses it to keep a too-long request off a small model.
+    const window = contextWindowOf(item);
+
     models.push({
       id,
       name: (typeof item === "object" && (item.display_name || item.displayName)) || id,
+      ...(window !== null ? { contextWindow: window } : {}),
     });
   }
 
@@ -601,4 +606,18 @@ function modelIdOf(item: any): string | undefined {
   const candidates = [item.id, item.name, item.model, item.slug]
     .filter((value): value is string => typeof value === "string" && value.length > 0);
   return candidates.find((value) => value.includes("/")) ?? candidates[0];
+}
+
+/**
+ * The context window a catalogue row advertises, if any.
+ *
+ * Providers name this field in several ways (`contextWindow`, `context_window`,
+ * `maxInputTokens`, `maxContextTokens`). Only a positive integer is accepted;
+ * anything else yields null so a malformed value can never reorder a member.
+ */
+function contextWindowOf(item: any): number | null {
+  if (!item || typeof item !== "object") return null;
+  const value = item.contextWindow ?? item.context_window ?? item.maxInputTokens ?? item.maxContextTokens;
+  const num = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  return Number.isFinite(num) && num > 0 ? Math.round(num) : null;
 }

@@ -169,7 +169,14 @@ export class GrokCliExecutor extends BaseExecutor {
       const id = entry?.id ?? entry?.model;
       if (typeof id !== "string" || !id || seen.has(id)) continue;
       seen.add(id);
-      models.push({ id, name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : id });
+      // The catalogue carries a context window the curated list cannot; keep it
+      // so context-aware routing can steer a long request to a larger model.
+      const window = Number(entry?.context_window ?? entry?.contextWindow ?? entry?.maxInputTokens);
+      models.push({
+        id,
+        name: typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : id,
+        ...(Number.isFinite(window) && window > 0 ? { contextWindow: Math.round(window) } : {}),
+      });
     }
 
     // Nothing at all is a broken catalogue rather than an account with no models;

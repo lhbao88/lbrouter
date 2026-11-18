@@ -7,6 +7,8 @@ import { resolveProxyConfig } from "../net/resolveProxy.js";
 import { getProxyById } from "../store/repos.js";
 import { servesModel } from "../services/models.js";
 import { prefixFor } from "../providers/prefix.js";
+import { resolveContextWindow } from "./contextWindow.js";
+import { isInCooldown } from "./errors.js";
 
 /**
  * A model string the caller got wrong, as distinct from something broken here.
@@ -96,6 +98,12 @@ function buildTarget(
     connection,
     proxy,
     weight: connection.weight,
+    // The window the connection's own catalogue advertised wins; otherwise the
+    // curated table fills in. Null = unknown = "never reorder this member".
+    contextWindow: resolveContextWindow(
+      modelId,
+      connection.models.find((m) => m.id === modelId)?.contextWindow
+    ),
   };
 }
 
@@ -109,6 +117,23 @@ function buildTarget(
  */
 function connectionsByPrefix(prefix: string): Connection[] {
   return getAllConnections().filter((conn) => prefixFor(conn) === prefix);
+}
+
+/**
+ * Prefer connections outside cooldown, but fall back to the cooled ones when
+ * every candidate is cooling.
+ *
+ * Cooldown is a rest, not a deletion: a parked account should sit out a request
+ * while a healthy key can serve it, yet a model whose *only* key is briefly
+ * cooling must still be attempted — refusing it as "no healthy connection" (or
+ * a 404) turns a ten-second rest into a wrong, permanent-looking answer. So the
+ * cooled connections are kept and only pushed behind the healthy ones.
+ */
+function preferNotCooling(connections: Connection[]): Connection[] {
+  const healthy = connections.filter((conn) => !isInCooldown(conn.cooldownUntil));
+  if (healthy.length === 0) return connections;
+  const cooling = connections.filter((conn) => isInCooldown(conn.cooldownUntil));
+  return [...healthy, ...cooling];
 }
 
 /**
@@ -189,6 +214,9 @@ export function resolveDirectAll(
      * registry provider's, rather than always in raw priority order.
      */
     const ordered = orderPool(usable, mode, `prefix:${providerAlias}`);
+    // Cooldown demotion is the last word: a parked key sits behind the healthy
+    // ones, but is still returned as a last resort (see `preferNotCooling`).
+    const usableOrdered = preferNotCooling(ordered);
     /**
      * Addressed as the caller wrote it, not as the registry spells it.
      *
@@ -197,7 +225,7 @@ export function resolveDirectAll(
      * caller never typed it anyway. `providerAlias` here is the endpoint's own
      * prefix, which is exactly the address they used.
      */
-    return ordered.map((conn) => ({
+    return usableOrdered.map((conn) => ({
       ...buildTarget(conn.provider, modelId, conn),
       address: `${providerAlias}/${modelId}`,
     }));
@@ -219,10 +247,13 @@ export function resolveDirectAll(
   const prefixConns = connectionsByPrefix(providerAlias).filter(
     (conn) => conn.provider !== entry.id
   );
+  // A connection in cooldown is demoted, not dropped: it is skipped while a
+  // healthy alternative exists, but kept as a last resort so the sole key of a
+  // model still answers instead of vanishing into a 404. See `preferNotCooling`.
   const candidates = [...registryConns, ...prefixConns];
 
   const ordered = orderPool(candidates, mode, entry.id);
-  return selectByModel(ordered, modelId).map((conn) => {
+  return preferNotCooling(selectByModel(ordered, modelId)).map((conn) => {
     /**
      * A compatible endpoint carries the registry id `custom`, so a target built
      * from it would log `custom/<model>` and merge every gateway into one Usage

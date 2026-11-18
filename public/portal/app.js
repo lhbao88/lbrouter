@@ -2041,6 +2041,7 @@ async function renderCatalog(target) {
       <div class="card">
         <div class="card-row">
           <h3>${esc(c.title || c.comboName)}</h3>
+          ${c.bestValue ? `<span class="pill best-value">Best value</span>` : ""}
           <span class="pill ${c.access}">${c.access}</span>
         </div>
         ${c.description ? `<p class="muted" style="margin:.6rem 0 0">${esc(c.description)}</p>` : ""}
@@ -2085,6 +2086,7 @@ async function renderCatalog(target) {
 
         <div class="catalog-foot">
           ${statusPill(c.status)}
+          ${c.valueScore != null ? `<span class="value-score" title="Value for money">${c.valueScore}/100 value</span>` : ""}
           <button class="btn btn-sm" onclick="tryModel('${esc(c.comboName)}')">Try it</button>
         </div>
         ${activityStrip(c.activity)}

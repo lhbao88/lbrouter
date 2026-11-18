@@ -1648,6 +1648,10 @@ a, .linklike {
 .pill.free { color: var(--signal); border-color: rgba(53,224,216,0.35); }
 .pill.paid { color: var(--violet); border-color: rgba(124,107,255,0.4); }
 .pill.off { color: var(--text-faint); }
+.pill.best-value { color: var(--amber); border-color: rgba(245,181,68,0.5); background: rgba(245,181,68,0.08); }
+
+/* The "value for money" figure beside a card's status. */
+.value-score { font-size: 12px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
 
 .chip {
   display: inline-flex; align-items: center; gap: 0.35rem;

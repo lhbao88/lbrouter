@@ -336,6 +336,11 @@ function catalogue(payload: AvailableModels): ModelInfo[] {
     if (internal.has(id) || /^(chat|tab)_/.test(id)) continue;
 
     const model: ModelInfo = { id, name: entry?.displayName?.trim() || id };
+    // The catalogue's `maxTokens` is the input context window; keep it so
+    // context-aware routing can steer a long request to a larger model.
+    if (typeof entry?.maxTokens === "number" && entry.maxTokens > 0) {
+      model.contextWindow = entry.maxTokens;
+    }
     if (unusable.has(id)) model.enabled = false;
     models.push(model);
   }
