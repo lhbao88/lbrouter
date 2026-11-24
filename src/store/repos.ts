@@ -266,6 +266,41 @@ export function updateProxy(id: string, data: Partial<Proxy>): Proxy | null {
   return { ...updated, lastError };
 }
 
+/**
+ * Record that traffic through a proxy just failed at the transport level.
+ *
+ * The Test button is a snapshot taken when someone pressed it; the state that
+ * matters is what real traffic is finding now. A proxy whose egress check passed
+ * a week ago kept its green "Working" badge through a run of failed requests,
+ * which is precisely how a failing proxy came to look like a working one. Only
+ * transport-level failures are written (see `noteProxyFailure` in proxyFetch):
+ * a 401 or a 402 from the upstream says nothing about the proxy.
+ *
+ * Matching is by URL because that is all the request path still knows; several
+ * proxy rows may legitimately share one.
+ */
+export function recordProxyFailure(
+  proxyUrl: string,
+  error: string,
+  outcome: "fail" | "ok" = "fail"
+): void {
+  for (const proxy of getAllProxies()) {
+    if (proxy.url !== proxyUrl) continue;
+    // Nothing left to clear.
+    if (outcome === "ok" && proxy.testStatus === "ok" && proxy.lastError === null) continue;
+    updateProxy(
+      proxy.id,
+      outcome === "ok"
+        ? { testStatus: "ok", lastError: null }
+        : {
+            testStatus: "fail",
+            lastTestedAt: new Date().toISOString(),
+            lastError: error.slice(0, 400),
+          }
+    );
+  }
+}
+
 export function deleteProxy(id: string): boolean {
   const db = getDb();
 

@@ -19,7 +19,10 @@ strategies.
   of one provider share traffic (per-account priority and weight, or plain
   round-robin), applied to combos and prefixed endpoints alike
 - **Outbound proxy** — Assign HTTP/HTTPS/SOCKS5 proxies per connection with
-  round-robin/random rotation
+  round-robin/random rotation. A proxy's Test probes both its egress IP and the
+  upstream hosts its connections actually use, so "Working" means real traffic
+  can get through; one connect timeout is retried once, and the budget is the
+  `proxyConnectTimeoutMs` setting rather than undici's fixed 10 s
 - **OAuth flows** — Authorization code (PKCE) and device code for subscription
   services
 - **Client API compatibility** — OpenAI Chat Completions

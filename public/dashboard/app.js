@@ -3490,7 +3490,7 @@ function renderProxies() {
               <span class="badge badge-info">${Modal.escape(proxy.type)}</span></div>
             <div class="card-meta">
               ${proxy.lastEgressIp ? `<span>egress ${Modal.escape(proxy.lastEgressIp)}</span>` : ""}
-              ${proxy.lastTestedAt ? `<span>tested ${new Date(proxy.lastTestedAt).toLocaleString()}</span>` : "<span>never tested</span>"}
+              ${proxy.lastTestedAt ? `<span>last checked ${new Date(proxy.lastTestedAt).toLocaleString()}</span>` : "<span>never checked</span>"}
               <span>${users.length} connection${users.length === 1 ? "" : "s"}</span>
               ${proxy.isActive ? "" : "<span>inactive</span>"}
             </div>
@@ -3571,8 +3571,21 @@ async function testProxy(id, button) {
 
   try {
     const result = await apiPost(`/proxies/${id}/test`);
-    if (result.success) Toast.ok(`Working — egress ${result.egressIp} in ${result.latencyMs}ms.`);
-    else Modal.alert("Proxy test failed", result.error || "Unknown error");
+    const upstreams = Array.isArray(result.upstreams) ? result.upstreams : [];
+    if (result.success) {
+      const reached = upstreams.length
+        ? ` Reached ${upstreams.length} upstream host${upstreams.length === 1 ? "" : "s"}.`
+        : "";
+      Toast.ok(`Working — egress ${result.egressIp} in ${result.latencyMs}ms.${reached}`);
+    } else {
+      // The failure may be the egress probe, or a specific host the proxy
+      // cannot tunnel to; the list is what says which.
+      const lines = [
+        result.error || "Unknown error",
+        ...upstreams.map((u) => `${u.ok ? "✓" : "✗"} ${u.host}${u.ok ? ` (${u.latencyMs}ms)` : ` — ${u.error}`}`),
+      ];
+      Modal.alert("Proxy test failed", lines.join("\n"));
+    }
     await refreshAll();
   } catch (error) {
     Toast.err(error.message);

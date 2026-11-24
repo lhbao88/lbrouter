@@ -75,6 +75,17 @@ export const SETTING_DEFS: SettingDef[] = [
     group: "General",
   },
   {
+    key: "proxyConnectTimeoutMs",
+    label: "Proxy connect timeout",
+    help: "How long a request may spend opening a connection through an assigned proxy: dialling the proxy, then the tunnel and TLS handshake to the upstream host. undici's own default is 10 s and it fails the request the moment it lapses, with no retry and no fallback — so a slow residential proxy reports 'Connect Timeout Error' on real traffic while the proxy list still shows it Working.",
+    type: "number",
+    default: 10_000,
+    min: 2_000,
+    max: 60_000,
+    unit: "ms",
+    group: "General",
+  },
+  {
     key: "balanceMode",
     label: "Load balancing",
     help: "How the router picks among several accounts of the same provider. Priority follows the per-account priority number strictly (lowest first); Weighted shares traffic by weight; Round-robin rotates evenly; Least latency prefers the fastest-responding account. Every mode falls through to the next account when one fails.",
@@ -795,6 +806,7 @@ export interface Settings {
   publicUrl: string;
   requestTimeoutMs: number;
   streamTimeoutMs: number;
+  proxyConnectTimeoutMs: number;
   balanceMode: BalanceMode;
   maxFailurePenalty: number;
   autoCooldownThreshold: number;
@@ -970,6 +982,7 @@ export function getSettings(): Settings {
     publicUrl: readString("publicUrl"),
     requestTimeoutMs: readNumber("requestTimeoutMs"),
     streamTimeoutMs: readNumber("streamTimeoutMs"),
+    proxyConnectTimeoutMs: readNumber("proxyConnectTimeoutMs"),
     balanceMode: readSelect("balanceMode") as BalanceMode,
     maxFailurePenalty: readNumber("maxFailurePenalty"),
     autoCooldownThreshold: readNumber("autoCooldownThreshold"),

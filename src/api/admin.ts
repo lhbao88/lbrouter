@@ -1557,7 +1557,13 @@ admin.post("/proxies/:id/test", async (c) => {
       testStatus: result.success ? "ok" : "fail",
       lastTestedAt: new Date().toISOString(),
       lastEgressIp: result.egressIp,
-      lastError: result.error,
+      /**
+       * `result.error` already carries the upstream half when the egress check
+       * passed and a host was unreachable ("Egress works (1.2.3.4), but this
+       * proxy cannot reach api.example.com — …"), so it is the right value to
+       * store as-is; the fallback covers a result that predates `upstreams`.
+       */
+      lastError: result.error ?? (result.upstreams ?? []).find((u) => !u.ok)?.error ?? null,
     });
 
     return c.json({ ...result, proxy: updated });

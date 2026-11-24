@@ -1,5 +1,5 @@
-import { ProxyAgent } from "undici";
 import type { ProxyConfig } from "../types.js";
+import { getSettings } from "../settings.js";
 import { getDispatcher } from "./dispatchers.js";
 import { getSocksAgent } from "./socks.js";
 
@@ -193,23 +193,87 @@ export async function proxyFetch(
   }
 
   // Fetch via proxy
-  try {
-    let dispatcher;
+  const { proxyConnectTimeoutMs } = getSettings();
 
-    if (proxyConfig?.type === "socks5") {
-      // SOCKS5 requires custom agent
-      dispatcher = getSocksAgent(proxyUrl);
-    } else {
-      // HTTP/HTTPS proxy via undici ProxyAgent
-      dispatcher = await getDispatcher(proxyUrl);
-    }
+  const dispatchOnce = async () => {
+    const dispatcher =
+      proxyConfig?.type === "socks5"
+        ? // SOCKS5 has no undici support: the tunnel is opened by hand.
+          getSocksAgent(proxyUrl, { connectTimeoutMs: proxyConnectTimeoutMs })
+        : await getDispatcher(proxyUrl, { connectTimeoutMs: proxyConnectTimeoutMs });
 
-    return await fetch(url, {
+    return fetch(url, {
       ...init,
       // @ts-ignore - undici dispatcher extension
       dispatcher,
     });
+  };
+
+  /**
+   * Opening the tunnel is the one part of a proxied request worth a second try.
+   *
+   * A connect timeout means the socket to the upstream host was never
+   * established, so nothing reached the provider and nothing was consumed from a
+   * string `init.body` — unlike a timeout part way through a response, retrying
+   * this is not a re-send of work that may have been done. Residential and
+   * shared proxies stall like this in ones and twos (a dial that took 10.4 s
+   * instead of 0.7 s), and undici does not retry a non-idempotent request on its
+   * own. Before, one such blip became a client-visible failure on a proxy the
+   * dashboard still called Working.
+   *
+   * Deliberately narrow: only a connect timeout, only once, only when the body
+   * can be replayed, and never when the caller has already given up.
+   */
+  const retryableBody =
+    init.body === undefined || init.body === null || typeof init.body === "string";
+
+  try {
+    try {
+      const response = await dispatchOnce();
+      // It answered, so any failure recorded against it is stale — including one
+      // from a different request a moment ago. Cleared once per interval for the
+      // same reason the failure write is throttled.
+      noteProxySuccess(proxyUrl);
+      return response;
+    } catch (error: any) {
+      const backoff = backoffKey(proxyUrl, proxyConnectTimeoutMs);
+      if (
+        !retryableBody ||
+        init.signal?.aborted ||
+        !isConnectTimeout(error) ||
+        /**
+         * A proxy that timed out on connect twice within a minute is not
+         * blipping, it is down: retrying again would only double the wait on
+         * every request until it recovers. One blip is worth a second try; a
+         * sustained failure is better reported fast.
+         */
+        recentlyFailedConnect(backoff)
+      ) {
+        if (isConnectTimeout(error)) connectTimeoutAt.set(backoff, Date.now());
+        throw error;
+      }
+      console.warn(
+        `[proxyFetch] connect timed out through ${proxyUrl}; retrying once (proxyConnectTimeoutMs=${proxyConnectTimeoutMs})`
+      );
+      try {
+        const response = await dispatchOnce();
+        connectTimeoutAt.delete(backoff);
+        noteProxySuccess(proxyUrl);
+        return response;
+      } catch (retryError: any) {
+        connectTimeoutAt.set(backoff, Date.now());
+        throw retryError;
+      }
+    }
   } catch (error: any) {
+    /**
+     * Real traffic just found this proxy unusable. Write that down, so the
+     * dashboard's badge reflects what traffic sees rather than the last time
+     * someone pressed Test. Throttled, because this is the request hot path and
+     * one row write per failing request would be a write per request.
+     */
+    noteProxyFailure(proxyUrl, describeFetchError(error));
+
     // Proxy failed
     if (strictProxy) {
       // Fail hard when strictProxy=true. The proxy is named because a
@@ -218,7 +282,7 @@ export async function proxyFetch(
       // failed" — whatever went wrong, while the real reason (`ECONNREFUSED`, a
       // connect timeout) is only in the cause.
       throw new TransportConfigError(
-        `Proxy ${proxyUrl} failed (strictProxy=true): ${describeFetchError(error)}`,
+        `Proxy ${proxyUrl} failed (strictProxy=true): ${describeFetchError(error)}${connectTimeoutHint(error)}`,
         { cause: error }
       );
     }
@@ -227,6 +291,126 @@ export async function proxyFetch(
     console.warn(`[proxyFetch] Proxy failed, falling back to direct: ${describeFetchError(error)}`);
     return fetch(url, init);
   }
+}
+
+/**
+ * Proxy URLs already written into the store recently, so a proxy that fails on
+ * every request in a burst costs one row write rather than one per request.
+ */
+const failureLoggedAt = new Map<string, number>();
+const FAILURE_LOG_INTERVAL_MS = 60_000;
+
+/**
+ * Last connect-timeout per proxy *and budget*, so a proxy that is down is not
+ * retried on every request — while an operator who raises the budget still gets
+ * a clean try rather than inheriting the verdict of the tighter one.
+ */
+const connectTimeoutAt = new Map<string, number>();
+
+function backoffKey(proxyUrl: string, connectTimeoutMs: number): string {
+  return `${proxyUrl}|${connectTimeoutMs}`;
+}
+
+function recentlyFailedConnect(key: string): boolean {
+  const at = connectTimeoutAt.get(key);
+  return at !== undefined && Date.now() - at < FAILURE_LOG_INTERVAL_MS;
+}
+
+/**
+ * Persist a transport failure against the proxy it happened on.
+ *
+ * Lazy-imported and best-effort: this runs inside a catch block on the request
+ * path, and a database problem there must not replace the real error with a
+ * storage error.
+ */
+function noteProxyFailure(proxyUrl: string, detail: string): void {
+  const now = Date.now();
+  const last = failureLoggedAt.get(proxyUrl) ?? 0;
+  if (now - last < FAILURE_LOG_INTERVAL_MS) return;
+  failureLoggedAt.set(proxyUrl, now);
+
+  // Keep the map from growing with every proxy ever seen.
+  if (failureLoggedAt.size > 200) {
+    for (const [key, at] of failureLoggedAt) {
+      if (now - at > FAILURE_LOG_INTERVAL_MS) failureLoggedAt.delete(key);
+    }
+  }
+
+  void import("../store/repos.js")
+    .then(({ recordProxyFailure }) => recordProxyFailure(proxyUrl, detail, "fail"))
+    .catch(() => {
+      /* no database (a test, a cold start) — the error is still thrown to the caller */
+    });
+}
+
+/** Proxy URLs already cleared recently, kept separate from the failure throttle. */
+const successLoggedAt = new Map<string, number>();
+
+/**
+ * Clear a recorded failure once traffic flows through the proxy again.
+ *
+ * Without this the badge was a one-way latch: one bad minute turned a healthy
+ * proxy red until someone happened to press Test, so the dashboard reported the
+ * state of the past rather than of the present.
+ */
+function noteProxySuccess(proxyUrl: string): void {
+  const now = Date.now();
+  if (now - (successLoggedAt.get(proxyUrl) ?? 0) < FAILURE_LOG_INTERVAL_MS) return;
+  successLoggedAt.set(proxyUrl, now);
+  if (successLoggedAt.size > 200) {
+    for (const [key, at] of successLoggedAt) {
+      if (now - at > FAILURE_LOG_INTERVAL_MS) successLoggedAt.delete(key);
+    }
+  }
+
+  void import("../store/repos.js")
+    .then(({ recordProxyFailure }) => recordProxyFailure(proxyUrl, "", "ok"))
+    .catch(() => {
+      /* no database (a test, a cold start) — nothing to reflect */
+    });
+}
+
+/**
+ * Whether a failure is the connect phase giving up — as opposed to the provider
+ * answering and then misbehaving.
+ *
+ * `UND_ERR_CONNECT_TIMEOUT` is the code undici attaches for the dial *and* for
+ * the TLS handshake over the tunnel, which is the one a proxy-tested-but-failing
+ * setup actually hits: the proxy answered CONNECT, then never relayed a byte to
+ * `api.example.com:443`.
+ */
+function isConnectTimeout(error: any): boolean {
+  const seen = new Set<any>();
+  const queue: any[] = [error];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    if (current.code === "UND_ERR_CONNECT_TIMEOUT") return true;
+    if (Array.isArray(current.errors)) queue.push(...current.errors);
+    if (current.cause) queue.push(current.cause);
+  }
+  return false;
+}
+
+/**
+ * The sentence that turns "Connect Timeout Error" into something to act on.
+ *
+ * The message already names the host and undici's own 10 s default, but says
+ * nothing about where that number comes from or that it is adjustable — so the
+ * only reading available was "the proxy is broken", when a slow proxy and a tight
+ * budget are just as likely. Only added while the budget is small enough for that
+ * to be the plausible explanation.
+ */
+function connectTimeoutHint(error: any): string {
+  if (!isConnectTimeout(error)) return "";
+  const { proxyConnectTimeoutMs } = getSettings();
+  if (proxyConnectTimeoutMs >= 30_000) return "";
+  return (
+    ` — the proxy connected but did not relay to the upstream host within ${proxyConnectTimeoutMs}ms.` +
+    ` If this proxy is simply slow, raise "Proxy connect timeout" in Settings;` +
+    ` if it fails the same way every time, it cannot reach that host.`
+  );
 }
 
 /**

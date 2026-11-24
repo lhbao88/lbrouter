@@ -476,6 +476,155 @@ try {
   check("a stalled proxy fails instead of hanging", stalledResult.success === false);
   check("it says it timed out", /timed out/i.test(String(stalledResult.error)), String(stalledResult.error).slice(0, 90));
   check("the whole test stays inside one budget", stalledMs < 20_000, `${stalledMs}ms`);
+
+  // ── the egress check is not the whole test ──
+  // A proxy can relay the IP-echo probes perfectly and still be unable to tunnel
+  // to the host a connection actually uses — the failure that read as "the proxy
+  // works when tested but fails in use". `testProxy` now probes the upstream
+  // hosts of the connections assigned to the proxy, so this must fail.
+  //
+  // The probe endpoints are public; this case needs a host this proxy cannot
+  // reach, and a connection pointed at one, so it points at a blackholed address
+  // over the working local proxy.
+  const { getProxyById } = await import("../src/store/repos.js");
+  const selectiveProxy = createProxy({
+    name: "verify-selective",
+    url: `http://127.0.0.1:${proxyPort}`,
+    type: "http",
+  });
+  madeProxies.push(selectiveProxy.id);
+  const selectiveConn = createConnection({
+    provider: "custom",
+    label: "verify-selective-upstream",
+    authType: "apikey",
+    credentials: { apiKey: "k" },
+    // 10.255.255.1 is not routable from the local proxy, so the tunnel attempt
+    // fails while the egress probes (public hosts) succeed.
+    baseUrl: "https://10.255.255.1:443/v1/chat/completions",
+    proxyIds: [selectiveProxy.id],
+    proxyStrategy: "none",
+  });
+  made.push(selectiveConn.id);
+
+  const { testProxy: testProxy2, upstreamTargetsFor } = await import("../src/net/proxyTest.js");
+  const selectiveTargets = upstreamTargetsFor(getProxyById(selectiveProxy.id)!);
+  check(
+    "the upstream hosts of assigned connections are the ones probed",
+    selectiveTargets.length === 1 && selectiveTargets[0].host === "10.255.255.1:443",
+    JSON.stringify(selectiveTargets)
+  );
+
+  const selectiveResult = await testProxy2(getProxyById(selectiveProxy.id)!);
+  check(
+    "a proxy that only reaches the egress probes is not reported Working",
+    selectiveResult.success === false,
+    JSON.stringify(selectiveResult).slice(0, 180)
+  );
+  check(
+    "and the failure names the upstream host, not just the probe",
+    /10\.255\.255\.1/.test(String(selectiveResult.error)),
+    String(selectiveResult.error).slice(0, 160)
+  );
+
+  // ── a slow proxy is not a broken one ──
+  // The connect budget defaults to undici's own 10 s and used to be unreachable.
+  // Setting it must actually reach the connector: a budget of 2 s fails a
+  // connection that a 20 s budget completes. Proven against a proxy that delays
+  // its CONNECT reply, which is dial latency rather than the hanging case above.
+  const { updateSetting } = await import("../src/settings.js");
+  const previousConnectTimeout = (await import("../src/settings.js")).getSettings().proxyConnectTimeoutMs;
+
+  // Read the CONNECT line, answer 200 at once, then never relay: the TLS
+  // handshake over the tunnel stalls forever, which is exactly the state the
+  // connect budget governs and the one undici reports as
+  // "Connect Timeout Error (attempted address: <target>:443)".
+  const slowProxy = createTcpServer();
+  slowProxy.on("connection", (socket) => {
+    let buf = "";
+    socket.on("error", () => socket.destroy());
+    socket.on("data", function onData(chunk) {
+      buf += chunk.toString("latin1");
+      if (!buf.includes("\r\n\r\n")) return;
+      socket.removeListener("data", onData);
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      openSockets.push(socket);
+    });
+  });
+  await new Promise<void>((r) => slowProxy.listen(0, "127.0.0.1", () => r()));
+  const slowProxyUrl = `http://127.0.0.1:${(slowProxy.address() as any).port}`;
+
+  const slowCfg = {
+    enabled: true,
+    url: slowProxyUrl,
+    type: "http" as const,
+    noProxy: "",
+    strictProxy: true,
+  };
+
+  /**
+   * The budget has to reach the connector, and the way to see that is *when* the
+   * failure arrives — the error text is the same at any budget. A short budget
+   * must give up in about that budget; a longer one must wait noticeably longer
+   * for the same stalled tunnel. Anything that ignored the setting would answer
+   * at undici's own 10 s regardless.
+   *
+   * `proxyFetch` retries a connect timeout once, so the observed time is about
+   * two budgets — the comparison, not the constant, is what is asserted.
+   */
+  const measure = async (budgetMs: number): Promise<{ ms: number; error: string }> => {
+    updateSetting("proxyConnectTimeoutMs", budgetMs);
+    closeDispatcher(slowProxyUrl);
+    const at = Date.now();
+    let error = "";
+    try {
+      await proxyFetch("https://api.ipify.org/?format=json", { method: "GET" }, slowCfg);
+    } catch (err: any) {
+      error = err?.message || String(err);
+    }
+    return { ms: Date.now() - at, error };
+  };
+
+  const tight = await measure(2_000);
+  check(
+    "a 2s connect budget gives up on a stalled tunnel",
+    /UND_ERR_CONNECT_TIMEOUT/.test(tight.error),
+    tight.error.slice(0, 140)
+  );
+  check(
+    "and it gives up in about the budget, not undici's own 10s",
+    tight.ms < 8_000,
+    `${tight.ms}ms`
+  );
+
+  const roomy = await measure(5_000);
+  check(
+    "a 5s connect budget waits noticeably longer on the same tunnel",
+    roomy.ms > tight.ms + 3_000 && /UND_ERR_CONNECT_TIMEOUT/.test(roomy.error),
+    `${roomy.ms}ms vs ${tight.ms}ms`
+  );
+
+  updateSetting("proxyConnectTimeoutMs", previousConnectTimeout);
+  closeDispatcher(slowProxyUrl);
+  slowProxy.close();
+  closeDispatcher(selectiveProxy.url);
+
+  // ── the badge follows traffic, not just the Test button ──
+  // A proxy that failed real traffic kept a green "Working" from its last test,
+  // and once it did go red it stayed red through successful requests. Both halves
+  // are what made the dashboard's verdict untrustworthy.
+  const { recordProxyFailure } = await import("../src/store/repos.js");
+  recordProxyFailure(`http://127.0.0.1:${proxyPort}`, "Connect Timeout Error (test)", "fail");
+  const afterFail = getProxyById(stored.id)!;
+  check("a transport failure marks the proxy failing", afterFail.testStatus === "fail", afterFail.testStatus);
+  check("and stores the reason", /Connect Timeout/.test(String(afterFail.lastError)), String(afterFail.lastError).slice(0, 60));
+
+  recordProxyFailure(`http://127.0.0.1:${proxyPort}`, "", "ok");
+  const afterOk = getProxyById(stored.id)!;
+  check("traffic flowing again clears the failure", afterOk.testStatus === "ok" && afterOk.lastError === null, `${afterOk.testStatus}/${afterOk.lastError}`);
+
+  // A different URL must not touch this row.
+  recordProxyFailure("http://127.0.0.1:1", "unrelated", "fail");
+  check("only the failing URL's rows are touched", getProxyById(stored.id)!.testStatus === "ok");
 } finally {
   for (const id of made) deleteConnection(id);
   for (const id of madeProxies) deleteProxy(id);

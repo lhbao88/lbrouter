@@ -2,6 +2,7 @@ import { Agent } from "undici";
 import { SocksClient } from "socks";
 import { connect as tlsConnect } from "node:tls";
 import { config } from "../config.js";
+import { getSettings } from "../settings.js";
 
 /**
  * SOCKS5 proxying.
@@ -15,19 +16,47 @@ import { config } from "../config.js";
 const agents = new Map<string, Agent>();
 
 /**
+ * One cache entry per proxy URL, with the budget it was built for.
+ *
+ * The connect budget is fixed when the agent is made (it is captured by the
+ * connect function), so an edited setting only takes effect on a fresh agent —
+ * the key therefore carries it, and a changed budget builds a new one instead of
+ * silently reusing the old.
+ */
+const agentTimeouts = new Map<string, number>();
+
+/**
  * Get or create the cached Agent for a SOCKS5 proxy.
  *
  * The destination comes from the options undici passes at connect time, not from
  * the URL that happened to be first through this agent — one agent serves every
  * host reached through the same proxy.
  */
-export function getSocksAgent(proxyUrl: string): Agent {
+export function getSocksAgent(
+  proxyUrl: string,
+  options: { connectTimeoutMs?: number } = {}
+): Agent {
+  /**
+   * The budget covers the whole handshake — the SOCKS greeting, the CONNECT
+   * reply, and the TLS upgrade over the tunnel. `socks` has its own 30 s default
+   * that only covers the CONNECT step and is unrelated to the HTTP path's
+   * setting, so a timeout edited for one kind of proxy would otherwise mean
+   * something different on the other. One number, both kinds.
+   */
+  const connectTimeoutMs = options.connectTimeoutMs ?? getSettings().proxyConnectTimeoutMs;
+
   const cached = agents.get(proxyUrl);
-  if (cached) {
+  if (cached && agentTimeouts.get(proxyUrl) === connectTimeoutMs) {
     // Re-insert so eviction drops the least recently used, not the oldest.
     agents.delete(proxyUrl);
     agents.set(proxyUrl, cached);
     return cached;
+  }
+  // A different budget: the old agent cannot be retuned, so let it go.
+  if (cached) {
+    agents.delete(proxyUrl);
+    agentTimeouts.delete(proxyUrl);
+    cached.close().catch(() => {});
   }
 
   if (agents.size >= config.PROXY_DISPATCHER_MAX) {
@@ -35,6 +64,7 @@ export function getSocksAgent(proxyUrl: string): Agent {
     if (oldest !== undefined) {
       agents.get(oldest)?.close().catch(() => {});
       agents.delete(oldest);
+      agentTimeouts.delete(oldest);
     }
   }
 
@@ -59,6 +89,7 @@ export function getSocksAgent(proxyUrl: string): Agent {
           proxy: socksProxy,
           command: "connect",
           destination: { host, port },
+          timeout: connectTimeoutMs,
         });
 
         if (!secure) return callback(null, info.socket);
@@ -77,11 +108,40 @@ export function getSocksAgent(proxyUrl: string): Agent {
           ...(options.rejectUnauthorized === false ? { rejectUnauthorized: false } : {}),
         });
 
-        tlsSocket.once("error", callback);
-        tlsSocket.once("secureConnect", () => {
-          tlsSocket.removeListener("error", callback);
-          callback(null, tlsSocket);
-        });
+        /**
+         * The TLS upgrade rides the tunnel it just opened, so it shares the one
+         * connect budget rather than living on Node's own (long) default.
+         *
+         * `tls.connect` takes no handshake timeout — `handshakeTimeout` is a
+         * *server* option — so this is the clock. It has to be able to end the
+         * connect by itself: a tunnel whose far end accepts the socket and then
+         * says nothing produces no `error` event at all, and the request would
+         * otherwise wait out the whole response deadline instead of failing as a
+         * connect timeout.
+         */
+        let settled = false;
+        const settle = (error: Error | null, socket?: unknown) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          tlsSocket.removeListener("error", onError);
+          if (error) tlsSocket.destroy();
+          callback(error, socket ?? null);
+        };
+        const onError = (error: Error) => settle(error, null);
+        const timer = setTimeout(() => {
+          const timeoutError: any = new Error(
+            `SOCKS connect timeout after ${connectTimeoutMs}ms (TLS handshake to ${host}:${port})`
+          );
+          // The same code the HTTP path reports for the same failure, so the
+          // retry and the operator-facing hint in proxyFetch treat both kinds
+          // of proxy identically.
+          timeoutError.code = "UND_ERR_CONNECT_TIMEOUT";
+          settle(timeoutError, null);
+        }, connectTimeoutMs);
+
+        tlsSocket.once("error", onError);
+        tlsSocket.once("secureConnect", () => settle(null, tlsSocket));
       } catch (error: any) {
         callback(error, null);
       }
@@ -89,6 +149,7 @@ export function getSocksAgent(proxyUrl: string): Agent {
   });
 
   agents.set(proxyUrl, agent);
+  agentTimeouts.set(proxyUrl, connectTimeoutMs);
   return agent;
 }
 
@@ -97,6 +158,7 @@ export function closeSocksAgent(proxyUrl: string): void {
   const agent = agents.get(proxyUrl);
   if (!agent) return;
   agents.delete(proxyUrl);
+  agentTimeouts.delete(proxyUrl);
   agent.close().catch(() => {
     /* already closing, or nothing to drain */
   });
@@ -106,4 +168,5 @@ export function closeSocksAgent(proxyUrl: string): void {
 export function clearSocksAgents(): void {
   for (const agent of agents.values()) agent.close().catch(() => {});
   agents.clear();
+  agentTimeouts.clear();
 }
