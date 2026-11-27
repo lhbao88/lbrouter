@@ -1020,7 +1020,16 @@ a, .linklike {
   height: 100vh;
 }
 .rail-brand { padding: 0 0.4rem; }
-.rail-nav { display: flex; flex-direction: column; gap: 1.05rem; flex: 1; }
+/*
+ * The nav absorbs the leftover height (`flex: 1`) and scrolls inside itself
+ * when there is not enough of it. Without the min-height:0/overflow pair the
+ * flex item refuses to shrink below its content, the rail overflows its fixed
+ * 100vh, and whatever follows the nav — the balance card and the footer with the
+ * source link — is pushed below the fold and clipped, since the rail itself does
+ * not scroll. min-height:0 is the fix specific to flexbox: it lets the item be
+ * *smaller* than its content so overflow-y can take effect.
+ */
+.rail-nav { display: flex; flex-direction: column; gap: 1.05rem; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; }
 .nav-group { display: flex; flex-direction: column; gap: 0.15rem; }
 .nav-heading {
   margin: 0 0 0.3rem;
@@ -1069,6 +1078,7 @@ a, .linklike {
  */
 .rail-balance {
   display: grid;
+  flex-shrink: 0;
   gap: 0.15rem;
   padding: 0.7rem 0.75rem;
   border: 1px solid var(--line-soft);
@@ -1089,7 +1099,7 @@ a, .linklike {
 }
 .rail-spark { margin-top: 0.4rem; }
 
-.rail-foot { display: grid; gap: 0.5rem; padding: 0 0.4rem; }
+.rail-foot { display: grid; gap: 0.5rem; padding: 0 0.4rem; flex-shrink: 0; }
 .rail-user { font-size: 13px; color: var(--text-faint); line-height: 1.4; word-break: break-all; }
 .rail-actions { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .rail-signout { display: inline; }
@@ -1142,10 +1152,10 @@ a, .linklike {
   .rail-actions { display: flex; align-items: center; gap: 0.9rem; }
   .rail-user { display: none; }
   /*
-   * The source link would join the top-bar row and crowd it; the landing and
-   * docs footers still carry it, and a phone top bar should stay lean.
+   * The source link stays visible on a phone too — it joins the top-bar row.
+   * Kept as a compact, non-wrapping label so the row does not overflow.
    */
-  .rail-source { display: none; }
+  .rail-source { font-size: 12px; white-space: nowrap; }
   /*
    * The grouped nav flattens back into one scrolling row of pills: group
    * headings are meaningless in a horizontal strip, and a phone has no room for
@@ -1164,6 +1174,10 @@ a, .linklike {
     align-items: center;
     gap: 0.35rem;
     overflow-x: auto;
+    /* The base rule scrolls vertically for a tall desktop nav; on a horizontal
+       top bar that would add a stray vertical scrollbar — undo it here. */
+    overflow-y: hidden;
+    min-height: auto;
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     padding-bottom: 2px;
