@@ -1103,9 +1103,18 @@ a, .linklike {
 .rail-user { font-size: 13px; color: var(--text-faint); line-height: 1.4; word-break: break-all; }
 .rail-actions { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .rail-signout { display: inline; }
-/* Repo link on its own line under the utility row, so the three buttons keep one row. */
-.rail-source { font-size: 12px; color: var(--text-faint); text-decoration: underline; text-underline-offset: 2px; }
-.rail-source:hover { color: var(--text); }
+/*
+ * Repo link under the utility row. Reads as a quiet, deliberate link — a small
+ * GitHub mark plus a muted label, with the underline only on hover — rather than
+ * a stray underlined string. Aligns to the same left padding as the row above.
+ */
+.rail-source {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  font-size: 12px; color: var(--text-faint); text-decoration: none;
+}
+.rail-source:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.rail-source-icon { width: 13px; height: 13px; flex-shrink: 0; opacity: 0.8; }
+.rail-source:hover .rail-source-icon { opacity: 1; }
 
 /*
  * Phone layout: the rail becomes a sticky top bar. Brand + sign-out share the
