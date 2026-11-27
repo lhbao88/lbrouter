@@ -83,6 +83,46 @@ copilot
   .persist();
 
 const modelScans: any[] = [];
+const messagesCalls: any[] = [];
+copilot
+  .intercept({ path: "/v1/messages", method: "POST" })
+  .reply((opts: any) => {
+    messagesCalls.push(opts);
+    return {
+      statusCode: 200,
+      data: {
+        id: "msg_cop",
+        type: "message",
+        role: "assistant",
+        model: "claude-opus-5.5",
+        content: [{ type: "text", text: "OK" }],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 4, output_tokens: 1 },
+      },
+    };
+  })
+  .persist();
+
+const responsesCalls: any[] = [];
+copilot
+  .intercept({ path: "/responses", method: "POST" })
+  .reply((opts: any) => {
+    responsesCalls.push(opts);
+    return {
+      statusCode: 200,
+      data: {
+        id: "resp_cop",
+        object: "response",
+        model: "gpt-5.6-luna",
+        output: [
+          { type: "message", role: "assistant", content: [{ type: "output_text", text: "OK" }] },
+        ],
+        usage: { input_tokens: 4, output_tokens: 1, total_tokens: 5 },
+      },
+    };
+  })
+  .persist();
+
 copilot
   .intercept({ path: "/models", method: "GET" })
   .reply((opts: any) => {
@@ -102,6 +142,31 @@ copilot
 
 const executor = getExecutor("copilot");
 const credentials = { accessToken: "gho_verify_token" };
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 0. Per-model endpoint routing
+// ────────────────────────────────────────────────────────────────────────────────
+// Copilot no longer serves one surface: Claude models live on /v1/messages, the
+// GPT-5.x/6.x line + Grok + MAI on /responses, and Gemini/Kimi/older models on
+// /chat/completions. The wrong surface is a 400, so the executor has to pick per
+// model and the strategy layer must translate for that same surface.
+
+check("a Claude model routes to Anthropic Messages", executor.formatFor("claude-opus-5.5") === "claude", executor.formatFor("claude-opus-5.5"));
+check("a GPT-5.x model routes to Responses", executor.formatFor("gpt-5.6-luna") === "openai-responses", executor.formatFor("gpt-5.6-luna"));
+check("a GPT-6.x model routes to Responses", executor.formatFor("gpt-6.2-sol") === "openai-responses", executor.formatFor("gpt-6.2-sol"));
+check("a Grok model routes to Responses", executor.formatFor("grok-4.7") === "openai-responses", executor.formatFor("grok-4.7"));
+check("an MAI model routes to Responses", executor.formatFor("mai-code-2") === "openai-responses", executor.formatFor("mai-code-2"));
+check("a Gemini model stays on Chat Completions", executor.formatFor("gemini-4-neon") === "openai", executor.formatFor("gemini-4-neon"));
+check("Kimi stays on Chat Completions", executor.formatFor("kimi-k3") === "openai", executor.formatFor("kimi-k3"));
+// An unknown id keeps the historical behaviour rather than guessing wildly.
+check("an unrecognised model defaults to Chat Completions", executor.formatFor("some-future-model") === "openai", executor.formatFor("some-future-model"));
+
+// Each model's request must reach the path its surface lives on.
+check("a Claude model is addressed at /v1/messages", executor.buildUrl("claude-opus-5.5", false) === "https://api.githubcopilot.com/v1/messages", executor.buildUrl("claude-opus-5.5", false));
+check("a GPT-5.x model is addressed at /responses", executor.buildUrl("gpt-5.6-luna", false) === "https://api.githubcopilot.com/responses", executor.buildUrl("gpt-5.6-luna", false));
+check("a Gemini model is addressed at /chat/completions", executor.buildUrl("gemini-4-neon", false) === "https://api.githubcopilot.com/chat/completions", executor.buildUrl("gemini-4-neon", false));
+// An operator who pointed straight at one surface keeps their URL.
+check("an explicit surface URL is left untouched", executor.buildUrl("claude-opus-5.5", false, "https://proxy.example.com/v1/messages") === "https://proxy.example.com/v1/messages", executor.buildUrl("claude-opus-5.5", false, "https://proxy.example.com/v1/messages"));
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 1. Wiring
@@ -323,6 +388,48 @@ await (
   )
 ).text();
 check("a tool turn is attributed to the agent", header(chats[0]?.headers, "x-initiator") === "agent", String(header(chats[0]?.headers, "x-initiator")));
+
+// ────────────────────────────────────────────────────────────────────────────────
+// 5b. Each surface gets a body in its own shape
+// ────────────────────────────────────────────────────────────────────────────────
+// The point of per-model routing is not just the URL: a Claude model sent an
+// OpenAI-shaped body (or the reverse) is a 400 even at the right path. The
+// strategy layer translates for `formatFor(model)`, so drive that same pair here
+// and assert the wire body matches the surface.
+
+const { translateRequest } = await import("../src/translate/index.js");
+
+clearCopilotTokenCache();
+messagesCalls.length = 0;
+const claudeBody = translateRequest(
+  { model: "claude-opus-5.5", messages: [{ role: "user", content: "hi" }], max_tokens: 16, stream: false },
+  "openai",
+  executor.formatFor("claude-opus-5.5")
+);
+const claudeResp = await executor.execute("claude-opus-5.5", claudeBody, credentials, null);
+check("a Claude-model request succeeds", claudeResp.status === 200, `HTTP ${claudeResp.status}`);
+await claudeResp.text();
+const claudeSent = messagesCalls[0];
+check("a Claude model reached /v1/messages", claudeSent !== undefined);
+const claudeWire = JSON.parse(claudeSent?.body ?? "{}");
+check("the Claude surface was sent an Anthropic body", Array.isArray(claudeWire.messages) && claudeWire.max_tokens !== undefined && claudeWire.stream === false, JSON.stringify(Object.keys(claudeWire)));
+check("the Claude surface body names the model", claudeWire.model === "claude-opus-5.5", String(claudeWire.model));
+
+clearCopilotTokenCache();
+responsesCalls.length = 0;
+const responsesBody = translateRequest(
+  { model: "gpt-5.6-luna", messages: [{ role: "user", content: "hi" }], max_tokens: 16, stream: false },
+  "openai",
+  executor.formatFor("gpt-5.6-luna")
+);
+const responsesResp = await executor.execute("gpt-5.6-luna", responsesBody, credentials, null);
+check("a GPT-5.x request succeeds", responsesResp.status === 200, `HTTP ${responsesResp.status}`);
+await responsesResp.text();
+const responsesSent = responsesCalls[0];
+check("a GPT-5.x model reached /responses", responsesSent !== undefined);
+const responsesWire = JSON.parse(responsesSent?.body ?? "{}");
+check("the Responses surface was sent a Responses body", responsesWire.input !== undefined && responsesWire.messages === undefined, JSON.stringify(Object.keys(responsesWire)));
+check("the Responses surface body names the model", responsesWire.model === "gpt-5.6-luna", String(responsesWire.model));
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 6. Discovery and the connection test

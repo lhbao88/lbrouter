@@ -31,6 +31,22 @@ export class BaseExecutor {
   }
 
   /**
+   * The wire format for one specific model.
+   *
+   * Every provider but Copilot speaks a single protocol, so this is normally
+   * just `getFormat()`. Copilot is the exception: its catalogue now spreads
+   * models across three endpoints — Chat Completions, Anthropic Messages and
+   * OpenAI Responses — and which one serves a given model is decided per model.
+   * The strategy layer asks this (rather than `getFormat`) so the request is
+   * translated, addressed and parsed for the right surface. It is sync because
+   * the answer comes from the model id alone (see `CopilotExecutor`), not from a
+   * network call at routing time.
+   */
+  formatFor(_model: string): ProviderFormat {
+    return this.config.format;
+  }
+
+  /**
    * Whether this endpoint only answers in SSE.
    *
    * The ChatGPT Codex backend is one: it rejects `stream:false` outright. The
@@ -60,9 +76,10 @@ export class BaseExecutor {
    */
   buildUrl(model: string, stream: boolean, baseUrlOverride?: string): string {
     let url = baseUrlOverride?.trim() || this.config.baseUrl;
+    const format = this.formatFor(model);
 
     // Gemini uses model in path
-    if (this.config.format === "gemini") {
+    if (format === "gemini") {
       const action = stream ? "streamGenerateContent" : "generateContent";
       url = url.replace("{model}", model) + `:${action}`;
       // Without alt=sse, streamGenerateContent returns one incrementally
@@ -71,6 +88,16 @@ export class BaseExecutor {
       if (stream) url += url.includes("?") ? "&alt=sse" : "?alt=sse";
     }
 
+    return this.resolveUrlForFormat(url, format, baseUrlOverride);
+  }
+
+  /**
+   * Adjust a base URL when a provider serves more than one surface from one
+   * host. A no-op for every ordinary provider; Copilot overrides it to append
+   * the endpoint its catalogue chose. Kept a hook (not a hardcoded check) so the
+   * base executor stays provider-agnostic.
+   */
+  protected resolveUrlForFormat(url: string, _format: ProviderFormat, _baseUrlOverride?: string): string {
     return url;
   }
 
@@ -150,6 +177,7 @@ export class BaseExecutor {
     credentials: ConnectionCredentials
   ): any {
     const transformed: any = { ...body };
+    const format = this.formatFor(model);
 
     /**
      * Gemini takes neither of these in the body.
@@ -160,7 +188,7 @@ export class BaseExecutor {
      * unknown top-level fields outright, so `model` and `stream` in the payload
      * turned every Gemini request into `400 Unknown name "model"`.
      */
-    if (this.config.format === "gemini") {
+    if (format === "gemini") {
       delete transformed.model;
       delete transformed.stream;
       return transformed;
@@ -173,7 +201,7 @@ export class BaseExecutor {
     // asked to, so without this every streamed request logs zero usage. The
     // extra final chunk it produces is part of the OpenAI streaming spec.
     // A caller that set stream_options itself keeps its own choice.
-    if (stream && this.config.format === "openai" && transformed.stream_options === undefined) {
+    if (stream && format === "openai" && transformed.stream_options === undefined) {
       transformed.stream_options = { include_usage: true };
     }
 

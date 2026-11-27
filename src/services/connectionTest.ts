@@ -291,7 +291,7 @@ async function attempt(
     const probe = translateRequest(
       { model, messages: [{ role: "user", content: "Say OK" }], stream: false },
       "openai",
-      executor.getFormat()
+      executor.formatFor(model)
     );
 
     /**
@@ -322,7 +322,7 @@ async function attempt(
         const streamingProbe = translateRequest(
           { model, messages: [{ role: "user", content: "Say OK" }], stream: true },
           "openai",
-          executor.getFormat()
+          executor.formatFor(model)
         );
         response = await executor.execute(
           model,

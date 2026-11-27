@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
-import type { ConnectionCredentials, ProxyConfig } from "../types.js";
+import type { ConnectionCredentials, ProviderFormat, ProxyConfig } from "../types.js";
 
 /**
  * GitHub Copilot.
@@ -18,6 +18,68 @@ import type { ConnectionCredentials, ProxyConfig } from "../types.js";
  * than one per request.
  */
 export class CopilotExecutor extends BaseExecutor {
+  /**
+   * Which of Copilot's three endpoints serves a model.
+   *
+   * Copilot used to answer every model on `/chat/completions`. It no longer
+   * does: the catalogue now spans three surfaces, and a model is served by
+   * exactly one of them —
+   *
+   *   - Claude models  → `/v1/messages`     (Anthropic Messages)
+   *   - GPT-5.x / 6.x, Grok, MAI → `/responses`   (OpenAI Responses)
+   *   - Gemini, Kimi, and older GPT-4/o-series → `/chat/completions`
+   *
+   * Posting a Responses-only model to `/chat/completions` (or the reverse) is a
+   * 400 from the endpoint, so the request has to be translated, addressed and
+   * parsed for the surface the model actually lives on. The mapping is derived
+   * from the model id, which is stable and needs no network at routing time; a
+   * model the map does not recognise keeps the old Chat-Completions behaviour,
+   * which is what every pre-2026 account still serves.
+   */
+  formatFor(model: string): ProviderFormat {
+    const id = model.toLowerCase();
+
+    if (id.startsWith("claude-")) return "claude";
+
+    // OpenAI's Responses surface: the GPT-5.x/6.x line, Grok, and Microsoft's
+    // MAI coding models. Anything still on Chat Completions (gpt-4o, o1, o3…)
+    // must NOT match here, so the prefix test is deliberately narrow.
+    if (
+      /^gpt-(5|6)(\.|$|-)/.test(id) ||
+      id.startsWith("grok-") ||
+      id.startsWith("mai-code-") ||
+      id.startsWith("mai-")
+    ) {
+      return "openai-responses";
+    }
+
+    return "openai";
+  }
+
+  /** Path each format is served on. ChatGPT's `/responses` has no `/v1`. */
+  private static readonly ENDPOINT: Record<string, string> = {
+    "openai": "/chat/completions",
+    "claude": "/v1/messages",
+    "openai-responses": "/responses",
+  };
+
+  /**
+   * Append the endpoint the model's format lives on to Copilot's host.
+   *
+   * The registry's `baseUrl` is the bare `https://api.githubcopilot.com`;
+   * `resolveUrlForFormat` is where the base executor lets a multi-surface
+   * provider decide the path, and this is that decision. A connection that
+   * supplied its own full URL (an enterprise proxy ending in one of these
+   * paths) is left as-is, so an operator override keeps working.
+   */
+  protected resolveUrlForFormat(url: string, format: ProviderFormat, baseUrlOverride?: string): string {
+    const endpoint = CopilotExecutor.ENDPOINT[format];
+    if (!endpoint) return url;
+    // Already carries a surface path (operator pointed straight at one).
+    if (/\/(chat\/completions|v1\/messages|responses)(\?|$)/.test(url)) return url;
+    return url.replace(/\/+$/, "") + endpoint;
+  }
+
   async prepareCredentials(
     credentials: ConnectionCredentials,
     proxyConfig: ProxyConfig | null

@@ -354,7 +354,13 @@ export async function executeFallback(
       // OAuth connections may hold an expired access token; refresh before use.
       const connection = await ensureFreshConnection(target.connection);
       const proxyConfig = resolveProxyConfig(connection);
-      const outboundFormat = executor.getFormat();
+      /**
+       * The wire format for *this* model. Copilot spreads its catalogue across
+       * three endpoints (chat / messages / responses) and picks per model, so
+       * the request has to be translated and parsed for whichever one serves it.
+       * Every other provider returns its single format here.
+       */
+      const outboundFormat = executor.formatFor(target.model);
       // Shape this account's traffic (concurrency, spacing, 429 backoff) before
       // it leaves. Keyed by connection so each account is gated on its own; a
       // no-op config (the API-key default) runs `fn` straight through.
