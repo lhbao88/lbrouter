@@ -42,7 +42,7 @@ const CLI_PLAN_PATH = "/api/perch-terminal/cli-plan";
  * make (e.g. Starter is full, or only a paid plan is offered).
  */
 const PLAN_REQUIRED_MESSAGE =
-  "This Perch account has no plan yet. brouter tried to select the free Starter plan but Perch did not accept it — open https://chat.perchai.app, sign in with this account, choose a plan, then try again.";
+  "This Perch account has no plan yet. lbrouter tried to select the free Starter plan but Perch did not accept it — open https://chat.perchai.app, sign in with this account, choose a plan, then try again.";
 
 /** Access tokens already checked for a plan, so the extra calls happen once. */
 const planChecked = new Set<string>();

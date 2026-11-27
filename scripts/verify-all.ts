@@ -34,7 +34,6 @@ const SCRIPTS = [
   "verify-copilot",
   "verify-sim",
   "verify-perch",
-  "verify-activepieces",
   "verify-cloudflare",
   "verify-geminicli",
   "verify-grokcli",

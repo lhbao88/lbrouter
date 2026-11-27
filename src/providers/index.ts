@@ -8,7 +8,6 @@ import factory from "./registry/factory.js";
 import commandcode from "./registry/commandcode.js";
 import sim from "./registry/sim.js";
 import perch from "./registry/perch.js";
-import activepieces from "./registry/activepieces.js";
 import requesty from "./registry/requesty.js";
 import chutes from "./registry/chutes.js";
 import deepinfra from "./registry/deepinfra.js";
@@ -58,7 +57,6 @@ const REGISTRY: RegistryEntry[] = [
   commandcode,
   sim,
   perch,
-  activepieces,
   requesty,
   chutes,
   deepinfra,

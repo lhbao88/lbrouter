@@ -37,5 +37,18 @@ Thumbs.db
 .kilo/
 .preview.log
 
+# Research dumps and third-party page snapshots (survey-wall / provider HTML,
+# captured API responses) — not part of the app.
+.research/
+otoro_*.html
+
+# Personal launch/marketing notes — not part of the app.
+LAUNCH-KIT.md
+
 # Scratch files from debugging sessions
 .tmp*
+
+# Whole-project archives. Never commit these: a zip of the working tree carries
+# the local .env, the SQLite database and every stored credential past the
+# .gitignore that keeps those out of the repo. This stops the next one.
+*.zip

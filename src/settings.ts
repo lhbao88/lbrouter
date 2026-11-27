@@ -46,10 +46,10 @@ export const SETTING_DEFS: SettingDef[] = [
   {
     key: "publicUrl",
     label: "Public URL",
-    help: "The address clients reach this server on, e.g. https://api.trolygv.com. Shown in the connection examples and used to build OAuth redirect URIs. Leave blank to derive it from the server's own host and port.",
+    help: "The address clients reach this server on, e.g. https://api.example.com. Shown in the connection examples and used to build OAuth redirect URIs. Leave blank to derive it from the server's own host and port.",
     type: "string",
     default: "",
-    placeholder: "https://api.trolygv.com",
+    placeholder: "https://api.example.com",
     group: "General",
   },
   {

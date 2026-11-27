@@ -1,4 +1,4 @@
-/* brouter dashboard */
+/* lbrouter dashboard */
 
 const state = {
   password: sessionStorage.getItem("brouter_pw") || "",
@@ -1997,7 +1997,6 @@ async function removeConnection(id) {
 // ── OAuth login ────────────────────────────────────────────────────────────
 
 async function showOAuthLogin(presetProvider) {
-  if (presetProvider === "activepieces") return showActivepiecesLogin();
   const oauthProviders = state.registry.filter((p) => (p.oauth || p.accountLogin) && !p.hidden);
 
   if (oauthProviders.length === 0) {
@@ -2011,7 +2010,7 @@ async function showOAuthLogin(presetProvider) {
     [
       {
         type: "info",
-        html: "<p>Sign in to an existing account. brouter stores encrypted tokens. Providers without token refresh require you to sign in again when the session expires.</p>",
+        html: "<p>Sign in to an existing account. lbrouter stores encrypted tokens. Providers without token refresh require you to sign in again when the session expires.</p>",
       },
       {
         name: "provider",
@@ -2076,8 +2075,6 @@ async function showOAuthLogin(presetProvider) {
 
   if (!values) return;
 
-  if (values.provider === "activepieces") return showActivepiecesLogin(undefined, values);
-
   try {
     const session = await apiPost("/oauth/start", {
       provider: values.provider,
@@ -2091,30 +2088,12 @@ async function showOAuthLogin(presetProvider) {
 }
 
 async function reauthConnection(id) {
-  if (state.connections.find(c => c.id === id)?.provider === "activepieces") return showActivepiecesLogin(id);
   try {
     const session = await apiPost("/oauth/start", { connectionId: id });
     await runOAuthSession(session);
   } catch (error) {
     Modal.alert("Could not start sign-in", error.message);
   }
-}
-
-async function showActivepiecesLogin(connectionId, preset = {}) {
-  const conn = state.connections.find(c => c.id === connectionId);
-  const values = await Modal.form("Sign in to Activepieces", [
-    { type: "info", html: "<p>Uses your Activepieces chat credits. Only the session token is stored, encrypted; your password is not saved. Re-sign in when the session expires. Chat requests leave conversations in your Activepieces account.</p>" },
-    { name: "email", label: "Email", type: "email", value: conn?.account || "", required: true },
-    { name: "password", label: "Password", type: "password", required: true },
-    { name: "label", label: "Label (optional)", value: conn?.label || preset.label || "" },
-    ...(!connectionId && state.proxies.length ? [{ name: "proxyIds", label: "Sign in through proxies (optional)", type: "checklist", value: preset.proxyIds || [], options: state.proxies.map(p => ({ value: p.id, label: p.name })) }] : []),
-  ], { submitLabel: "Sign in", validate: v => !v.email || !v.password ? "Enter your email and password." : null });
-  if (!values) return;
-  try {
-    await apiPost("/activepieces/login", { ...values, ...(connectionId ? { connectionId } : {}) });
-    Toast.ok("Activepieces connected.");
-    await refreshAll();
-  } catch (error) { Modal.alert("Could not sign in", error.message); }
 }
 
 /**
@@ -2164,13 +2143,13 @@ async function runOAuthSession(session) {
 
   /**
    * Both browser-based grants open the consent page for the user. They differ
-   * only in how the login finishes — PKCE waits for a redirect back to brouter,
+   * only in how the login finishes — PKCE waits for a redirect back to lbrouter,
    * external-link has the server poll the provider — and neither difference
    * changes what the user does here, which is approve in the new tab.
    */
   /**
    * Every browser-based grant opens its consent page for the user. They differ
-   * only in how the login finishes — PKCE waits for a redirect back to brouter,
+   * only in how the login finishes — PKCE waits for a redirect back to lbrouter,
    * external-link and zcode have the server poll the provider, commandcode waits
    * for the provider to post a key to the router's own listener — and none of
    * that changes what the user does here, which is approve in the new tab.
@@ -2263,7 +2242,7 @@ async function runOAuthSession(session) {
   /**
    * Cancelling has to tell the server, not just close the dialog. A login that
    * borrows a fixed local port (Codex's 1455) keeps holding it until the session
-   * expires minutes later, and the next attempt then fails on brouter's own
+   * expires minutes later, and the next attempt then fails on lbrouter's own
    * abandoned listener. Best effort: if the session is already gone, so is the port.
    */
   if (result === null) {

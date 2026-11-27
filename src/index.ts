@@ -397,7 +397,7 @@ export function start(): void {
       // The reachable origin, not the bind address: with HOST=0.0.0.0 the latter
       // prints a URL nothing can open, and PUBLIC_URL would be ignored entirely.
       const base = publicBaseUrl();
-      console.log(`\n✓ brouter listening on ${info.address}:${info.port}`);
+      console.log(`\n✓ lbrouter listening on ${info.address}:${info.port}`);
       console.log(`  Dashboard:      ${base}/`);
       console.log(`  OpenAI base:    ${base}/v1`);
       console.log(`  Data directory: ${config.DATA_DIR}`);
@@ -414,7 +414,7 @@ export function start(): void {
   server.on("error", (error: NodeJS.ErrnoException) => {
     if (error.code === "EADDRINUSE") {
       console.error(`\nFATAL: port ${config.PORT} is already in use.`);
-      console.error("brouter may already be running. Stop it, or set PORT to a free port.");
+      console.error("lbrouter may already be running. Stop it, or set PORT to a free port.");
     } else if (error.code === "EACCES") {
       console.error(`\nFATAL: not allowed to bind ${config.HOST}:${config.PORT}.`);
       console.error("Ports below 1024 need elevated privileges — set PORT to something higher.");

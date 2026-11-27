@@ -12,7 +12,6 @@ import { FactoryExecutor } from "./factory.js";
 import { CommandCodeExecutor } from "./commandcode.js";
 import { SimExecutor } from "./sim.js";
 import { PerchExecutor } from "./perch.js";
-import { ActivepiecesExecutor } from "./activepieces.js";
 import { CloudflareExecutor } from "./cloudflare.js";
 import { PROVIDERS } from "../providers/index.js";
 
@@ -33,7 +32,6 @@ const SPECIALISED: Record<string, new (provider: string) => BaseExecutor> = {
   commandcode: CommandCodeExecutor,
   sim: SimExecutor,
   perch: PerchExecutor,
-  activepieces: ActivepiecesExecutor,
   cloudflare: CloudflareExecutor,
 };
 

@@ -4,6 +4,25 @@
   "type": "module",
   "description": "Lightweight AI model router with fallback, round-robin, and fusion strategies",
   "license": "MIT",
+  "author": "lhbao88",
+  "homepage": "https://github.com/lhbao88/lbrouter#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lhbao88/lbrouter.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lhbao88/lbrouter/issues"
+  },
+  "keywords": [
+    "llm",
+    "router",
+    "gateway",
+    "openai",
+    "anthropic",
+    "proxy",
+    "ai",
+    "load-balancing"
+  ],
   "engines": {
     "node": ">=22.0.0"
   },
@@ -17,10 +36,10 @@
     "probe": "tsx scripts/probe-endpoints.ts"
   },
   "dependencies": {
-    "@hono/node-server": "^1.13.7",
+    "@hono/node-server": "^2.1.11",
     "better-sqlite3": "^13.0.3",
     "dotenv": "^17.4.2",
-    "hono": "^4.6.17",
+    "hono": "^4.13.23",
     "socks": "^2.8.3",
     "undici": "^7.3.0"
   },

@@ -1,4 +1,4 @@
-# brouter
+# lbrouter
 
 Lightweight AI model router with fallback, round-robin, weighted, and fusion
 strategies.
@@ -45,8 +45,8 @@ strategies.
 
 ## User portal
 
-The portal turns brouter into a multi-tenant API backend. It is entirely
-additive — leave it unconfigured and brouter runs exactly as before, admin-only.
+The portal turns lbrouter into a multi-tenant API backend. It is entirely
+additive — leave it unconfigured and lbrouter runs exactly as before, admin-only.
 
 - **Accounts** — Users sign up at `/app` with email/password, Google, or GitHub.
   Auth is built on Node builtins only: `scrypt` password hashing and HMAC-signed
@@ -78,28 +78,6 @@ additive — leave it unconfigured and brouter runs exactly as before, admin-onl
   `PORTAL_JWT_SECRET`, and `GOOGLE_/GITHUB_CLIENT_ID/SECRET`. Social buttons hide
   automatically when a provider is not configured. Redirect URIs are
   `<PUBLIC_URL>/api/portal/oauth/{google,github}/callback`.
-
-## Activepieces Cloud
-
-In the dashboard, choose **Sign in with an account → Activepieces**, then enter
-your Activepieces email and password. brouter stores the session token encrypted;
-it does not save your password. Use **Re-sign in** when the session expires
-(this login has no automatic refresh grant).
-
-Use `activepieces/fast`, `activepieces/smart`, or `activepieces/premium` as the
-model, or add these choices to a combo. **Scan models** reads the account's
-current credit tiers. The underlying models are selected by Activepieces and
-can change. Both ordinary and streaming clients are supported; SSE output is
-buffered until the upstream chat finishes.
-
-This is Activepieces agent chat, charged against its chat credits. Every request
-creates a conversation in your Activepieces account and sends the text history
-as a transcript. Caller tools, images/files and structured-output requests are
-rejected. Generation settings such as `max_tokens` and `temperature` are not
-forwarded; token usage is omitted because this chat API does not report it.
-Activepieces retains its own agent instructions and tools, so this surface has
-different behavior from a direct model API. Failed or timed-out work is cancelled
-on a best-effort basis and may already have consumed credits.
 
 ## Quick Start
 
@@ -147,7 +125,7 @@ A client's `model` field is one of:
   to the connection instead of the registry alias. Three compatible endpoint
   types are available in **Add connection**: OpenAI Chat Completions
   (`custom`), Anthropic Messages (`custom-anthropic`) and OpenAI Responses
-  (`custom-responses`) — pick the wire format the server implements; brouter
+  (`custom-responses`) — pick the wire format the server implements; lbrouter
   appends `/chat/completions`, `/messages` or `/responses` respectively.
 - `combo-name` — a combo, routed by its strategy across every healthy account of
   the models it bundles. `GET /v1/models` lists it in this bare form; the `@`
@@ -156,14 +134,14 @@ A client's `model` field is one of:
 
 ## Connect coding and agent apps
 
-The public [client connection guide](/docs) covers Codex, Claude Code, OpenCode, ZCode, DeepSeek Harness, Hermes Agent, Minis, WorkBuddy, Cursor, pi/omp, Qoder, Kilo, Cline, Roo Code, Trae, GitHub Copilot, and Grok CLI. It maps each app to the OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages endpoint that brouter actually serves, and marks app-specific configuration as conditional where a custom endpoint is required.
+The public [client connection guide](/docs) covers Codex, Claude Code, OpenCode, ZCode, DeepSeek Harness, Hermes Agent, Minis, WorkBuddy, Cursor, pi/omp, Qoder, Kilo, Cline, Roo Code, Trae, GitHub Copilot, and Grok CLI. It maps each app to the OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages endpoint that lbrouter actually serves, and marks app-specific configuration as conditional where a custom endpoint is required.
 
-This is wire-protocol compatibility, not vendor-account emulation. Brouter does not impersonate a vendor OAuth login, subscription entitlement, proprietary transport, or first-party identity. An app must expose an official custom endpoint setting to use brouter as its backend.
+This is wire-protocol compatibility, not vendor-account emulation. lbrouter does not impersonate a vendor OAuth login, subscription entitlement, proprietary transport, or first-party identity. An app must expose an official custom endpoint setting to use lbrouter as its backend.
 
 ## Anthropic-compatible clients
 
-Point an Anthropic SDK or Claude Code-compatible client at brouter's base URL
-and use a brouter API key as `x-api-key`:
+Point an Anthropic SDK or Claude Code-compatible client at lbrouter's base URL
+and use an lbrouter API key as `x-api-key`:
 
 ```ts
 import Anthropic from "@anthropic-ai/sdk";
@@ -251,3 +229,8 @@ npm test           # Run the verification suite
 ## License
 
 MIT
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: please report them
+privately per [SECURITY.md](SECURITY.md) — do not open a public issue.

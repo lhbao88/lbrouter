@@ -15,8 +15,7 @@
  *    a stream that ends without a terminal chunk is the failure mode the router
  *    exists to avoid.
  *
- * The network is faked with undici's MockAgent, as `verify-sim` and
- * `verify-activepieces` do.
+ * The network is faked with undici's MockAgent, as `verify-sim` does.
  */
 import { MockAgent, setGlobalDispatcher } from "undici";
 import { PerchExecutor } from "../src/executors/perch.js";

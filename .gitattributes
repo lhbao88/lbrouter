@@ -1,0 +1,13 @@
+# Normalise line endings: text files are stored with LF in the repo and checked
+# out with the platform's native ending, so a Windows contributor never commits a
+# whole file as "changed".
+* text=auto eol=lf
+
+# Binary assets must never be line-ending-normalised.
+*.png binary
+*.ico binary
+*.jpg binary
+*.woff2 binary
+
+# Keep shell scripts runnable and LF even on Windows checkouts.
+*.sh text eol=lf

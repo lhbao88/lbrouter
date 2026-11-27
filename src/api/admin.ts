@@ -44,7 +44,6 @@ import {
 import { REGISTRY, getRegistryEntry, resolveProviderKey } from "../providers/index.js";
 import { resetRotation } from "../net/resolveProxy.js";
 import { resolveProxyConfig } from "../net/resolveProxy.js";
-import { signInActivepieces } from "../services/activepieces.js";
 import { resolvePacing, defaultPacingFor, normalizePacing } from "../net/pacing.js";
 import { closeDispatcher } from "../net/dispatchers.js";
 import {
@@ -466,31 +465,6 @@ admin.patch("/settings", async (c) => {
 
 admin.get("/connections", (c) => {
   return c.json(getAllConnections().map(publicConnection));
-});
-
-admin.post("/activepieces/login", async (c) => {
-  const data = await readJson(c);
-  if (isBodyError(data)) return c.json({ error: data.__error }, 400);
-  const email = typeof data.email === "string" ? data.email.trim() : "";
-  const password = typeof data.password === "string" ? data.password : "";
-  if (!email || !password || email.length > 320 || password.length > 4096) return c.json({ error: "Enter your Activepieces email and password." }, 400);
-  const existing = data.connectionId ? getConnectionById(String(data.connectionId)) : null;
-  if (data.connectionId && (!existing || existing.provider !== "activepieces")) return c.json({ error: "Activepieces connection not found" }, 404);
-  const known = new Set(getAllProxies().map(p => p.id));
-  const proxyIds = existing?.proxyIds ?? (Array.isArray(data.proxyIds) ? data.proxyIds.filter((id: unknown): id is string => typeof id === "string" && known.has(id)) : []);
-  const draft = { id: "activepieces-login", authType: "oauth", proxyIds, proxyStrategy: "none", proxyPinned: true } as Connection;
-  try {
-    const credentials = await signInActivepieces(email, password, resolveProxyConfig(existing ?? draft));
-    const connection = existing
-      ? updateConnection(existing.id, { credentials, lastError: null, cooldownUntil: null, enabled: true })
-      : createConnection({ provider: "activepieces", authType: "oauth", label: typeof data.label === "string" && data.label.trim() ? data.label.trim() : email,
-          credentials, proxyIds, proxyStrategy: "none", proxyPinned: true, enabled: true, cooldownUntil: null, lastError: null,
-          weight: 1, priority: 0, models: getRegistryEntry("activepieces")!.models });
-    return c.json(publicConnection(connection!), existing ? 200 : 201);
-  } catch (error) {
-    // Never return the upstream body, credentials or transport configuration.
-    return c.json({ error: error instanceof Error && error.message.startsWith("Activepieces") ? error.message : "Could not reach Activepieces. Check the proxy/network and try again." }, 400);
-  }
 });
 
 admin.get("/connections/:id", (c) => {

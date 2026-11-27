@@ -1,11 +1,11 @@
-# Deploying brouter behind CyberPanel (api.trolygv.com)
+# Deploying lbrouter behind CyberPanel (api.example.com)
 
-brouter is a Node.js service, not a PHP site. It runs as a background process on
+lbrouter is a Node.js service, not a PHP site. It runs as a background process on
 `127.0.0.1:20180` and CyberPanel's OpenLiteSpeed reverse-proxies your domain to
 it and terminates SSL. Nothing goes in `public_html`.
 
 ```
-client ──HTTPS──▶ api.trolygv.com (OpenLiteSpeed: SSL + proxy) ──HTTP──▶ 127.0.0.1:20180 (Node/PM2)
+client ──HTTPS──▶ api.example.com (OpenLiteSpeed: SSL + proxy) ──HTTP──▶ 127.0.0.1:20180 (Node/PM2)
 ```
 
 ## First-time setup
@@ -30,7 +30,7 @@ sudo dnf install -y gcc-c++ make python3
 
 ### 2. Put the code somewhere outside the web root
 
-Keep it out of `/home/api.trolygv.com/public_html` so no source or database is
+Keep it out of `/home/example.com/public_html` so no source or database is
 ever reachable over the web.
 
 ```bash
@@ -53,7 +53,7 @@ Edit it to at least:
 ADMIN_PASSWORD=<a-strong-password>
 HOST=127.0.0.1
 PORT=20180
-PUBLIC_URL=https://api.trolygv.com
+PUBLIC_URL=https://api.example.com
 DATA_DIR=/opt/brouter/data
 TRUST_PROXY=true
 ```
@@ -62,7 +62,7 @@ TRUST_PROXY=true
 - `PUBLIC_URL` is required behind a proxy: it's the origin used to build links
   and the base URL shown in the dashboard. ChatGPT/Codex account sign-in
   automatically uses device-code authorization on this public URL.
-- `TRUST_PROXY=true` tells brouter to read the client IP from the proxy's
+- `TRUST_PROXY=true` tells lbrouter to read the client IP from the proxy's
   `X-Forwarded-For`/`X-Real-IP` headers, which OpenLiteSpeed sets. The rate
   limiter and the referral anti-abuse check key on that IP, so it must be the
   real client — enable this **only** because the proxy overwrites those headers
@@ -159,7 +159,7 @@ curl -s http://127.0.0.1:20180/health
 
 ### 5. Reverse proxy in CyberPanel
 
-In the OpenLiteSpeed WebAdmin (port 7080) → **Virtual Hosts → api.trolygv.com**:
+In the OpenLiteSpeed WebAdmin (port 7080) → **Virtual Hosts → api.example.com**:
 
 1. **External App → Add → Web Server**
    - Name: `brouter`
@@ -213,18 +213,18 @@ streams run longer.
 
 ### 6. Issue SSL
 
-CyberPanel → **SSL → Manage SSL → api.trolygv.com → Issue SSL** (Let's Encrypt).
-After this, `https://api.trolygv.com` matches `PUBLIC_URL` and streaming (SSE)
+CyberPanel → **SSL → Manage SSL → api.example.com → Issue SSL** (Let's Encrypt).
+After this, `https://api.example.com` matches `PUBLIC_URL` and streaming (SSE)
 works through the proxy.
 
 ## Using it
 
-- API base URL: `https://api.trolygv.com/v1`
-- Dashboard: `https://api.trolygv.com/dashboard` (log in with `ADMIN_PASSWORD`)
+- API base URL: `https://api.example.com/v1`
+- Dashboard: `https://api.example.com/dashboard` (log in with `ADMIN_PASSWORD`)
 - Create a `br_...` key in the dashboard, then send `Authorization: Bearer br_...`
 
 ```bash
-curl https://api.trolygv.com/v1/models -H "Authorization: Bearer br_..."
+curl https://api.example.com/v1/models -H "Authorization: Bearer br_..."
 ```
 
 ## Sending more email than the relay allows per day
@@ -275,7 +275,7 @@ and only then zero-downtime-reloads PM2. Options:
 - **Restarts:** safe to do between turns, but an agent mid-conversation is a
   different matter — Gemini and xAI both require a piece of the *previous* turn
   to be replayed on the next one (Gemini's `thoughtSignature`, xAI's `reasoning`
-  items), and an OpenAI-shaped client has nowhere to carry either. brouter caches
+  items), and an OpenAI-shaped client has nowhere to carry either. lbrouter caches
   them in `replay_state` inside `brouter.sqlite`, so they survive a restart and a
   deploy. Two things still break it: pointing `DATA_DIR` somewhere ephemeral, and
   restoring a database from before the conversation started. The symptom is

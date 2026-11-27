@@ -153,8 +153,8 @@ check(
   registry.filter((p: any) => p.authTypes.includes("oauth")).every((p: any) => p.oauth?.flow || p.accountLogin === true),
   registry.filter((p: any) => p.authTypes.includes("oauth")).map((p: any) => `${p.id}:${p.oauth?.flow}`).join(" ")
 );
-check("Activepieces offers account login without API-key or OAuth-grant configuration",
-  registry.some((p: any) => p.id === "activepieces" && p.accountLogin === true && p.oauth === null && p.authTypes.join(",") === "oauth"));
+check("Activepieces is no longer offered",
+  !registry.some((p: any) => p.id === "activepieces"));
 check(
   "the scan button is only offered where a catalogue exists",
   registry.every((p: any) => typeof p.canScanModels === "boolean") &&
