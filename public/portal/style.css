@@ -1093,6 +1093,9 @@ a, .linklike {
 .rail-user { font-size: 13px; color: var(--text-faint); line-height: 1.4; word-break: break-all; }
 .rail-actions { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .rail-signout { display: inline; }
+/* Repo link on its own line under the utility row, so the three buttons keep one row. */
+.rail-source { font-size: 12px; color: var(--text-faint); text-decoration: underline; text-underline-offset: 2px; }
+.rail-source:hover { color: var(--text); }
 
 /*
  * Phone layout: the rail becomes a sticky top bar. Brand + sign-out share the
@@ -1138,6 +1141,11 @@ a, .linklike {
   }
   .rail-actions { display: flex; align-items: center; gap: 0.9rem; }
   .rail-user { display: none; }
+  /*
+   * The source link would join the top-bar row and crowd it; the landing and
+   * docs footers still carry it, and a phone top bar should stay lean.
+   */
+  .rail-source { display: none; }
   /*
    * The grouped nav flattens back into one scrolling row of pills: group
    * headings are meaningless in a horizontal strip, and a phone has no room for
