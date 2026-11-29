@@ -6,7 +6,7 @@ import type { ToolIdentity } from "../types.js";
 import { identityFor, unwrapCustomToolInput } from "./responsesTools.js";
 import { readUsage } from "./openai.js";
 import { mapFinishReason } from "./gemini.js";
-import { claudeCacheUsage } from "./claude.js";
+import { claudeCacheUsage, SAFEGUARD_RESULTS_FIELD } from "./claude.js";
 import { rememberThoughtSignature } from "./thoughtSignatures.js";
 import { rememberReasoningReplay, reasoningItemsOf } from "./reasoningReplay.js";
 
@@ -222,6 +222,15 @@ export async function* transformOpenAIToClaudeStream(
   let cacheWriteTokens = 0;
   /** The reason the content ended; recorded when the upstream sends it. */
   let stopReason: string | null = null;
+  /**
+   * The provider's Auto mode verdict, if this stream carried one.
+   *
+   * `transformClaudeStream` puts it on a chunk's top level (see its
+   * `verdictChunk`), so it is picked up here on the way through rather than at
+   * the end: Anthropic sends it on the `message_delta` that also carries the
+   * stop reason, and the closing frame below is assembled from scratch.
+   */
+  let safeguardResults: unknown;
   let textStarted = false;
   let textStopped = false;
   let nextBlock = 0;
@@ -298,6 +307,11 @@ export async function* transformOpenAIToClaudeStream(
       delta: {
         stop_reason: stopReason ?? (tools.size ? "tool_use" : "end_turn"),
         stop_sequence: null,
+        // Passed through whole: the shape is the provider's, and a Claude
+        // Desktop session that does not find it here switches Auto mode to its
+        // own local check and stops the turn. Absent is the normal case for
+        // every other caller.
+        ...(safeguardResults !== undefined ? { [SAFEGUARD_RESULTS_FIELD]: safeguardResults } : {}),
       },
       usage: {
         input_tokens: inputTokens,
@@ -325,6 +339,11 @@ export async function* transformOpenAIToClaudeStream(
       }
       if (payload.id) id = payload.id.replace(/^chatcmpl/, "msg");
       if (payload.model) responseModel = payload.model;
+      // The verdict arrives on a chunk of its own, with no content; it is
+      // re-emitted on the closing `message_delta` below.
+      if (payload[SAFEGUARD_RESULTS_FIELD] !== undefined) {
+        safeguardResults = payload[SAFEGUARD_RESULTS_FIELD];
+      }
       if (payload.usage) {
         const counted = readUsage(payload.usage);
         if (counted.promptTokens) inputTokens = counted.promptTokens;
@@ -439,6 +458,23 @@ export async function* transformClaudeStream(
       model: "claude",
       choices: [{ index: 0, delta, finish_reason: finishReason }],
     })}\n\n`;
+  /**
+   * A Claude Desktop Auto mode verdict, forwarded out-of-band.
+   *
+   * It belongs to the Anthropic protocol, not to a chat completion, so it
+   * cannot ride in `delta` (an OpenAI client would try to read it as text) —
+   * it goes on the chunk's own top level, where the `/v1/messages` adapter
+   * finds it again and no other reader looks. See the `message_delta` branch.
+   */
+  const verdictChunk = (verdict: unknown) =>
+    `data: ${JSON.stringify({
+      id,
+      object: "chat.completion.chunk",
+      created: Math.floor(Date.now() / 1000),
+      model: "claude",
+      choices: [{ index: 0, delta: {}, finish_reason: null }],
+      [SAFEGUARD_RESULTS_FIELD]: verdict,
+    })}\n\n`;
 
   // Claude reports input tokens on message_start and output tokens on
   // message_delta, so both halves have to be stitched together.
@@ -546,6 +582,20 @@ export async function* transformClaudeStream(
       if (claudeChunk.usage?.output_tokens !== undefined) {
         completionTokens = claudeChunk.usage.output_tokens;
       }
+      /**
+       * Claude Desktop's provider-side Auto mode verdict rides *here*, on the
+       * delta, and is not part of the completion at all.
+       *
+       * Dropped, the session reads the turn as "the gateway lost my verdict":
+       * it switches Auto mode to its local check and stops the turn at the
+       * first action that needed a review. Forwarded on a chunk of its own so
+       * the OpenAI-normalised stream carries it — the `chat` object is what the
+       * Anthropic adapter at `/v1/messages` reads it back out of. The field is
+       * opaque and its contents change between Claude Desktop versions, so it
+       * is copied whole rather than parsed.
+       */
+      const verdict = claudeChunk.delta?.[SAFEGUARD_RESULTS_FIELD];
+      if (verdict !== undefined) yield verdictChunk(verdict);
       const stopReason = claudeChunk.delta?.stop_reason;
       if (stopReason) {
         finishReason = stopReason === "end_turn" ? "stop" : stopReason === "tool_use" ? "tool_calls" : stopReason;

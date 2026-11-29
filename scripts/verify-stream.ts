@@ -171,6 +171,50 @@ check(
   JSON.stringify(claudeCacheUsage)
 );
 
+// ── Auto mode verdicts survive both stream paths ────────────────────────────
+// Claude Desktop on 3P asks the *provider* to review Auto mode's actions and
+// reads the verdict off `message_delta`. The intermediate OpenAI-normalised
+// chunk and the final Anthropic `message_delta` are both rebuilt from scratch,
+// so an unhandled field is dropped twice — and the session then reports that
+// something on the path lost its verdict and stops the turn.
+const verdict = [{ type: "dangerous_tool_use", status: { type: "available", tool_uses: { toolu_1: { outcome: "not_flagged" } } } }];
+const verdictSse =
+  'event: message_start\ndata: {"message":{"usage":{"input_tokens":3}}}\n\n' +
+  'event: content_block_delta\ndata: {"delta":{"type":"text_delta","text":"ok"}}\n\n' +
+  'event: message_delta\ndata: ' +
+  JSON.stringify({ delta: { stop_reason: "end_turn", safeguard_results: verdict }, usage: { output_tokens: 1 } }) +
+  "\n\nevent: message_stop\ndata: {}\n\n";
+
+const verdictChunks = await collect(transformClaudeStream(sse(verdictSse)));
+const verdictCarried = verdictChunks.join("").split("\n")
+  .map((l) => { try { return JSON.parse(l.slice(5).trim()); } catch { return null; } })
+  .find((p) => p && "safeguard_results" in p)?.safeguard_results;
+check(
+  "claude->openai stream carries safeguard_results",
+  JSON.stringify(verdictCarried) === JSON.stringify(verdict),
+  JSON.stringify(verdictCarried)
+);
+
+// And back out through the Anthropic adapter, on the delta the session reads.
+const verdictClaude = (await collect(
+  transformOpenAIToClaudeStream(sse(verdictChunks.join("")), "m")
+)).join("");
+const finalDelta = verdictClaude.split("\n\n").find((b) => /"type":"message_delta"/.test(b)) ?? "";
+check(
+  "openai->claude stream restores safeguard_results on message_delta",
+  JSON.stringify(JSON.parse(finalDelta.split("data: ")[1] ?? "{}").delta?.safeguard_results) === JSON.stringify(verdict),
+  finalDelta.slice(0, 200)
+);
+// A turn with no verdict must not invent an empty field for every other caller.
+const plainDelta = (await collect(
+  transformOpenAIToClaudeStream(sse(
+    'data: {"id":"c","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":null}]}\n\n' +
+    'data: {"id":"c","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
+    "data: [DONE]\n\n"
+  ), "m")
+)).join("");
+check("a turn without a verdict gains no safeguard_results", !plainDelta.includes("safeguard_results"));
+
 const claudeToolChunks = await collect(
   transformClaudeStream(
     sse(

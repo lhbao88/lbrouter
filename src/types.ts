@@ -142,6 +142,18 @@ export interface CanonicalRequest {
    * no second shape to report.
    */
   toolIdentities?: ToolIdentity[];
+  /**
+   * Claude Desktop's request for the *provider's* Auto mode safety review.
+   *
+   * A 3P session routed through a gateway does not check risky actions locally:
+   * it sends this field describing the session and expects the verdict back in
+   * `safeguard_results`. Anthropic's gateway contract says a gateway must pass
+   * it through unchanged, so it is carried as its own field rather than in
+   * `_passthrough` — the OpenAI surface would otherwise forward it to an
+   * upstream that cannot read it, and the Claude surface used to drop it. Kept
+   * opaque: its shape changes between Claude Desktop versions.
+   */
+  safeguards?: unknown;
   _passthrough?: unknown; // preserve unknown fields when in-format == out-format
 }
 

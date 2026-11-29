@@ -179,6 +179,50 @@ check("other anthropic extras survive, minus the envelope", claudeExtras.stop?.[
 // The OpenAI surface has its own `metadata`, declared by OpenAI clients rather
 // than inherited from Claude, and it is still theirs to send.
 check("OpenAI-declared metadata still survives openai -> openai", translateRequest({ ...basic, metadata: { a: "b" } }, "openai", "openai").metadata?.a === "b");
+
+// -- Claude Desktop's Auto mode review field --------------------------------
+// A 3P session routed through a gateway sends `safeguards` and expects the
+// provider's verdict in `safeguard_results`. Anthropic's gateway contract says
+// both must be passed through unchanged. `safeguards` used to land in the
+// passthrough bag, which `toClaude` does not restore — so a claude→claude
+// round trip dropped it, the session read the empty answer as a lost verdict,
+// and Auto mode stopped the turn at the first action that needed a check.
+const safeguardBody = {
+  ...claudeInbound,
+  safeguards: { mode: "auto", rules: [{ allow: "Read" }], nested: { deep: [1, 2] } },
+};
+const guardClaude = translateRequest(safeguardBody, "claude", "claude");
+check(
+  "safeguards reach an Anthropic upstream unchanged",
+  JSON.stringify(guardClaude.safeguards) === JSON.stringify(safeguardBody.safeguards),
+  JSON.stringify(guardClaude.safeguards)
+);
+const guardOpenAI = translateRequest(safeguardBody, "claude", "openai");
+check(
+  "safeguards never reach a non-Anthropic upstream",
+  guardOpenAI.safeguards === undefined,
+  JSON.stringify(guardOpenAI.safeguards)
+);
+check(
+  "a request without safeguards gains no empty field",
+  !("safeguards" in translateRequest(claudeInbound, "claude", "claude"))
+);
+
+// The answer side: a verdict the provider returned must survive the round trip
+// through the canonical shape and land back on the message a Claude client
+// inspects — the non-streaming path builds its own object, so it drops it too.
+const verdict = [{ type: "dangerous_tool_use", status: { type: "available", tool_uses: { t1: { outcome: "not_flagged" } } } }];
+const upstreamReply = { id: "msg_1", model: "claude-test", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 }, safeguard_results: verdict };
+const backToClient = toClaudeMessage(fromClaude(upstreamReply), "claude-test");
+check(
+  "a non-streamed verdict reaches the Claude client",
+  JSON.stringify(backToClient.safeguard_results) === JSON.stringify(verdict),
+  JSON.stringify(backToClient.safeguard_results)
+);
+check(
+  "no verdict means no stray field on the reply",
+  !("safeguard_results" in toClaudeMessage(fromClaude({ ...upstreamReply, safeguard_results: undefined }), "m"))
+);
 const claudePublic = toClaudeMessage({ id: "chatcmpl_1", model: "m", choices: [{ message: { role: "assistant", content: "Hello" }, finish_reason: "stop" }], usage: { prompt_tokens: 2, completion_tokens: 3 } });
 check("OpenAI response becomes an Anthropic message", claudePublic.type === "message" && claudePublic.content[0]?.text === "Hello" && claudePublic.stop_reason === "end_turn", JSON.stringify(claudePublic));
 

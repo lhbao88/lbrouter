@@ -57,6 +57,28 @@ const ANTHROPIC_ONLY_FIELDS = new Set([
 ]);
 
 /**
+ * The field a Claude Desktop session uses to ask the *provider* to run Auto
+ * mode's safety review, and the field the answer comes back in.
+ *
+ * Claude Desktop on 3P routes its Code sessions through a gateway, and Auto
+ * mode's safety check is not local: the session sends a `safeguards` field
+ * describing itself (rules, folder paths, git state) and expects the provider
+ * to judge each risky action and answer in `safeguard_results`. Anthropic's
+ * gateway contract requires both to be passed through unchanged.
+ *
+ * `safeguards` therefore cannot ride in `_passthrough`: `toOpenAI` restores
+ * that bag verbatim, so it would be mailed to a chat-completions upstream that
+ * has no idea what it is — and, worse, `toClaude` reads exactly one key out of
+ * the bag (`stop`), so a claude→claude round trip silently dropped it. The
+ * session then reads the empty answer as "something on the path dropped my
+ * verdict", shows its *Auto mode switched to its built-in safety check* card,
+ * and stops the turn at the first action that needed the check. Carried as its
+ * own canonical field instead, so only `toClaude` re-emits it.
+ */
+export const SAFEGUARDS_FIELD = "safeguards";
+export const SAFEGUARD_RESULTS_FIELD = "safeguard_results";
+
+/**
  * Anthropic Messages request → Canonical
  *
  * The inbound `/v1/messages` surface speaks this shape. Tool results live as
@@ -68,6 +90,7 @@ export function fromClaudeRequest(body: any): CanonicalRequest {
   for (const [key, value] of Object.entries(body ?? {})) {
     if (CLAUDE_REQUEST_FIELDS.has(key)) continue;
     if (ANTHROPIC_ONLY_FIELDS.has(key)) continue;
+    if (key === SAFEGUARDS_FIELD) continue;
     passthrough[key] = value;
   }
 
@@ -84,6 +107,11 @@ export function fromClaudeRequest(body: any): CanonicalRequest {
     top_p: body?.top_p,
     _passthrough: passthrough,
   };
+
+  // Only an Anthropic upstream has any use for this; see SAFEGUARDS_FIELD.
+  if (body?.[SAFEGUARDS_FIELD] !== undefined) {
+    canonical.safeguards = body[SAFEGUARDS_FIELD];
+  }
 
   const system = claudeSystemToText(body?.system);
   if (system) canonical.system = system;
@@ -417,6 +445,19 @@ export function toClaude(
     // Required by the API, so always sent.
     max_tokens: canonical.max_tokens || DEFAULT_MAX_TOKENS,
   };
+
+  /**
+   * Pass Claude Desktop's Auto mode review request through untouched.
+   *
+   * Anthropic's gateway contract lists this field as one the gateway must hand
+   * to the provider unchanged — including keys inside it that this router does
+   * not know, since its shape moves between Claude Desktop versions. Re-emitted
+   * verbatim here because this translator builds a fresh body from the canonical
+   * shape, and it does not know this field's shape well enough to translate it.
+   */
+  if (canonical.safeguards !== undefined) {
+    result[SAFEGUARDS_FIELD] = canonical.safeguards;
+  }
 
   // System prompt. When the caller set a cache breakpoint on it, the original
   // blocks are re-emitted so the cache keys off the same segmentation; any
@@ -807,6 +848,12 @@ export function fromClaude(response: any): any {
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model: response.model,
+    // A non-streaming Auto mode review answers on the message itself; carried
+    // out-of-band so `toClaudeMessage` can put it back where the session reads
+    // it. See SAFEGUARD_RESULTS_FIELD.
+    ...(response[SAFEGUARD_RESULTS_FIELD] !== undefined
+      ? { [SAFEGUARD_RESULTS_FIELD]: response[SAFEGUARD_RESULTS_FIELD] }
+      : {}),
     choices: [
       {
         index: 0,
@@ -950,6 +997,12 @@ export function toClaudeMessage(response: any, model?: string): any {
     content,
     stop_reason: stopReason,
     stop_sequence: null,
+    // The Auto mode verdict the provider returned for this turn, if any — put
+    // back on the message an Anthropic client inspects. See the streaming
+    // counterpart; a session that does not find it stops the turn.
+    ...(response?.[SAFEGUARD_RESULTS_FIELD] !== undefined
+      ? { [SAFEGUARD_RESULTS_FIELD]: response[SAFEGUARD_RESULTS_FIELD] }
+      : {}),
     usage: {
       input_tokens: Math.max(0, prompt - cacheRead - cacheWrite),
       output_tokens: completion,
