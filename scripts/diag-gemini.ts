@@ -87,32 +87,63 @@ try {
   console.log(`── loadCodeAssist failed: ${e?.message ?? e}`);
 }
 
-// ── 2. The real generate call, exactly as routing sends it ─────────────────────
-const probe = translateRequest(
-  { model, messages: [{ role: "user", content: "Say OK" }], stream: false },
-  "openai",
-  executor.formatFor(model)
-);
+// ── 2. Every model on the connection: which actually answer? ───────────────────
+/**
+ * A 429 on one id is often entitlement, not quota — the account serves some ids
+ * and refuses others. Testing them all turns the guess into a table: an id that
+ * answers `200` works now; one that `429`s is the model to stop routing to.
+ */
+const ids = connection.models.map((m) => m.id);
+console.log(`\n── generateContent per model (${ids.length} on this connection)`);
 
-console.log("\n── generateContent (same envelope as real use, enabledCreditTypes included)");
-try {
-  const response = await executor.execute(model, probe, fresh.credentials, proxyConfig, fresh.baseUrl);
-  const body = await response.text();
-  console.log(`   HTTP ${response.status}`);
-  console.log(`   request body sent: ${JSON.stringify(probe).slice(0, 400)}`);
-  console.log(`   response: ${body.slice(0, 600)}`);
-  if (response.status === 429) {
-    try {
-      const json = JSON.parse(body);
-      const details = json?.error?.details ?? [];
-      console.log("\n   ── 429 details (the actual reason):");
-      console.log(`   ${JSON.stringify(details, null, 2).slice(0, 1200)}`);
-    } catch {
-      /* non-JSON */
+const probeFor = (m: string) =>
+  translateRequest(
+    { model: m, messages: [{ role: "user", content: "Say OK" }], stream: false },
+    "openai",
+    executor.formatFor(m)
+  );
+
+for (const id of ids) {
+  try {
+    const response = await executor.execute(id, probeFor(id), fresh.credentials, proxyConfig, fresh.baseUrl);
+    const body = await response.text();
+    if (response.ok) {
+      console.log(`   200  ${id}`);
+    } else if (response.status === 429) {
+      let reason = "";
+      try {
+        const details = JSON.parse(body)?.error?.details ?? [];
+        const info = details.find((d: any) => typeof d?.reason === "string");
+        reason = info ? ` reason=${info.reason}` : "";
+      } catch {
+        /* non-JSON */
+      }
+      console.log(`   429  ${id}${reason}   ← refuses this model on your account`);
+    } else {
+      console.log(`   ${response.status}  ${id}   ${body.slice(0, 120).replace(/\s+/g, " ")}`);
     }
+  } catch (e: any) {
+    console.log(`   ERR  ${id}   ${e?.message ?? e}`);
   }
-} catch (e: any) {
-  console.log(`   request failed: ${e?.message ?? e}`);
+}
+
+// ── 3. The next model you named, with its raw 429 details ──────────────────────
+const nextModel = process.argv[3];
+if (nextModel) {
+  console.log(`\n── raw 429 details for ${nextModel}`);
+  try {
+    const response = await executor.execute(nextModel, probeFor(nextModel), fresh.credentials, proxyConfig, fresh.baseUrl);
+    const body = await response.text();
+    console.log(`   HTTP ${response.status}`);
+    try {
+      const details = JSON.parse(body)?.error?.details ?? [];
+      console.log(`   ${JSON.stringify(details, null, 2).slice(0, 1500)}`);
+    } catch {
+      console.log(`   ${body.slice(0, 600)}`);
+    }
+  } catch (e: any) {
+    console.log(`   request failed: ${e?.message ?? e}`);
+  }
 }
 
 const { closeDb } = await import("../src/store/db.js");

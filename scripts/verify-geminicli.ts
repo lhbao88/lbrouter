@@ -115,7 +115,7 @@ cloudcode
 
 let generateStatus = 200;
 let mislabelSse = false;
-let generateError = { message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" };
+let generateError: { message: string; status: string; details?: any[] } = { message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" };
 daily
   .intercept({ path: "/v1internal:generateContent", method: "POST" })
   .reply((opts: any): { statusCode: number; data: any } => {
@@ -443,7 +443,33 @@ try {
   console.warn = warn;
 }
 check("a 429 logs its reason and details to stdout", logged.some((l) => /\[geminicli\] 429 on gemini-3-flash/.test(l) && /RESOURCE_EXHAUSTED/.test(l)), logged.join(" || ").slice(0, 200));
+
+/**
+ * The reason a 429 gives must reach the Error column too, not only stdout.
+ *
+ * `QuotaFailure` naming a specific id, a per-minute `RATE_LIMIT_EXCEEDED` and a
+ * real `QUOTA_EXHAUSTED` all carry the same message; the dashboard showed the
+ * four generic words for all three. parseError folds the machine reason into the
+ * text so the Usage log distinguishes "I am not entitled to this model" from
+ * "I am out of quota".
+ */
+generateStatus = 429;
+generateError = {
+  message: "Resource has been exhausted (e.g. check quota).",
+  status: "RESOURCE_EXHAUSTED",
+  details: [
+    { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerMinutePerProject" }] },
+    { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "RATE_LIMIT_EXCEEDED", domain: "cloudcode-pa.googleapis.com" },
+  ],
+};
+{
+  const r = await executor.execute("gemini-4-hydrogen-high", { contents: [{ role: "user", parts: [{ text: "hi" }] }], stream: false }, credentials, null);
+  const msg = await executor.parseError(r);
+  check("the 429 reason is folded into the reported error", /RATE_LIMIT_EXCEEDED/.test(msg), msg);
+  check("and the original message is kept", /Resource has been exhausted/.test(msg), msg);
+}
 generateStatus = 200;
+generateError = { message: "quota exceeded for this project", status: "RESOURCE_EXHAUSTED" };
 
 // ────────────────────────────────────────────────────────────────────────────────
 // 6. Through the connection test and model scan

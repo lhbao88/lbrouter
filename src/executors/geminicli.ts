@@ -151,7 +151,7 @@ export class GeminiCliExecutor extends BaseExecutor {
      * server's stdout — the body itself is still left exactly as it arrived, so
      * parseError and the Usage log are unchanged.
      */
-    if (response.status === 429) await describeExhaustion(response, model);
+    if (response.status === 429) await logExhaustion(response, model);
 
     // A failure body is left exactly as it arrived, so parseError still finds
     // Google's own message instead of an unwrapped fragment of it.
@@ -159,32 +159,55 @@ export class GeminiCliExecutor extends BaseExecutor {
 
     return unwrap(response);
   }
+
+  /**
+   * Report a 429 with the reason detail folded in, so the dashboard's Error
+   * column and the Usage log say *why*, not just "Resource has been exhausted".
+   *
+   * The bare message is identical for every cause; the difference is only in
+   * `error.details[].reason` — `RATE_LIMIT_EXCEEDED` (a short per-model limit,
+   * try again), `QUOTA_EXHAUSTED` (a hard cap for the period), or
+   * `INSUFFICIENT_G1_CREDITS_BALANCE` (subscription credits used up) — and each
+   * needs a different remedy. A `QuotaFailure` on a specific id is the same
+   * message too, so a model the account is not entitled to (e.g. a codename id a
+   * free-tier account does not serve) read exactly like a real out-of-quota
+   * account until the reason was surfaced. Only the 429 is rewritten; every
+   * other failure body is handed back exactly as it arrived.
+   */
+  async parseError(response: Response): Promise<string> {
+    /**
+     * A 429's detail lives in the raw body, so it is read here rather than from
+     * `super.parseError`'s output — that has already reduced the body to its
+     * `message` string, which is the same four words for every cause. Every
+     * other status defers to the base parser untouched.
+     */
+    if (response.status !== 429) return super.parseError(response);
+
+    const text = await response.text().catch(() => "");
+    let message = "";
+    try {
+      const json = JSON.parse(text);
+      message = json.error?.message || (typeof json.error === "string" ? json.error : "") || json.message || "";
+    } catch {
+      /* non-JSON */
+    }
+    if (!message) message = text.slice(0, 400).trim() || `HTTP ${response.status}`;
+
+    const info = describeExhaustion(text);
+    const extra = [info.reason, info.detail].filter(Boolean).join(" — ");
+    return extra ? `${message} [${extra}]` : message;
+  }
 }
 
-/**
- * Log the reason detail of a `429 RESOURCE_EXHAUSTED`, then put the body back.
- *
- * The response is read to a string and re-wrapped so the caller's own
- * `parseError` still finds the original message; this is a pure side channel.
- * `console.warn` to stdout, matching the other hot-path diagnostics (a console
- * that dropped it was invisible in this project before — see the stderr note).
- */
-async function describeExhaustion(response: Response, model: string): Promise<void> {
-  let text = "";
-  try {
-    text = await response.clone().text();
-  } catch {
-    return;
-  }
-  let reason = "";
-  let detail = "";
+/** The machine-readable cause carried in a 429 body's `error.details`. */
+function describeExhaustion(text: string): { reason: string; detail: string } {
   try {
     const payload = JSON.parse(text);
     const err = payload?.error ?? payload;
     const details: any[] = Array.isArray(err?.details) ? err.details : [];
     const info = details.find((d) => d && typeof d.reason === "string");
-    reason = String(info?.reason ?? err?.status ?? "");
-    detail = details
+    const reason = String(info?.reason ?? err?.status ?? "");
+    const detail = details
       .map((d) => {
         if (!d || typeof d !== "object") return "";
         if (d.violations) return JSON.stringify(d.violations.slice(0, 3));
@@ -193,9 +216,25 @@ async function describeExhaustion(response: Response, model: string): Promise<vo
       })
       .filter(Boolean)
       .join(" | ");
+    return { reason, detail };
   } catch {
-    // Not JSON — just show a bounded slice so a gateway's HTML is still visible.
+    // Not JSON (a gateway's HTML) — no machine reason available.
+    return { reason: "", detail: "" };
   }
+}
+
+/**
+ * Write a 429's reason to stdout, once, so a surviving failure is diagnosable
+ * from the server log without a client round trip.
+ */
+async function logExhaustion(response: Response, model: string): Promise<void> {
+  let text = "";
+  try {
+    text = await response.clone().text();
+  } catch {
+    return;
+  }
+  const { reason, detail } = describeExhaustion(text);
   console.warn(
     `[geminicli] 429 on ${model}` +
       (reason ? ` reason=${reason}` : "") +
