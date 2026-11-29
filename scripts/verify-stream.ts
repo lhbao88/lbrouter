@@ -5,10 +5,34 @@
  * Streaming is how chat clients actually talk to this router, and none of it
  * was covered — the parser dropped events on CRLF input and Gemini streaming
  * could not work at all.
+ *
+ * Runs against a throwaway database. Most of this file is pure transformer
+ * tests, but the last block drives the real request path through
+ * `executeFallback`, which logs usage — and it calls `clearUsageLogs()` to
+ * start from a known state. Without a `DATA_DIR` of its own that emptied the
+ * operator's real usage log on every run; see the note on the assignment below.
  */
 import { createServer } from "node:http";
-import { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, transformOpenAIToResponsesStream, transformResponsesStream, passOpenAIStream, assembleCompletion } from "../src/translate/stream.js";
-import { getExecutor } from "../src/executors/index.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * A private data directory, set before any `src` import.
+ *
+ * `config.ts` resolves DATA_DIR at module load, so this has to come first — and
+ * it has to exist at all: this script reaches `clearUsageLogs()` and
+ * `createConnection()`, both of which write where the *running* deployment
+ * points. Run directly (`npx tsx scripts/verify-stream.ts`) it therefore wiped
+ * the live `~/.brouter/brouter.sqlite` usage table. `verify-all.ts` passes a
+ * temp DATA_DIR to every child, so `npm test` was never affected; only the
+ * direct invocation — the one a developer reaches for while iterating — was.
+ */
+const TEMP_DATA_DIR = mkdtempSync(join(tmpdir(), "brouter-stream-"));
+process.env.DATA_DIR = TEMP_DATA_DIR;
+
+const { parseSSE, transformClaudeStream, transformGeminiStream, transformOpenAIToClaudeStream, transformOpenAIToResponsesStream, transformResponsesStream, passOpenAIStream, assembleCompletion } = await import("../src/translate/stream.js");
+const { getExecutor } = await import("../src/executors/index.js");
 
 let pass = 0;
 let fail = 0;
@@ -850,4 +874,9 @@ console.log(`${pass} passing, ${fail} failing`);
 // server is closing and stdout is a pipe aborts inside libuv.
 await new Promise<void>((resolve) => upstream.close(() => resolve()));
 (await import("../src/store/db.js")).closeDb();
+try {
+  rmSync(TEMP_DATA_DIR, { recursive: true, force: true });
+} catch {
+  // Windows can hold the WAL files briefly; a leftover temp dir is harmless.
+}
 process.exitCode = fail > 0 ? 1 : 0;
