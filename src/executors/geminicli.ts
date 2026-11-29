@@ -397,11 +397,38 @@ const CLIENT_METADATA = {
 
 /**
  * The Antigravity client version string, sent as the User-Agent on every Code
- * Assist call. Google gates newer models on a floor (2.9.0 at time of writing),
- * so this must stay at or above it; the real client refreshes the number from an
- * updater manifest, but a pinned current value is enough for the API to accept.
+ * Assist call.
+ *
+ * **This is a per-model gate, and getting it wrong looks exactly like an
+ * exhausted quota.** Cloud Code serves *newer* models only to clients at or
+ * above a floor — the reference client pins it and says plainly that anything
+ * below 2.23.0 is refused for those models — and the refusal reads as an
+ * exhausted quota: `429` / `RESOURCE_EXHAUSTED` ("Resource has been exhausted
+ * (e.g. check quota)"). That is the reported bug: a brand-new account whose
+ * model *test* (which lands on an older/default id) passes, then answers that
+ * message the moment it is used with a gated model, even though the account has
+ * spent nothing. The version was pinned at 2.9.1, below the 2.23.0 floor, and
+ * the split is per model family — a code-assist Claude model answered 200 on the
+ * same account while `gemini-3-flash` 429'd.
+ *
+ * The real client reads the number from Google's hub updater manifest and
+ * advertises it inside parentheses as `aidev_client` metadata plus the matching
+ * changelist (`cl`). The reference implementation sends:
+ *
+ *   antigravity/hub/2.35.2 (aidev_client; os_type=darwin; arch=arm64; cl=1029311855)
+ *
+ * A pinned current value is enough for the API to accept; the changelist is
+ * cosmetic but included so the identity is byte-for-byte what Antigravity sends.
+ *
+ * VERIFY WHEN MODELS START 429ing ON A FRESH ACCOUNT: re-check this against
+ * `router-for-me/CLIProxyAPI` → `internal/misc/antigravity_version.go`
+ * (`antigravityFallbackVersion` and the `antigravityHubChangelists` map).
  */
-const ANTIGRAVITY_USER_AGENT = "antigravity/hub/2.9.1 darwin/arm64";
+const ANTIGRAVITY_VERSION = "2.35.2";
+const ANTIGRAVITY_CHANGELIST = "1029311855";
+const ANTIGRAVITY_PLATFORM = "os_type=darwin; arch=arm64";
+const ANTIGRAVITY_USER_AGENT =
+  `antigravity/hub/${ANTIGRAVITY_VERSION} (aidev_client; ${ANTIGRAVITY_PLATFORM}; cl=${ANTIGRAVITY_CHANGELIST})`;
 
 const PROJECT_TTL_MS = 30 * 60 * 1000;
 const ONBOARD_POLL_MS = 2_000;

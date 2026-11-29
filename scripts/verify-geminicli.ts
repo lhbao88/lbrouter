@@ -230,6 +230,23 @@ check("geminicli resolves to the specialised executor", executor instanceof Gemi
 check("geminicli speaks the gemini format", executor.getFormat() === "gemini");
 check("geminicli does not force streaming", executor.forcesStream() === false);
 
+/**
+ * The client version is a per-model gate, and being below it is indistinguishable
+ * from an exhausted quota — the reported bug: a fresh account whose test passes,
+ * then answers "Resource has been exhausted (e.g. check quota)" the moment a
+ * gated model is used. The reference client refuses models to anything below
+ * 2.23.0; the identity must carry a version at or above that floor or a request
+ * for a newer model 429s on an account that has spent nothing.
+ */
+{
+  const headers: any = executor.buildHeaders({ accessToken: "t" }, false);
+  const ua = String(headers["User-Agent"] ?? "");
+  const version = Number(ua.match(/antigravity\/hub\/(\d+\.\d+\.\d+)/)?.[1]?.split(".")[0] ?? 0);
+  check("the User-Agent presents Antigravity's identity", /^antigravity\/hub\//.test(ua), ua);
+  check("with a version at or above the 2.23.0 model-gate floor", version >= 2 && /\/2\.(2[3-9]|[3-9]\d)\./.test(ua), ua);
+  check("and advertises the aidev_client metadata the real client sends", /\(aidev_client;/.test(ua), ua);
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 2. URL shape — method on the base, model nowhere in the path, traffic on daily
 // ────────────────────────────────────────────────────────────────────────────────
