@@ -102,6 +102,23 @@ export class GeminiCliExecutor extends BaseExecutor {
     return {
       model,
       ...(typeof project === "string" && project ? { project } : {}),
+      /**
+       * Opt the request into the account's Google One AI subscription credits.
+       *
+       * Without this the backend serves the call only from the account's free
+       * Code Assist quota. The reference client writes exactly this field on
+       * every generate request, and reads the balance from `loadCodeAssist`'s
+       * `paidTier.availableCredits` where `creditType === "GOOGLE_ONE_AI"`; the
+       * two are separate — the field merely *enables* the credits to be drawn,
+       * it does not conjure a balance. A subscription-only model — or a newer
+       * `gemini-3.x` id that is not on the free tier — then answers the same
+       * bare `429 RESOURCE_EXHAUSTED` a real out-of-quota account would, even
+       * though the account holds credits it never got to spend. That is the
+       * "test passes (free-tier id) but a subscription model is exhausted on a
+       * fresh account" report. `$ALT` in the reference is a per-request alt
+       * suffix, not a scope; only the credit type list is carried here.
+       */
+      enabledCreditTypes: ["GOOGLE_ONE_AI"],
       request,
     };
   }
@@ -121,12 +138,70 @@ export class GeminiCliExecutor extends BaseExecutor {
       baseUrlOverride
     );
 
+    /**
+     * A 429 is the one failure whose cause is entirely in the body's
+     * `error.details`, and the dashboard's Error column keeps only the message
+     * ("Resource has been exhausted (e.g. check quota)") — which is identical for
+     * every cause. The reference client keys its whole response off those
+     * details: `reason` is `RATE_LIMIT_EXCEEDED` (a per-model/per-minute limit,
+     * worth a short retry), `QUOTA_EXHAUSTED` (a hard allowance cap for the
+     * period), or `INSUFFICIENT_G1_CREDITS_BALANCE` (subscription credits used
+     * up), each of which needs a different remedy. So the details are written
+     * out here, once, to make an otherwise opaque 429 diagnosable from the
+     * server's stdout — the body itself is still left exactly as it arrived, so
+     * parseError and the Usage log are unchanged.
+     */
+    if (response.status === 429) await describeExhaustion(response, model);
+
     // A failure body is left exactly as it arrived, so parseError still finds
     // Google's own message instead of an unwrapped fragment of it.
     if (!response.ok) return response;
 
     return unwrap(response);
   }
+}
+
+/**
+ * Log the reason detail of a `429 RESOURCE_EXHAUSTED`, then put the body back.
+ *
+ * The response is read to a string and re-wrapped so the caller's own
+ * `parseError` still finds the original message; this is a pure side channel.
+ * `console.warn` to stdout, matching the other hot-path diagnostics (a console
+ * that dropped it was invisible in this project before — see the stderr note).
+ */
+async function describeExhaustion(response: Response, model: string): Promise<void> {
+  let text = "";
+  try {
+    text = await response.clone().text();
+  } catch {
+    return;
+  }
+  let reason = "";
+  let detail = "";
+  try {
+    const payload = JSON.parse(text);
+    const err = payload?.error ?? payload;
+    const details: any[] = Array.isArray(err?.details) ? err.details : [];
+    const info = details.find((d) => d && typeof d.reason === "string");
+    reason = String(info?.reason ?? err?.status ?? "");
+    detail = details
+      .map((d) => {
+        if (!d || typeof d !== "object") return "";
+        if (d.violations) return JSON.stringify(d.violations.slice(0, 3));
+        if (d.metadata) return JSON.stringify(d.metadata).slice(0, 200);
+        return d["@type"] ? String(d["@type"]).split(".").pop() : "";
+      })
+      .filter(Boolean)
+      .join(" | ");
+  } catch {
+    // Not JSON — just show a bounded slice so a gateway's HTML is still visible.
+  }
+  console.warn(
+    `[geminicli] 429 on ${model}` +
+      (reason ? ` reason=${reason}` : "") +
+      (detail ? ` details=${detail}` : "") +
+      ` body=${text.slice(0, 300).replace(/\s+/g, " ")}`
+  );
 }
 
 function trimBase(url: string): string {

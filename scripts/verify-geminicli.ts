@@ -344,6 +344,19 @@ check("the model moves into the body", wrapped.model === "gemini-2.5-flash", Str
 check("the project is sent alongside it", wrapped.project === "proj-x", String(wrapped.project));
 check("the gemini payload is nested under request", Array.isArray(wrapped.request?.contents) && wrapped.request.generationConfig?.maxOutputTokens === 8);
 check("model and stream do not leak into the nested request", !("model" in wrapped.request) && !("stream" in wrapped.request), Object.keys(wrapped.request).join(","));
+/**
+ * The request opts into the account's Google One AI subscription credits.
+ *
+ * Without this the backend only ever draws the free Code Assist quota, and a
+ * subscription-only or newer model answers the same bare `429 RESOURCE_EXHAUSTED`
+ * a genuinely out-of-quota account would — the "test passes, use is exhausted on
+ * a fresh account" report. The reference client writes exactly this field.
+ */
+check(
+  "the request enables Google One AI credits",
+  Array.isArray(wrapped.enabledCreditTypes) && wrapped.enabledCreditTypes[0] === "GOOGLE_ONE_AI",
+  JSON.stringify(wrapped.enabledCreditTypes)
+);
 const noProject = executor.transformRequest("m", { contents: [] }, false, { accessToken: "t" });
 check("no project means no project field, not an empty one", !("project" in noProject), Object.keys(noProject).join(","));
 
@@ -413,6 +426,23 @@ const failed = await executor.execute("gemini-2.5-flash", { contents: [], stream
 check("a failure keeps its status", failed.status === 429, String(failed.status));
 const parsed = await executor.parseError(failed);
 check("and its original error message", /quota exceeded/.test(parsed), parsed);
+
+/**
+ * A 429's cause lives in `error.details`, not its message — every cause reads the
+ * same "Resource has been exhausted (e.g. check quota)". The executor writes the
+ * reason detail to stdout so a surviving 429 is diagnosable. The body still has
+ * to reach parseError intact (asserted above), so this is a pure side channel.
+ */
+generateStatus = 429;
+const warn = console.warn;
+const logged: string[] = [];
+console.warn = (...args: any[]) => logged.push(args.join(" "));
+try {
+  await executor.execute("gemini-3-flash", { contents: [{ role: "user", parts: [{ text: "hi" }] }], stream: false }, credentials, null);
+} finally {
+  console.warn = warn;
+}
+check("a 429 logs its reason and details to stdout", logged.some((l) => /\[geminicli\] 429 on gemini-3-flash/.test(l) && /RESOURCE_EXHAUSTED/.test(l)), logged.join(" || ").slice(0, 200));
 generateStatus = 200;
 
 // ────────────────────────────────────────────────────────────────────────────────
