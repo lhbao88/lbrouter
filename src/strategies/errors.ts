@@ -197,9 +197,21 @@ export function classifyError(
 
   // Server errors → fallback with short cooldown
   if (status >= 500 && status < 600) {
+    /**
+     * A *per-model* capacity refusal does not bench the account.
+     *
+     * Gemini Code Assist answers `503 No capacity available for model X` for one
+     * model while the same account serves another a moment later — and even an
+     * id that answered 200 a minute ago can 503 on the next call. The request
+     * still falls through to the next target, but a 30s account cooldown for a
+     * shortage that is the *model's*, not the account's, took every other model
+     * on the connection out of rotation with it. A plain 503 (the account or the
+     * gateway is down) keeps its cooldown.
+     */
+    const capacityBlip = status === 503 && /no capacity|capacity available|overloaded/i.test(errorText(responseBody));
     return {
       shouldFallback: true,
-      cooldownMs: status === 503 ? 30_000 : 10_000, // 503: 30s, others: 10s
+      cooldownMs: capacityBlip ? 0 : status === 503 ? 30_000 : 10_000, // 503: 30s, others: 10s
       retryAfter,
     };
   }

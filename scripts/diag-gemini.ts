@@ -89,12 +89,26 @@ try {
 
 // ── 2. Every model on the connection: which actually answer? ───────────────────
 /**
- * A 429 on one id is often entitlement, not quota — the account serves some ids
- * and refuses others. Testing them all turns the guess into a table: an id that
- * answers `200` works now; one that `429`s is the model to stop routing to.
+ * What a status means for *this* account, per model — three things that look
+ * alike from the outside and are not:
+ *
+ *  200  the account serves this model.
+ *  503  "No capacity available for model X" — a *transient* server-side capacity
+ *       shortage, not the account. It is worth retrying; it says nothing about
+ *       entitlement. (gemini-3-flash answered 200 a moment earlier and 503 here.)
+ *  404  "Requested entity was not found" — the id is not available to this
+ *       project at all (a codename the account is not rolled into, a retired id).
+ *  429  capacity per model, resetting in well under a second — see below.
+ *
+ * The probe is paced, because these limits are per model and sub-second: a
+ * back-to-back sweep of every id trips its own 429s and reports working models
+ * as exhausted. Two spaced passes take a model as *served* if either pass says
+ * 200, and only report an id as unavailable when it is consistently 404/429.
  */
 const ids = connection.models.map((m) => m.id);
-console.log(`\n── generateContent per model (${ids.length} on this connection)`);
+const PASSES = 2;
+const GAP_MS = 1500;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const probeFor = (m: string) =>
   translateRequest(
@@ -103,29 +117,51 @@ const probeFor = (m: string) =>
     executor.formatFor(m)
   );
 
-for (const id of ids) {
+type Verdict = { status: number; reason: string; reset?: string };
+async function probe(m: string): Promise<Verdict> {
   try {
-    const response = await executor.execute(id, probeFor(id), fresh.credentials, proxyConfig, fresh.baseUrl);
+    const response = await executor.execute(m, probeFor(m), fresh.credentials, proxyConfig, fresh.baseUrl);
     const body = await response.text();
-    if (response.ok) {
-      console.log(`   200  ${id}`);
-    } else if (response.status === 429) {
-      let reason = "";
-      try {
-        const details = JSON.parse(body)?.error?.details ?? [];
-        const info = details.find((d: any) => typeof d?.reason === "string");
-        reason = info ? ` reason=${info.reason}` : "";
-      } catch {
-        /* non-JSON */
-      }
-      console.log(`   429  ${id}${reason}   ← refuses this model on your account`);
-    } else {
-      console.log(`   ${response.status}  ${id}   ${body.slice(0, 120).replace(/\s+/g, " ")}`);
+    let reason = "";
+    let reset = "";
+    try {
+      const details = JSON.parse(body)?.error?.details ?? [];
+      const info = details.find((d: any) => typeof d?.reason === "string");
+      reason = info ? String(info.reason) : "";
+      const md = details.find((d: any) => d?.metadata?.quotaResetDelay);
+      reset = md ? ` resets in ${md.metadata.quotaResetDelay}` : "";
+    } catch {
+      /* non-JSON */
     }
+    return { status: response.status, reason, reset };
   } catch (e: any) {
-    console.log(`   ERR  ${id}   ${e?.message ?? e}`);
+    return { status: -1, reason: String(e?.message ?? e) };
   }
 }
+
+console.log(`\n── probing ${ids.length} models, ${PASSES} spaced passes (${GAP_MS}ms apart)`);
+const served: string[] = [];
+const noCapacity: string[] = [];
+const unavailable: string[] = [];
+const rateLimited: string[] = [];
+for (let pass = 0; pass < PASSES; pass++) {
+  for (const id of ids) {
+    if (pass > 0 && served.includes(id)) continue; // already proven
+    const v = await probe(id);
+    if (v.status === 200) served.push(id);
+    else if (v.status === 503) noCapacity.push(id);
+    else if (v.status === 404) unavailable.push(id);
+    else if (v.status === 429) rateLimited.push(id);
+    await sleep(GAP_MS);
+  }
+}
+
+const unique = (a: string[]) => [...new Set(a)];
+console.log("\n── result");
+console.log(`  SERVED (200):        ${unique(served).join(", ") || "(none)"}`);
+console.log(`  NO CAPACITY (503):   ${unique(noCapacity).filter((m) => !served.includes(m)).join(", ") || "(none)"}  ← retry, not an account limit`);
+console.log(`  RATE-LIMITED (429):  ${unique(rateLimited).filter((m) => !served.includes(m)).join(", ") || "(none)"}  ← per-model, resets in <1s`);
+console.log(`  UNAVAILABLE (404):   ${unique(unavailable).join(", ") || "(none)"}  ← id not available to this project`);
 
 // ── 3. The next model you named, with its raw 429 details ──────────────────────
 const nextModel = process.argv[3];

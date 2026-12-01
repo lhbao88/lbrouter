@@ -42,6 +42,16 @@ const MODEL_GONE = [
   "has been discontinued",
   "has been deprecated",
   "is deprecated",
+  /**
+   * Google's protobuf "entity not found" wording, which Gemini Code Assist
+   * returns for a model id the account's project does not have — the codename
+   * ids a catalogue lists (gemini-4-*, gemini-3.8-*) but the generate endpoint
+   * then 404s, every single time. It is the id, not a routing miss: a bare
+   * "Not Found" or a load balancer's "Provider returned error" is deliberately
+   * *not* matched, so this only acts on the one phrase Google itself uses for a
+   * resource that does not exist.
+   */
+  "requested entity was not found",
 ];
 
 /**

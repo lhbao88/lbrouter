@@ -37,12 +37,23 @@ function check(label: string, cond: boolean, detail = "") {
   }
 }
 
-// ── fake upstream: fails only the account whose key is "key-a" ─────────────
+// ── fake upstream: fails only the account whose key starts with "key-a" ─────
+/**
+ * `key-a` is a plain 500; `key-cap` is a per-model "No capacity available" 503;
+ * everything else answers 200. The model all of them serve is the same, so a
+ * capacity blip on the first key still falls through to the healthy second.
+ */
 const server = createServer((req, res) => {
   const auth = String(req.headers.authorization || "");
   const chunks: any[] = [];
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
+    if (auth.includes("key-cap")) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      return res.end(
+        JSON.stringify({ error: { message: "No capacity available for model llama-3.3-70b-versatile on the server", status: "UNAVAILABLE" } })
+      );
+    }
     if (auth.includes("key-a")) {
       res.writeHead(500, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ error: { message: "Internal server error" } }));
@@ -121,6 +132,23 @@ try {
     a2Until > 0 && a2Until < 30_000,
     `${a2Until}ms`
   );
+
+  /**
+   * ── A per-model capacity 503 never parks the connection ─────────────────
+   *
+   * Gemini Code Assist answers 503 "No capacity available for model X" for one
+   * model while the account serves another a moment later. Counting that as an
+   * upstream fault drove the whole account into auto-cooldown, so every model on
+   * it then looked dead. The request still falls through; the account stays up.
+   */
+  for (const conn of getAllConnections()) if (conn.provider === "groq") deleteConnection(conn.id);
+  const cap = add("cap", 0);
+  add("cap-b", 1);
+  updateSetting("autoCooldownThreshold", 2);
+  await executeFallback(targets(), body);
+  await executeFallback(targets(), body);
+  const capAfter = getConnectionById(cap.id);
+  check("a per-model 503 does not park the connection", !capAfter?.cooldownUntil, capAfter?.cooldownUntil ?? "none");
 } finally {
   server.close();
   closeDb();

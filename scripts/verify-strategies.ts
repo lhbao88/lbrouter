@@ -290,6 +290,15 @@ try {
       isModelRetired(404, "The model llama-3.3-70b has reached its end of life and is no longer available")
     );
     check("a 404 saying 'no longer supported' counts", isModelRetired(404, "model X is no longer supported"));
+    /**
+     * Google's protobuf "entity not found" is the id not existing for this
+     * project — Gemini Code Assist's answer for a catalogue codename it does not
+     * serve. It retires; a bare "Not Found" (the routing-miss case below) does not.
+     */
+    check(
+      "a 404 'Requested entity was not found' counts",
+      isModelRetired(404, 'Requested entity was not found.')
+    );
     check("a bare 404 does not", !isModelRetired(404, "Not Found"));
     check("a load balancer's 404 does not", !isModelRetired(404, "Provider returned error"));
     check("a 404 naming an account does not", !isModelRetired(404, "Function 'abc': Not found for account 'x'"));

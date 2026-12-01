@@ -331,7 +331,20 @@ export async function executeFallback(
        * Only real upstream faults count: a client error (400/404/422, marked
        * `blameUpstream: false`) is the request's fault, not the connection's.
        */
-      const isUpstreamFault = !ok && opts?.blameUpstream !== false;
+      /**
+       * A capacity refusal is not the connection's fault.
+       *
+       * Gemini Code Assist answers 503 "No capacity available for model X" for
+       * an individual model while the same account serves another model a
+       * moment later — and, on this provider, a model that answered 200 a minute
+       * ago can 503 on the next call. Counting that as an upstream fault let a
+       * per-model capacity blip drive the whole account into auto-cooldown,
+       * after which *every* model on it looked dead. The request still falls
+       * through to the next target (that is `classifyError`'s job), but the
+       * connection's health is spared so it keeps serving its working models.
+       */
+      const capacityBlip = status === 503 && /no capacity|capacity available|overloaded/i.test(error ?? "");
+      const isUpstreamFault = !ok && opts?.blameUpstream !== false && !capacityBlip;
       if (isUpstreamFault && settings.autoCooldownThreshold > 0) {
         // recordConnectionResult just incremented the streak, so read it fresh.
         const fresh = getConnectionById(target.connection.id);
