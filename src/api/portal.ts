@@ -35,6 +35,7 @@ import {
 import {
   getUserById,
   getUserByEmail,
+  getUserByCanonicalEmail,
   getPasswordHash,
   createUser,
   updateUser,
@@ -337,7 +338,22 @@ portal.post("/register", async (c) => {
   if (isDisposableEmail(email, blockedEmailDomains())) {
     return c.json({ error: "Please sign up with a permanent email address — disposable inboxes are not accepted." }, 400);
   }
-  if (getUserByEmail(email)) return c.json({ error: "An account with this email already exists." }, 409);
+  // One mailbox, one account: refuse a `+tag` sub-address or (Gmail) dotted alias
+  // when the base address is already registered. Without this, one real inbox
+  // mints unlimited distinct addresses that slip past the plain comparison and
+  // the disposable-domain list — the observed `foo+<tag>@gmail.com` wave.
+  const existing = getUserByCanonicalEmail(email);
+  if (existing) {
+    return c.json(
+      {
+        error: existing.email === email
+          ? "An account with this email already exists."
+          : "An account already exists for this mailbox. Log in, or ask the operator for extra accounts.",
+        emailExists: true,
+      },
+      409
+    );
+  }
 
   // Turnstile gate, when the operator has configured it. Verified before the
   // password is hashed or the account is written, so a bot's request costs us

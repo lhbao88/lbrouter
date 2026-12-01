@@ -271,6 +271,12 @@ function runMigrations(db: Database.Database) {
     db.pragma("user_version = 38");
   }
 
+  if (version < 39) {
+    console.log("Running migration 039...");
+    migration039(db);
+    db.pragma("user_version = 39");
+  }
+
   console.log(`Database ready at version ${db.pragma("user_version", { simple: true })}`);
 }
 
@@ -1519,6 +1525,29 @@ function migration037(db: Database.Database) {
  */
 function migration038(db: Database.Database) {
   addColumn(db, "connections", "headers", "TEXT NOT NULL DEFAULT '{}'");
+}
+
+/**
+ * A canonical form of each account's email, so one mailbox cannot register many
+ * accounts through `+tag` sub-addressing or (for Gmail) dotted aliases.
+ *
+ * `email` is stored exactly as the person typed it — mail must keep reaching
+ * them. The comparison key lives beside it and is null for an account with no
+ * email (OAuth-only) or one created before this migration, whose email the
+ * portal backfills lazily (see `backfillCanonicalEmails`). A partial UNIQUE
+ * index on a non-null key would be the strongest guard, but SQLite cannot add a
+ * UNIQUE index to a table with a NULL-tolerant column that already holds
+ * duplicates; the register path checks canonical equality instead, and the
+ * index below merely speeds that lookup.
+ */
+function migration039(db: Database.Database) {
+  addColumn(db, "users", "emailCanonical", "TEXT");
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_users_email_canonical ON users(emailCanonical)"
+  );
+  // Existing rows get their key computed by the store layer on open, which has
+  // the canonicaliser; doing it in TypeScript keeps one implementation of the
+  // rule rather than a SQL approximation that could drift from it.
 }
 
 /**

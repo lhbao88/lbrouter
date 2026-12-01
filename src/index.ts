@@ -17,7 +17,7 @@ import portal from "./api/portal.js";
 import payments from "./api/payments.js";
 import rewards from "./api/rewards.js";
 import { pruneReplayState } from "./store/replayStore.js";
-import { installBilling } from "./store/userRepos.js";
+import { installBilling, backfillCanonicalEmails } from "./store/userRepos.js";
 import { pruneEmailTokens, setLowBalanceMailHook } from "./store/userRepos.js";
 import { sendLowBalance, drainBroadcastQueue, isBroadcastDraining } from "./services/mailer.js";
 
@@ -371,6 +371,9 @@ export function start(): void {
 
   // Initialize database (runs migrations)
   getDb();
+  // Fill the canonical email key for accounts that predate migration 039, so the
+  // one-mailbox duplicate guard can match them. No-op once every row is keyed.
+  backfillCanonicalEmails();
   // Wire the wallet-debit hook into the usage-logging path, and tell it how to
   // read the operator's free-token cap — settings.ts imports userRepos, so the
   // join has to happen here rather than by import.

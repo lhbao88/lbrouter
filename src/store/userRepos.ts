@@ -16,6 +16,7 @@
 import { randomBytes } from "node:crypto";
 import { getDb } from "./db.js";
 import { stmt } from "./stmtCache.js";
+import { canonicalEmail, sameMailbox } from "../auth/emailCanonical.js";
 import { getApiKeyById, setChargeUsageHook, addApiKeySpend } from "./repos.js";
 import { RateLimiter } from "../net/rateLimiter.js";
 import { resolvedReferral, getSettings } from "../settings.js";
@@ -68,6 +69,33 @@ export function getUserByEmail(email: string): User | null {
     .prepare("SELECT * FROM users WHERE email = ?")
     .get(email.trim().toLowerCase()) as any;
   return row ? rowToUser(row) : null;
+}
+
+/**
+ * The account whose email is the *same mailbox* as `email` — matching `+tag`
+ * sub-addresses and (for Gmail) dotted aliases to the account that already
+ * holds the base address. Returns null when no account (or no account with an
+ * email) matches.
+ *
+ * This is the duplicate check the register and social-signup paths use, so one
+ * inbox cannot mint many accounts by varying a `+tag`. It prefers a row whose
+ * canonical key is stored; a row created before migration 039 has a null key
+ * until {@link backfillCanonicalEmails} has run, so a miss falls back to
+ * comparing against every stored address (rare, and only for legacy rows).
+ */
+export function getUserByCanonicalEmail(email: string): User | null {
+  const key = canonicalEmail(email);
+  if (!key) return null;
+  const direct = getDb()
+    .prepare("SELECT * FROM users WHERE emailCanonical = ? LIMIT 1")
+    .get(key) as any;
+  if (direct) return rowToUser(direct);
+
+  // Legacy rows predate the canonical column: compare in TS against the rest.
+  for (const u of getAllUsers()) {
+    if (u.email && sameMailbox(u.email, email)) return u;
+  }
+  return null;
 }
 
 /** The stored `salt:hash`, or null for an OAuth-only account. Never leaves this layer. */
@@ -281,11 +309,12 @@ export function createUser(data: NewUser): User {
   const email = data.email ? data.email.trim().toLowerCase() : null;
 
   stmt(`
-    INSERT INTO users (id, email, passwordHash, passwordSalt, displayName, role, emailVerified, disabled, locale, createdAt, updatedAt)
-    VALUES (?, ?, ?, NULL, ?, ?, ?, 0, ?, ?, ?)
+    INSERT INTO users (id, email, emailCanonical, passwordHash, passwordSalt, displayName, role, emailVerified, disabled, locale, createdAt, updatedAt)
+    VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 0, ?, ?, ?)
   `).run(
     id,
     email,
+    canonicalEmail(email),
     data.passwordHash ?? null,
     data.displayName?.trim() || (email ? email.split("@")[0] : "User"),
     data.role === "admin" ? "admin" : "user",
@@ -387,6 +416,28 @@ export function pruneSignupIps(olderThanIso: string): void {
 }
 
 /**
+ * Fill `emailCanonical` for accounts that predate migration 039.
+ *
+ * The canonicaliser lives in TypeScript (see `auth/emailCanonical.ts`), so the
+ * migration could not compute this in SQL without duplicating — and risking a
+ * drift from — the rule. This runs once on open, touches only null-keyed rows,
+ * and is a no-op after the first pass. Idempotent and cheap: a straight scan of
+ * the users table, which is small next to usage.
+ */
+export function backfillCanonicalEmails(): void {
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT id, email FROM users WHERE emailCanonical IS NULL AND email IS NOT NULL")
+    .all() as Array<{ id: string; email: string }>;
+  if (!rows.length) return;
+  const upd = db.prepare("UPDATE users SET emailCanonical = ? WHERE id = ?");
+  const tx = db.transaction(() => {
+    for (const r of rows) upd.run(canonicalEmail(r.email), r.id);
+  });
+  tx();
+}
+
+/**
  * Delete an account and everything keyed to it, in one transaction.
  *
  * The schema has no foreign keys (see db.ts), so nothing cascades: every table
@@ -484,7 +535,7 @@ export function findOrCreateOAuthUser(
     if (user) return { user, created: false };
   }
 
-  let user = trustedEmail ? getUserByEmail(trustedEmail) : null;
+  let user = trustedEmail ? getUserByCanonicalEmail(trustedEmail) : null;
   const created = !user;
   if (!user) {
     user = createUser({ email: trustedEmail, displayName, emailVerified: true });

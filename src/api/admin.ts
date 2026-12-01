@@ -115,6 +115,7 @@ import { webhookUrl } from "../payments/http.js";
 import { blockedEmailDomains, resolvedSmtp } from "../settings.js";
 import { allRewardNetworks, liveRewardNetworks, rewardPayout } from "../rewards/index.js";
 import { isDisposableEmail } from "../auth/disposableEmail.js";
+import { canonicalEmail } from "../auth/emailCanonical.js";
 
 const admin = new Hono();
 
