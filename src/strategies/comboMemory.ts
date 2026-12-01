@@ -57,15 +57,28 @@ function memberKey(combo: string, target: ResolvedTarget): string {
 export function isPassExhausted(message: string): boolean {
   const text = (message || "").toLowerCase();
   if (!text) return false;
+  /**
+   * A bare "quota" is deliberately absent. Google's ordinary *rate-limit*
+   * message is "Resource has been exhausted (e.g. check quota)" — the word
+   * "quota" is in every throttled response, so matching it treated a sub-second
+   * per-model throttle (reason RATE_LIMIT_EXCEEDED, "Resets in 0s") as an
+   * exhausted pass and parked the account for an hour, three accounts at once,
+   * over a limit that clears in milliseconds. Only wording that names an
+   * *allowance running out* counts; a real quota cap spells itself out.
+   */
   return [
     "pass allowance",
     "allowance for this period",
+    "allowance has been used",
     "spending limit",
     "spending-limit",
     "out of credit",
     "insufficient",
     "no credit",
-    "quota",
+    "quota exceeded",
+    "quota_exhausted",
+    "quota exceeded for",
+    "exceeded your current quota",
     "balance",
     "payment required",
     "personal-team-blocked",

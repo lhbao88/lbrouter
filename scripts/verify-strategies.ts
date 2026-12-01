@@ -308,6 +308,55 @@ try {
   }
 
   /**
+   * A transient 429 is not an exhausted pass — the bug that parked all three
+   * accounts for an hour.
+   *
+   * Google's ordinary rate-limit message is "Resource has been exhausted (e.g.
+   * check quota)". It contains the word "quota", and matching that bare word
+   * treated a sub-second per-model throttle as an out-of-allowance account, so
+   * `classifyError` gave it a 3,600,000 ms cooldown — every account at once,
+   * over a limit that "Resets in 0s". The word must not decide this alone.
+   */
+  {
+    const { classifyError } = await import("../src/strategies/errors.js");
+    const { isPassExhausted } = await import("../src/strategies/comboMemory.js");
+
+    check(
+      "Google's rate-limit message is not an exhausted pass",
+      !isPassExhausted('Resource has been exhausted (e.g. check quota).')
+    );
+    const rateLimit = classifyError(429, 'Resource has been exhausted (e.g. check quota).');
+    check("a plain rate-limit 429 gets a short cooldown, not an hour", rateLimit.cooldownMs === 60_000, `${rateLimit.cooldownMs}`);
+
+    check("a genuine quota-exceeded message is an exhausted pass", isPassExhausted("Quota exceeded for quota metric 'GenerateContent'"));
+    const exhausted = classifyError(429, "insufficient balance");
+    check("an exhausted allowance 429 still gets an hour", exhausted.cooldownMs === 3_600_000, `${exhausted.cooldownMs}`);
+
+    /**
+     * When Google names a reset delay, honour it — a sub-second `quotaResetDelay`
+     * or `RetryInfo.retryDelay` must not become a flat minute.
+     */
+    const withDelay = classifyError(
+      429,
+      JSON.stringify({
+        error: {
+          code: 429,
+          message: "You have exhausted your capacity on this model. Resets in 0s.",
+          status: "RESOURCE_EXHAUSTED",
+          details: [{ metadata: { quotaResetDelay: "628.916725ms" } }],
+        },
+      })
+    );
+    check("a named reset delay is honoured, so the throttle cools for <1s", withDelay.cooldownMs !== undefined && withDelay.cooldownMs < 2_000, `${withDelay.cooldownMs}`);
+
+    const withRetryInfo = classifyError(
+      429,
+      JSON.stringify({ error: { details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1.5s" }] } })
+    );
+    check("a RetryInfo Duration is read too", withRetryInfo.cooldownMs === 1_500, `${withRetryInfo.cooldownMs}`);
+  }
+
+  /**
    * A model that keeps failing *on this account* is switched off on its own.
    *
    * A scanned catalogue lists ids the account cannot use (a bare 429 with no

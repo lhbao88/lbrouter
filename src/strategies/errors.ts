@@ -55,12 +55,19 @@ export function classifyError(
    * allowance — "insufficient balance", an out-of-quota plan — which will not
    * clear in a minute. Those get an hour, matching the `402` path, so a combo
    * does not put the member first again the moment the minute lapses.
+   *
+   * A server-named `Retry-After` wins. Google Code Assist also *tells us* when a
+   * limit resets, in `error.details` — a `RetryInfo` with `retryDelay` or a
+   * metadata `quotaResetDelay` — and for an ordinary rate limit that is under a
+   * second, where a flat minute was far too long. Honouring it keeps a single
+   * throttled call from parking the account for a whole minute.
    */
   if (status === 429) {
-    const quota = isPassExhausted(errorText(responseBody));
+    const detailDelay = googleRetryDelayMs(responseBody);
+    const waitMs = retryAfter ? 0 : detailDelay ?? (isPassExhausted(errorText(responseBody)) ? 3_600_000 : 60_000);
     return {
       shouldFallback: true,
-      cooldownMs: retryAfter ? 0 : quota ? 3_600_000 : 60_000,
+      cooldownMs: waitMs,
       retryAfter,
     };
   }
@@ -294,6 +301,51 @@ function looksLikeContextLimit(responseBody?: any, headers?: Headers): boolean {
 function errorText(responseBody?: any): string {
   if (!responseBody) return "";
   return typeof responseBody === "string" ? responseBody : JSON.stringify(responseBody);
+}
+
+/**
+ * The reset delay Google names in a 429, in milliseconds, when it gives one.
+ *
+ * Code Assist puts it in `error.details`: a `RetryInfo` whose `retryDelay` is a
+ * protobuf Duration string ("0.628s"), or an `ErrorInfo` whose `metadata` carries
+ * `quotaResetDelay` ("628.916725ms"). Both describe a *per-model throttle* that
+ * clears in well under a second — far shorter than the flat minute a bare 429
+ * got. `>= 0` only; an unparseable or absent value returns undefined so the
+ * caller falls back to its own default.
+ */
+function googleRetryDelayMs(responseBody?: any): number | undefined {
+  if (!responseBody) return undefined;
+  let payload: any;
+  try {
+    payload = typeof responseBody === "string" ? JSON.parse(responseBody) : responseBody;
+  } catch {
+    return undefined;
+  }
+  const details: any[] = Array.isArray(payload?.error?.details) ? payload.error.details : [];
+
+  /** A Duration ("12.5s", "0.628s") or a Go duration ("628.916725ms", "1.2s"). */
+  const parse = (raw: unknown): number | undefined => {
+    if (typeof raw !== "string") return undefined;
+    const s = raw.trim().toLowerCase();
+    const duration = s.match(/^(\d+(?:\.\d+)?)s$/);
+    if (duration) return Math.round(parseFloat(duration[1]) * 1000);
+    const go = s.match(/^(\d+(?:\.\d+)?)(ms|µs|us|ns)$/);
+    if (go) {
+      const n = parseFloat(go[1]);
+      const unit = go[2] === "ms" ? 1 : go[2] === "ns" ? 1e-6 : 1e-3;
+      return Math.round(n * unit);
+    }
+    return undefined;
+  };
+
+  for (const d of details) {
+    if (!d || typeof d !== "object") continue;
+    const direct = parse(d.retryDelay);
+    if (direct !== undefined) return direct;
+    const viaMeta = parse(d.metadata?.quotaResetDelay);
+    if (viaMeta !== undefined) return viaMeta;
+  }
+  return undefined;
 }
 
 /**
