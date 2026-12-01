@@ -1,27 +1,26 @@
 /**
- * Print the *reason* behind a Gemini CLI 429, and the account's credit state.
+ * Diagnose a Gemini CLI (Code Assist) failure across *every* signed-in account.
  *
- * Run this ON the server (it uses the live DATA_DIR and the stored connection),
- * from the project root, after `npm run build`:
+ * A brouter install can hold several Google accounts, and they are not equal: a
+ * free-tier account serves only a subset of models, a paid one serves the rest.
+ * A model that fails then is usually being sent to the *wrong* account — the
+ * free one — not being broken. This script answers three questions at once:
  *
- *   npx tsx scripts/diag-gemini.ts gemini-3-flash
+ *  1. For each Gemini account: its tier (`free-tier` / `PRO` / …) and credits.
+ *  2. For a given model, on each account, in BOTH the non-streaming path and the
+ *     streaming path real clients use: does it answer, and with what error?
+ *  3. Whether routing would put that model on an account that can actually serve
+ *     it (the resolved target order), so a misroute is visible before a request.
  *
- * A bare `429 RESOURCE_EXHAUSTED` ("Resource has been exhausted (e.g. check
- * quota)") is the same four-word message whatever caused it — the difference is
- * only in `error.details[].reason`:
+ * Usage, on the server, from the project root:
  *
- *   RATE_LIMIT_EXCEEDED         a per-model / per-minute limit; clears shortly.
- *   QUOTA_EXHAUSTED             a hard allowance cap for the period.
- *   INSUFFICIENT_G1_CREDITS_BALANCE  subscription credits used up.
+ *   npx tsx scripts/diag-gemini.ts                     # all accounts, gemini-4-hydrogen-high
+ *   npx tsx scripts/diag-gemini.ts gemini-4-hydrogen-high
+ *   npx tsx scripts/diag-gemini.ts --all-models         # sweep every id on account #1
  *
- * and in whether the account even has Google One AI credits to draw
- * (`loadCodeAssist` → `paidTier.availableCredits`). This script performs the real
- * request the router makes — same host, same `enabledCreditTypes`, same
- * translation — and prints the raw 429 body plus the credit read, so the next
- * step is chosen from evidence instead of guessed.
- *
- * It never falls back to another host: the request is one POST to the traffic
- * host, so the answer is exactly what real use sees.
+ * It never falls back and never writes: each call is one request to the traffic
+ * host with the connection's own credentials, so the answer is exactly what real
+ * use sees from that account.
  */
 import { getAllConnections } from "../src/store/repos.js";
 import { ensureFreshConnection } from "../src/oauth/refresh.js";
@@ -29,157 +28,115 @@ import { getExecutor } from "../src/executors/index.js";
 import { resolveProxyConfig } from "../src/net/resolveProxy.js";
 import { translateRequest } from "../src/translate/index.js";
 import { proxyFetch } from "../src/net/proxyFetch.js";
+import { resolveDirectAll } from "../src/strategies/resolve.js";
 
-const model = process.argv[2] || "gemini-3-flash";
+const UA = "antigravity/hub/2.35.2 (aidev_client; os_type=darwin; arch=arm64; cl=1029311855)";
+const args = process.argv.slice(2);
+const allModels = args.includes("--all-models");
+const model = args.find((a) => !a.startsWith("--")) || "gemini-4-hydrogen-high";
 
-function fail(message: string): never {
-  console.error(`\n${message}\n`);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const accounts = getAllConnections().filter((c) => c.provider === "geminicli");
+if (accounts.length === 0) {
+  console.error("\nNo geminicli connection in this DATA_DIR — run this on the server that has the account signed in.\n");
   process.exit(1);
 }
 
-const connection = getAllConnections().find((c) => c.provider === "geminicli");
-if (!connection) fail("No geminicli connection in this DATA_DIR — run this on the server that has the account signed in.");
-
-console.log(`Using connection ${connection.id} (${connection.label})`);
-console.log(`Model: ${model}\n`);
-
-const fresh = await ensureFreshConnection(connection);
 const executor = getExecutor("geminicli");
-const proxyConfig = resolveProxyConfig(fresh);
 
-// ── 1. The credit read the reference uses (loadCodeAssist → paidTier) ──────────
-try {
-  const res = await proxyFetch(
-    "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${fresh.credentials.accessToken}`,
-        "Content-Type": "application/json",
-        "User-Agent": "antigravity/hub/2.35.2 (aidev_client; os_type=darwin; arch=arm64; cl=1029311855)",
-      },
-      body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
-      signal: AbortSignal.timeout(30_000),
-    },
-    proxyConfig
-  );
-  const text = await res.text();
-  console.log(`── loadCodeAssist: HTTP ${res.status}`);
+/** One account's tier and credit state, read from loadCodeAssist. */
+async function tierOf(fresh: any): Promise<string> {
+  const proxyConfig = resolveProxyConfig(fresh);
   try {
-    const payload = JSON.parse(text);
-    const credits = payload?.paidTier?.availableCredits;
-    console.log(`   currentTier: ${payload?.currentTier?.id ?? "(none)"}`);
-    console.log(`   paidTier:    ${payload?.paidTier?.id ?? "(none)"}`);
-    if (Array.isArray(credits) && credits.length) {
-      for (const c of credits) {
-        console.log(
-          `   credit ${c?.creditType}: amount=${c?.creditAmount} min=${c?.minimumCreditAmountForUsage}`
-        );
-      }
-    } else {
-      console.log("   availableCredits: (none — no Google One AI credits on this account)");
-    }
-    console.log(`   cloudaicompanionProject: ${payload?.cloudaicompanionProject ?? fresh.credentials.providerSpecificData?.projectId ?? "(none)"}`);
-  } catch {
-    console.log(`   body: ${text.slice(0, 300)}`);
+    const res = await proxyFetch(
+      "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${fresh.credentials.accessToken}`, "Content-Type": "application/json", "User-Agent": UA },
+        body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
+        signal: AbortSignal.timeout(30_000),
+      },
+      proxyConfig
+    );
+    const text = await res.text();
+    const p = JSON.parse(text);
+    const current = p?.currentTier?.id ?? "(none)";
+    const paid = p?.paidTier?.id ?? "(none)";
+    const credits = Array.isArray(p?.paidTier?.availableCredits) ? p.paidTier.availableCredits : [];
+    const one = credits.find((c: any) => String(c?.creditType).toUpperCase() === "GOOGLE_ONE_AI");
+    const credit = one ? `credits=${one.creditAmount} (min ${one.minimumCreditAmountForUsage ?? 0})` : "no-credits";
+    return `tier=${current} paid=${paid} ${credit}`;
+  } catch (e: any) {
+    return `loadCodeAssist failed: ${e?.message ?? e}`;
   }
-} catch (e: any) {
-  console.log(`── loadCodeAssist failed: ${e?.message ?? e}`);
 }
 
-// ── 2. Every model on the connection: which actually answer? ───────────────────
-/**
- * What a status means for *this* account, per model — three things that look
- * alike from the outside and are not:
- *
- *  200  the account serves this model.
- *  503  "No capacity available for model X" — a *transient* server-side capacity
- *       shortage, not the account. It is worth retrying; it says nothing about
- *       entitlement. (gemini-3-flash answered 200 a moment earlier and 503 here.)
- *  404  "Requested entity was not found" — the id is not available to this
- *       project at all (a codename the account is not rolled into, a retired id).
- *  429  capacity per model, resetting in well under a second — see below.
- *
- * The probe is paced, because these limits are per model and sub-second: a
- * back-to-back sweep of every id trips its own 429s and reports working models
- * as exhausted. Two spaced passes take a model as *served* if either pass says
- * 200, and only report an id as unavailable when it is consistently 404/429.
- */
-const ids = connection.models.map((m) => m.id);
-const PASSES = 2;
-const GAP_MS = 1500;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** What one request returned, in a word and the raw detail. */
+function classify(status: number, body: string): string {
+  if (status === 200) return "200 OK";
+  let reason = "";
+  try {
+    const details = JSON.parse(body)?.error?.details ?? [];
+    const info = details.find((d: any) => typeof d?.reason === "string");
+    reason = info ? String(info.reason) : "";
+  } catch {
+    /* non-JSON */
+  }
+  const tag = status === 503 ? "503 no-capacity" : status === 404 ? "404 unavailable" : `${status}${reason ? " " + reason : ""}`;
+  return `${tag}  ${body.slice(0, 140).replace(/\s+/g, " ")}`;
+}
 
-const probeFor = (m: string) =>
-  translateRequest(
-    { model: m, messages: [{ role: "user", content: "Say OK" }], stream: false },
+/** Probe one model one way (stream or not), attempting a few times when it 429s. */
+async function probe(fresh: any, m: string, stream: boolean): Promise<{ status: number; body: string }> {
+  const proxyConfig = resolveProxyConfig(fresh);
+  const body = translateRequest(
+    { model: m, messages: [{ role: "user", content: "Say OK" }], stream },
     "openai",
     executor.formatFor(m)
   );
-
-type Verdict = { status: number; reason: string; reset?: string };
-async function probe(m: string): Promise<Verdict> {
-  try {
-    const response = await executor.execute(m, probeFor(m), fresh.credentials, proxyConfig, fresh.baseUrl);
-    const body = await response.text();
-    let reason = "";
-    let reset = "";
-    try {
-      const details = JSON.parse(body)?.error?.details ?? [];
-      const info = details.find((d: any) => typeof d?.reason === "string");
-      reason = info ? String(info.reason) : "";
-      const md = details.find((d: any) => d?.metadata?.quotaResetDelay);
-      reset = md ? ` resets in ${md.metadata.quotaResetDelay}` : "";
-    } catch {
-      /* non-JSON */
-    }
-    return { status: response.status, reason, reset };
-  } catch (e: any) {
-    return { status: -1, reason: String(e?.message ?? e) };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await executor.execute(m, body, fresh.credentials, proxyConfig, fresh.baseUrl);
+    const text = await response.text();
+    // A sub-second per-model 429 clears on its own — retry, do not report it as
+    // a refusal. Anything else is the account's real answer.
+    if (response.status !== 429) return { status: response.status, body: text };
+    if (attempt < 2) await sleep(1200);
+    else return { status: response.status, body: text };
   }
+  return { status: 0, body: "" };
 }
 
-console.log(`\n── probing ${ids.length} models, ${PASSES} spaced passes (${GAP_MS}ms apart)`);
-const served: string[] = [];
-const noCapacity: string[] = [];
-const unavailable: string[] = [];
-const rateLimited: string[] = [];
-for (let pass = 0; pass < PASSES; pass++) {
+console.log(`\nModels: ${allModels ? "(sweep account #1)" : model}`);
+console.log(`Accounts: ${accounts.length}\n`);
+
+for (const [i, connection] of accounts.entries()) {
+  const fresh = await ensureFreshConnection(connection);
+  console.log(`── Account ${i + 1}/${accounts.length}: ${connection.id} (${connection.label})`);
+  console.log(`   ${await tierOf(fresh)}`);
+
+  const ids = allModels ? connection.models.map((m) => m.id) : [model];
   for (const id of ids) {
-    if (pass > 0 && served.includes(id)) continue; // already proven
-    const v = await probe(id);
-    if (v.status === 200) served.push(id);
-    else if (v.status === 503) noCapacity.push(id);
-    else if (v.status === 404) unavailable.push(id);
-    else if (v.status === 429) rateLimited.push(id);
-    await sleep(GAP_MS);
+    const plain = await probe(fresh, id, false);
+    const streaming = await probe(fresh, id, true);
+    console.log(`   ${id}`);
+    console.log(`      non-stream: ${classify(plain.status, plain.body)}`);
+    console.log(`      stream:     ${classify(streaming.status, streaming.body)}`);
+    if (!allModels) await sleep(1200);
   }
-}
 
-const unique = (a: string[]) => [...new Set(a)];
-console.log("\n── result");
-console.log(`  SERVED (200):        ${unique(served).join(", ") || "(none)"}`);
-console.log(`  NO CAPACITY (503):   ${unique(noCapacity).filter((m) => !served.includes(m)).join(", ") || "(none)"}  ← retry, not an account limit`);
-console.log(`  RATE-LIMITED (429):  ${unique(rateLimited).filter((m) => !served.includes(m)).join(", ") || "(none)"}  ← per-model, resets in <1s`);
-console.log(`  UNAVAILABLE (404):   ${unique(unavailable).join(", ") || "(none)"}  ← id not available to this project`);
-
-// ── 3. The next model you named, with its raw 429 details ──────────────────────
-const nextModel = process.argv[3];
-if (nextModel) {
-  console.log(`\n── raw 429 details for ${nextModel}`);
-  try {
-    const response = await executor.execute(nextModel, probeFor(nextModel), fresh.credentials, proxyConfig, fresh.baseUrl);
-    const body = await response.text();
-    console.log(`   HTTP ${response.status}`);
+  // Routing: which account(s) would a direct `geminicli/<model>` request go to?
+  if (!allModels) {
     try {
-      const details = JSON.parse(body)?.error?.details ?? [];
-      console.log(`   ${JSON.stringify(details, null, 2).slice(0, 1500)}`);
-    } catch {
-      console.log(`   ${body.slice(0, 600)}`);
+      const targets = resolveDirectAll("geminicli", model);
+      const order = targets.map((t) => `${t.connection.label}(${t.connection.id})`);
+      console.log(`   → routing for "${model}": ${order.length ? order.join(" , ") : "(no target — model disabled on every account)"}`);
+      console.log(`     this account is ${order[0]?.includes(connection.id) ? "FIRST" : "not first"} in that order`);
+    } catch (e: any) {
+      console.log(`   → routing resolve failed: ${e?.message ?? e}`);
     }
-  } catch (e: any) {
-    console.log(`   request failed: ${e?.message ?? e}`);
   }
+  console.log("");
 }
 
 const { closeDb } = await import("../src/store/db.js");

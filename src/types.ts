@@ -181,6 +181,15 @@ export interface ModelTestResult {
   latencyMs?: number;
   status?: number;
   error?: string;
+  /**
+   * Consecutive live-traffic failures on this model, per connection.
+   *
+   * Distinct from `ok`, which is a one-off test verdict: this counts the run of
+   * *real requests* that failed on the id, and is what drives auto-disable (see
+   * `noteModelFailure`). Reset to 0 on any success. Absent on a model that has
+   * not carried traffic.
+   */
+  failures?: number;
 }
 
 export interface ModelInfo {

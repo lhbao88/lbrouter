@@ -13,6 +13,7 @@ import {
   getComboByName,
   clearUsageLogs,
   getUsageLogs,
+  getConnectionById,
 } from "../src/store/repos.js";
 import { resolveTargets } from "../src/strategies/resolve.js";
 import { executeRoundRobin } from "../src/strategies/roundRobin.js";
@@ -304,6 +305,43 @@ try {
     check("a 404 naming an account does not", !isModelRetired(404, "Function 'abc': Not found for account 'x'"));
     check("a 500 never counts", !isModelRetired(500, "the model is no longer available"));
     check("a 429 never counts", !isModelRetired(429, "model deprecated, slow down"));
+  }
+
+  /**
+   * A model that keeps failing *on this account* is switched off on its own.
+   *
+   * A scanned catalogue lists ids the account cannot use (a bare 429 with no
+   * detail to retire by, a per-model 503); leaving them enabled burns a round
+   * trip on every request. Two failures in a row disables it; a success resets
+   * the streak, and a scan keeps the off-flag so it does not silently return.
+   */
+  {
+    const { noteModelFailure, noteModelSuccess } = await import("../src/strategies/retire.js");
+    const c = createConnection({
+      provider: "groq", label: "model-fail", authType: "apikey", credentials: { apiKey: "k" },
+      priority: 0, models: [{ id: "flaky-model", name: "F" }, { id: "other-model", name: "O" }],
+    });
+    made.push(c.id);
+    const off = (id: string) => getConnectionById(c.id)?.models.find((m) => m.id === id);
+
+    const first = noteModelFailure(c.id, "flaky-model", 429, "Resource has been exhausted");
+    check("one failure does not disable the model", first === false && off("flaky-model")?.enabled !== false, `enabled=${off("flaky-model")?.enabled}`);
+    const second = noteModelFailure(c.id, "flaky-model", 429, "Resource has been exhausted");
+    check("a second consecutive failure disables it", second === true && off("flaky-model")?.enabled === false, `enabled=${off("flaky-model")?.enabled}`);
+    check("the failure count is recorded for the dashboard", off("flaky-model")?.lastTest?.failures === 2, String(off("flaky-model")?.lastTest?.failures));
+    check("the sibling model is untouched", off("other-model")?.enabled !== false);
+
+    // A success in between breaks the streak, so the next lone failure is not the
+    // second in a row and must not disable it.
+    const c2 = createConnection({
+      provider: "groq", label: "model-reset", authType: "apikey", credentials: { apiKey: "k2" },
+      priority: 0, models: [{ id: "streaky", name: "S" }],
+    });
+    made.push(c2.id);
+    noteModelFailure(c2.id, "streaky", 503, "No capacity available");
+    noteModelSuccess(c2.id, "streaky");
+    const afterReset = noteModelFailure(c2.id, "streaky", 503, "No capacity available");
+    check("a success resets the streak", afterReset === false && getConnectionById(c2.id)?.models[0].enabled !== false);
   }
 } finally {
   for (const name of ["rr", "rr2", "wt", "fu", "ch"]) {

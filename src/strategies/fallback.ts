@@ -10,7 +10,7 @@ import {
 } from "../translate/index.js";
 import { assembleCompletion } from "../translate/stream.js";
 import type { StreamUsage } from "../translate/index.js";
-import { retireReportedModel } from "./retire.js";
+import { retireReportedModel, noteModelFailure, noteModelSuccess } from "./retire.js";
 import {
   classifyError,
   calculateCooldownUntil,
@@ -619,6 +619,23 @@ ${note}` : note;
         // definitive verdict acts (see `isModelRetired`); a bare 404 does not.
         retireReportedModel(connection.id, target.model, response.status, errorText);
 
+        /**
+         * Count this failure against the *model*, and switch it off when it keeps
+         * happening — the per-model counterpart of connection auto-cooldown.
+         *
+         * A scanned catalogue lists ids the account cannot actually use (Gemini
+         * Code Assist's codenames 429/503 on a free tier), and a bare 429 there
+         * carries no detail to retire it by. Two *upstream* failures in a row on
+         * one id — and nothing between them — is the account not being served
+         * that id right now, so it drops out of rotation instead of burning a
+         * round trip on every request. A client fault (400/422 malformed body,
+         * 401/403 auth) is excluded: that is the caller's request, not the
+         * model, and repeats on every id so disabling one would be wrong.
+         */
+        if (!isClientFault(response.status) && response.status !== 401 && response.status !== 403) {
+          noteModelFailure(connection.id, target.model, response.status, errorText);
+        }
+
         // A member that is out of allowance — an exhausted pass (402) or a
         // quota-shaped 429 ("insufficient balance") — is not a dead model: it
         // comes back when the period rolls over. It is not retired; it is
@@ -713,6 +730,9 @@ ${note}` : note;
       // spent: drop it now rather than let it demote a working member until the
       // window lapses.
       forgetExhausted(combo, target);
+      // And this model answered, so its consecutive-failure streak is broken —
+      // otherwise a run of past errors would disable it on the next lone failure.
+      noteModelSuccess(connection.id, target.model);
 
       const isStreaming = body.stream || false;
 

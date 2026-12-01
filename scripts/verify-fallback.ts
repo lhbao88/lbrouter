@@ -547,8 +547,13 @@ try {
       hits.length = 0;
       clearUsageLogs();
       mode = "sse-silent";
-      reset(first.id, { cooldownUntil: null, lastError: null });
-      reset(second.id, { cooldownUntil: null, lastError: null });
+      /**
+       * Reset the model list too, not just the connection. A prior block can leave
+       * the shared model disabled — a run of timeouts now trips per-model
+       * auto-disable — and this case needs both keys to be attempted.
+       */
+      reset(first.id, { cooldownUntil: null, lastError: null, models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
+      reset(second.id, { cooldownUntil: null, lastError: null, models: [{ id: "llama-3.3-70b-versatile", name: "L" }] });
       const started = Date.now();
       let silentError: any = null;
       try {

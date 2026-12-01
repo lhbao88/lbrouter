@@ -121,3 +121,94 @@ export function retireReportedModel(
     return false;
   }
 }
+
+/**
+ * The failure count after which a model that keeps failing on a connection is
+ * switched off on its own. Two: one failure is a blip, two in a row on the same
+ * id — with no success between — is the id not being servable to this account
+ * right now (Gemini Code Assist's 429/503 for a codename the free tier does not
+ * have, say). Matches the default of the connection-level `autoCooldownThreshold`.
+ */
+export const MODEL_FAILURE_LIMIT = 2;
+
+/**
+ * Count one more live-traffic failure on `modelId`, and switch the model off once
+ * it has failed `limit` times in a row.
+ *
+ * This is the per-*model* counterpart of connection auto-cooldown. A scan lists
+ * every id a provider publishes, but an account serves only some; the rest 429 or
+ * 503 on every request forever. Without this, a model the account cannot use sat
+ * enabled in the list, was picked first on each request, paid a round trip, and
+ * fell through — every single turn — while looking like a broken connection.
+ * Switching it off drops it from routing and the model picker (it stays listed,
+ * off, with the reason), and it returns by itself the moment the account starts
+ * serving it (a top-up, a plan change) — a scan/`mergeScannedModels` keeps the
+ * off-flag only while the provider still lists the id, and a manual toggle or a
+ * later success on it re-enables it. Never throws: it runs on the failure path.
+ *
+ * Returns true when the model was switched off.
+ */
+export function noteModelFailure(
+  connectionId: string,
+  modelId: string,
+  status: number,
+  message: string,
+  limit: number = MODEL_FAILURE_LIMIT
+): boolean {
+  if (limit <= 0) return false;
+  try {
+    const connection = getConnectionById(connectionId);
+    if (!connection) return false;
+    const models = connection.models ?? [];
+    const index = models.findIndex((m) => m.id === modelId);
+    if (index === -1) return false;
+
+    const current = models[index];
+    // Already off (disabled by hand, or retired by `retireModel` on a 410 just
+    // above) — leave its verdict alone, so a retire reason is not overwritten by
+    // an ordinary failure count.
+    if (current.enabled === false) return false;
+    const failures = (current.lastTest?.failures ?? 0) + 1;
+    // Narrowing above proved it is not `false`, so reaching `limit` is the only
+    // way to disable it here.
+    const shouldDisable = failures >= limit;
+
+    const next = models.map((m, i) => {
+      if (i !== index) return m;
+      const lastTest: ModelTestResult = {
+        ...(m.lastTest ?? { ok: false, at: new Date().toISOString() }),
+        ok: false,
+        failures,
+        status,
+        error: message.slice(0, 200),
+      };
+      return { ...m, lastTest, ...(shouldDisable ? { enabled: false } : {}) };
+    });
+    updateConnection(connectionId, { models: next });
+    return shouldDisable;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A model answered — clear its failure streak so a past run of errors does not
+ * disable it on the next single failure.
+ */
+export function noteModelSuccess(connectionId: string, modelId: string): void {
+  try {
+    const connection = getConnectionById(connectionId);
+    if (!connection) return;
+    const models = connection.models ?? [];
+    const index = models.findIndex((m) => m.id === modelId);
+    if (index === -1) return;
+    const m = models[index];
+    if (!m.lastTest?.failures) return;
+    const next = models.map((x, i) =>
+      i === index ? { ...x, lastTest: { ...x.lastTest!, failures: 0 } } : x
+    );
+    updateConnection(connectionId, { models: next });
+  } catch {
+    /* best effort on the success path */
+  }
+}
