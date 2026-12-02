@@ -33,6 +33,7 @@ import { resolveDirectAll } from "../src/strategies/resolve.js";
 const UA = "antigravity/hub/2.35.2 (aidev_client; os_type=darwin; arch=arm64; cl=1029311855)";
 const args = process.argv.slice(2);
 const allModels = args.includes("--all-models");
+const bisect = args.includes("--bisect");
 const model = args.find((a) => !a.startsWith("--")) || "gemini-4-hydrogen-high";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -223,6 +224,51 @@ async function readBriefBody(response: Response): Promise<string> {
 
 console.log(`\nModels: ${allModels ? "(sweep account #1)" : model}`);
 console.log(`Accounts: ${accounts.length}\n`);
+
+/**
+ * Bisect which part of the body triggers the 429.
+ *
+ * "Say OK" answers 200 while the agent body 429s on the *same* account — so one
+ * field of the body is the trigger. Each case changes exactly one dimension from
+ * the 200 baseline and is sent on the streaming path, so the first case that
+ * flips to 429 names the cause. Run as account #1 only.
+ */
+if (bisect) {
+  const proAccount = await (async () => {
+    for (const c of accounts) {
+      const f = await ensureFreshConnection(c);
+      const t = await tierOf(f);
+      if (!/free-tier/.test(t) || /g1-pro|paid=(?!free)/.test(t)) return f;
+    }
+    return ensureFreshConnection(accounts[0]);
+  })();
+  const pc = resolveProxyConfig(proAccount);
+  const fmt = executor.formatFor(model);
+  const send = async (label: string, payload: any) => {
+    const body = translateRequest(payload, "openai", fmt);
+    const r = await executor.execute(model, body, proAccount.credentials, pc, proAccount.baseUrl);
+    const txt = await readBriefBody(r);
+    console.log(`   ${r.status === 200 ? "200 OK " : String(r.status).padEnd(6)} ${label}${r.status === 200 ? "" : "  " + txt.slice(0, 100)}`);
+    await sleep(1200);
+    return r.status;
+  };
+  const bigSystem = "You are Claude Code, Anthropic's official CLI for coding tasks. ".repeat(40);
+  const tools = [{ type: "function", function: { name: "read_file", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }];
+  const userMsg = [{ role: "user", content: "What does src/index.ts do? Be brief." }];
+
+  console.log(`Bisecting on ${proAccount.label} (${await tierOf(proAccount)})\n`);
+  await send("baseline: Say OK, stream", { model, stream: true, messages: [{ role: "user", content: "Say OK" }] });
+  await send("+ max_tokens 8000", { model, stream: true, max_tokens: 8000, messages: userMsg });
+  await send("+ max_tokens 32000", { model, stream: true, max_tokens: 32000, messages: userMsg });
+  await send("+ max_tokens 65536", { model, stream: true, max_tokens: 65536, messages: userMsg });
+  await send("+ big system (~2k) only", { model, stream: true, system: bigSystem, messages: userMsg });
+  await send("+ tools only", { model, stream: true, tools, messages: userMsg });
+  await send("+ tools + max_tokens 32k", { model, stream: true, max_tokens: 32000, tools, messages: userMsg });
+  await send("+ everything", { model, stream: true, max_tokens: 32000, system: bigSystem, tools, messages: userMsg });
+  const { closeDb } = await import("../src/store/db.js");
+  closeDb();
+  process.exit(0);
+}
 
 for (const [i, connection] of accounts.entries()) {
   const fresh = await ensureFreshConnection(connection);
