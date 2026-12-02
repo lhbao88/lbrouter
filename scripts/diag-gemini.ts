@@ -136,15 +136,49 @@ async function probe(
     executor.formatFor(m)
   );
   for (let attempt = 0; attempt < 3; attempt++) {
-    const response = await executor.execute(m, body, fresh.credentials, proxyConfig, fresh.baseUrl);
-    const text = await response.text();
+    // A hard ceiling on the whole attempt as a backstop: `execute` already bounds
+    // the wait for the first byte, and `readBriefBody` never drains a stream, but
+    // one stuck socket must not freeze the run.
+    const timed = await Promise.race([
+      (async () => {
+        const response = await executor.execute(m, body, fresh.credentials, proxyConfig, fresh.baseUrl);
+        return { status: response.status, body: await readBriefBody(response) };
+      })(),
+      sleep(20_000).then(() => ({ status: -2, body: "timed out after 20s" })),
+    ]);
+    const text = timed.body;
+    const status = timed.status;
     // A sub-second per-model 429 clears on its own — retry, do not report it as
     // a refusal. Anything else is the account's real answer.
-    if (response.status !== 429) return { status: response.status, body: text };
+    if (status !== 429) return { status, body: text };
     if (attempt < 2) await sleep(1200);
-    else return { status: response.status, body: text };
+    else return { status, body: text };
   }
   return { status: 0, body: "" };
+}
+
+/**
+ * Read only enough of a response to classify it — never drain a stream.
+ *
+ * A streaming reply from a thinking model can run for minutes; `.text()` waits
+ * for the whole body and then the script hangs on account 1. An error body is
+ * small and worth reading; a 2xx stream is answered by its status alone, so its
+ * connection is cancelled after a bounded prefix.
+ */
+async function readBriefBody(response: Response): Promise<string> {
+  if (response.status !== 200) {
+    // An error body is short — read it whole, but bound it.
+    return (await response.text().catch(() => "")).slice(0, 400);
+  }
+  const body = response.body;
+  if (!body) return "";
+  const reader = body.getReader();
+  const { value } = await Promise.race([
+    reader.read(),
+    sleep(4000).then(() => ({ value: undefined }) as any),
+  ]);
+  reader.cancel().catch(() => {});
+  return value ? new TextDecoder().decode(value).slice(0, 200) : "";
 }
 
 console.log(`\nModels: ${allModels ? "(sweep account #1)" : model}`);
@@ -166,15 +200,18 @@ for (const [i, connection] of accounts.entries()) {
 
   const ids = allModels ? connection.models.map((m) => m.id) : [model];
   for (const id of ids) {
-    const plain = await probe(fresh, id, false);
-    const streaming = await probe(fresh, id, true);
-    // The stream + realistic-body probe is the one that matches a real agent
-    // request; the others isolate whether the shape or the streaming is the trigger.
-    const realistic = await probe(fresh, id, true, true);
+    // Name each step before awaiting it, so a slow reply is visible and a hang is
+    // not mistaken for "the script stopped".
     console.log(`   ${id}`);
-    console.log(`      non-stream (Say OK):     ${classify(plain.status, plain.body)}`);
-    console.log(`      stream     (Say OK):     ${classify(streaming.status, streaming.body)}`);
-    console.log(`      stream     (agent body): ${classify(realistic.status, realistic.body)}`);
+    process.stdout.write("      non-stream (Say OK):     … ");
+    const plain = await probe(fresh, id, false);
+    console.log(classify(plain.status, plain.body));
+    process.stdout.write("      stream     (Say OK):     … ");
+    const streaming = await probe(fresh, id, true);
+    console.log(classify(streaming.status, streaming.body));
+    process.stdout.write("      stream     (agent body): … ");
+    const realistic = await probe(fresh, id, true, true);
+    console.log(classify(realistic.status, realistic.body));
     if (!allModels) await sleep(1200);
   }
 
