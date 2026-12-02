@@ -194,8 +194,18 @@ export class GeminiCliExecutor extends BaseExecutor {
     if (!message) message = text.slice(0, 400).trim() || `HTTP ${response.status}`;
 
     const info = describeExhaustion(text);
+    /**
+     * A 429 with no `error.details` is a different response from the one diag
+     * provokes (which carries `RATE_LIMIT_EXCEEDED` and a reset delay), so the
+     * reason alone — which then falls back to the bare `RESOURCE_EXHAUSTED`
+     * status — cannot say why. Append a bounded slice of the raw body so every
+     * occurrence is diagnosable from the Usage row without a re-run: a gateway's
+     * HTML, a stripped proxy error and a real Google body all look different here.
+     */
+    const raw = text.slice(0, 220).replace(/\s+/g, " ").trim();
     const extra = [info.reason, info.detail].filter(Boolean).join(" — ");
-    return extra ? `${message} [${extra}]` : message;
+    if (extra) return `${message} [${extra}]`;
+    return raw && raw !== message ? `${message} — raw: ${raw}` : message;
   }
 }
 
