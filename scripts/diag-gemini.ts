@@ -124,19 +124,55 @@ function realisticRequest(m: string, stream: boolean): any {
   };
 }
 
+/**
+ * A request in Anthropic Messages shape — what Claude Code actually sends.
+ *
+ * The failing Usage rows come from Claude Code on `/v1/messages`, which the
+ * router translates through `fromClaudeRequest`, a *different* path from the
+ * OpenAI one (`fromOpenAI`) the other probes use. A body that only that path
+ * produces — a `thinking` block, Claude tool schemas — can be refused where the
+ * OpenAI-shaped one is not, so this reproduces the exact shape a Claude client
+ * submits.
+ */
+function claudeShapedRequest(m: string, stream: boolean): any {
+  return {
+    model: m,
+    stream,
+    max_tokens: 32000,
+    system: [
+      { type: "text", text: "You are Claude Code, Anthropic's official CLI for coding tasks. " + "You help with software engineering, reading and editing files. ".repeat(40) },
+    ],
+    tools: [
+      { name: "Read", description: "Read a file", input_schema: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] } },
+      { name: "Edit", description: "Edit a file", input_schema: { type: "object", properties: { file_path: { type: "string" }, old_string: { type: "string" }, new_string: { type: "string" } }, required: ["file_path", "old_string", "new_string"] } },
+    ],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "What does src/index.ts do? Be brief." }] },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_1", name: "Read", input: { file_path: "src/index.ts" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "import { start } from './server';\nstart();" }] },
+      { role: "user", content: [{ type: "text", text: "Now answer directly." }] },
+    ],
+  };
+}
+
 /** Probe one model one way (stream or not), attempting a few times when it 429s. */
 async function probe(
   fresh: any,
   m: string,
   stream: boolean,
-  realistic = false
+  realistic = false,
+  claudeShape = false
 ): Promise<{ status: number; body: string }> {
   const proxyConfig = resolveProxyConfig(fresh);
   const body = translateRequest(
-    realistic
+    claudeShape
+      ? claudeShapedRequest(m, stream)
+      : realistic
       ? realisticRequest(m, stream)
       : { model: m, messages: [{ role: "user", content: "Say OK" }], stream },
-    "openai",
+    // The Claude shape comes in as an Anthropic request and is translated by a
+    // different inbound path than the OpenAI one — that difference is the point.
+    claudeShape ? "claude" : "openai",
     executor.formatFor(m)
   );
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -216,6 +252,9 @@ for (const [i, connection] of accounts.entries()) {
     process.stdout.write("      stream     (agent body): … ");
     const realistic = await probe(fresh, id, true, true);
     console.log(classify(realistic.status, realistic.body));
+    process.stdout.write("      stream     (Claude Code): … ");
+    const claude = await probe(fresh, id, true, false, true);
+    console.log(classify(claude.status, claude.body));
     if (!allModels) await sleep(1200);
   }
 
