@@ -102,14 +102,18 @@ function realisticRequest(m: string, stream: boolean): any {
     { type: "function", function: { name: "read_file", description: "Read a file from disk", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } },
     { type: "function", function: { name: "edit_file", description: "Edit a file", parameters: { type: "object", properties: { path: { type: "string" }, contents: { type: "string" } }, required: ["path", "contents"] } } },
   ];
+  // Claude Code sends a large output budget and a long system prompt; a per-request
+  // token ceiling on the account is exactly the kind of thing that 429s only a
+  // real body, so reproduce both here rather than with a small toy request.
+  const bigSystem =
+    "You are Claude Code, Anthropic's official CLI for coding tasks. " +
+    "You are an interactive agent that helps the user with software engineering. ".repeat(40);
   return {
     model: m,
     stream,
-    max_tokens: 8192,
+    max_tokens: 32000,
     temperature: 1,
-    system:
-      "You are a coding agent. Follow the user's instructions, use the tools to inspect and edit the repository, and explain changes briefly. " +
-      "Keep replies terse. Prefer reading before editing. Never invent file contents.",
+    system: bigSystem,
     messages: [
       { role: "user", content: "Read src/index.ts and summarize what the server does in three sentences." },
       { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "read_file", arguments: '{"path":"src/index.ts"}' } }] },
