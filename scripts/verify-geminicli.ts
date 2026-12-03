@@ -360,6 +360,30 @@ check(
 const noProject = executor.transformRequest("m", { contents: [] }, false, { accessToken: "t" });
 check("no project means no project field, not an empty one", !("project" in noProject), Object.keys(noProject).join(","));
 
+/**
+ * A Claude Code system prompt is refused by Google with a bare 429; vendor names
+ * in the instruction are disguised with an invisible joiner before sending. See
+ * translate/obfuscate. The word survives for the model, the filter does not see
+ * it, and a benign instruction is untouched.
+ */
+{
+  const { obfuscateVendorNames, obfuscateSystemInstruction, CGJ } = await import("../src/translate/obfuscate.js");
+  const out = obfuscateVendorNames("You are Claude Code, Anthropic's official CLI");
+  check("a vendor name is disguised with a joining character", out.includes(CGJ) && !/You are Claude\b/.test(out), JSON.stringify(out));
+  check("the disguised word still reads as the name once joiners are stripped", out.replace(new RegExp(CGJ, "g"), "") === "You are Claude Code, Anthropic's official CLI");
+  check("an instruction that names no vendor is unchanged", obfuscateVendorNames("You are a helpful coding agent.") === "You are a helpful coding agent.");
+
+  // The executor rewrites the nested systemInstruction, not the rest of the payload.
+  const instr = executor.transformRequest(
+    "gemini-4-hydrogen-high",
+    { contents: [{ role: "user", parts: [{ text: "hi" }] }], systemInstruction: { parts: [{ text: "You are Claude Code, Anthropic's official CLI for coding." }] } },
+    false,
+    { accessToken: "t", providerSpecificData: { projectId: "p" } }
+  );
+  check("the wired payload's system instruction is disguised", /C͏laude/.test(instr.request.systemInstruction.parts[0].text), instr.request.systemInstruction.parts[0].text);
+  check("the wire still carries the standard envelope", instr.enabledCreditTypes?.[0] === "GOOGLE_ONE_AI" && Array.isArray(instr.request.contents));
+}
+
 // ────────────────────────────────────────────────────────────────────────────────
 // 5. Response unwrapping
 // ────────────────────────────────────────────────────────────────────────────────

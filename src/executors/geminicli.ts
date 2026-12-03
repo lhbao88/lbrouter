@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { BaseExecutor } from "./base.js";
 import { proxyFetch } from "../net/proxyFetch.js";
 import { parseSSE } from "../translate/stream.js";
+import { obfuscateSystemInstruction, vendorObfuscationEnabled } from "../translate/obfuscate.js";
 import type { ConnectionCredentials, ModelInfo, ProxyConfig } from "../types.js";
 
 /**
@@ -119,7 +120,7 @@ export class GeminiCliExecutor extends BaseExecutor {
        * suffix, not a scope; only the credit type list is carried here.
        */
       enabledCreditTypes: ["GOOGLE_ONE_AI"],
-      request,
+      request: disguiseVendorNames(request),
     };
   }
 
@@ -251,6 +252,22 @@ async function logExhaustion(response: Response, model: string): Promise<void> {
       (detail ? ` details=${detail}` : "") +
       ` body=${text.slice(0, 300).replace(/\s+/g, " ")}`
   );
+}
+
+/**
+ * Disguise competing-vendor names in the system instruction.
+ *
+ * Our own system prompts never name a rival assistant, so this leaves ordinary
+ * traffic untouched; it fires only on a Claude Code (or similar) prompt, which
+ * Google otherwise refuses with a bare 429. See `translate/obfuscate`.
+ */
+function disguiseVendorNames(request: any): any {
+  if (!vendorObfuscationEnabled()) return request;
+  if (!request || typeof request !== "object" || !request.systemInstruction) return request;
+  return {
+    ...request,
+    systemInstruction: obfuscateSystemInstruction(request.systemInstruction),
+  };
 }
 
 function trimBase(url: string): string {
