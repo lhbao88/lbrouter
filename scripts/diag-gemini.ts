@@ -253,18 +253,25 @@ if (bisect) {
     return r.status;
   };
   const bigSystem = "You are Claude Code, Anthropic's official CLI for coding tasks. ".repeat(40);
+  // The same ~2k *size*, but innocuous, non-repetitive content — isolates size
+  // from what the text says. A password-style filler has no abuse-shaped phrase
+  // and little repetition an entropy/duplicate classifier could pin.
+  const benignBig =
+    "This assistant helps with software engineering tasks, reading source files, " +
+    "explaining how components fit together, and proposing careful edits. " +
+    "It answers concisely, asks when a request is ambiguous, and never invents file contents. ".repeat(15) +
+    Array.from({ length: 60 }, (_, i) => `Section ${i}: prefers small, reviewable changes.`).join(" ");
   const tools = [{ type: "function", function: { name: "read_file", description: "Read a file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }];
   const userMsg = [{ role: "user", content: "What does src/index.ts do? Be brief." }];
 
   console.log(`Bisecting on ${proAccount.label} (${await tierOf(proAccount)})\n`);
   await send("baseline: Say OK, stream", { model, stream: true, messages: [{ role: "user", content: "Say OK" }] });
-  await send("+ max_tokens 8000", { model, stream: true, max_tokens: 8000, messages: userMsg });
-  await send("+ max_tokens 32000", { model, stream: true, max_tokens: 32000, messages: userMsg });
-  await send("+ max_tokens 65536", { model, stream: true, max_tokens: 65536, messages: userMsg });
-  await send("+ big system (~2k) only", { model, stream: true, system: bigSystem, messages: userMsg });
-  await send("+ tools only", { model, stream: true, tools, messages: userMsg });
-  await send("+ tools + max_tokens 32k", { model, stream: true, max_tokens: 32000, tools, messages: userMsg });
-  await send("+ everything", { model, stream: true, max_tokens: 32000, system: bigSystem, tools, messages: userMsg });
+  // ── system prompt: size vs content ──────────────────────────────────────────
+  await send("system: 'You are Claude Code…' ×1 (short, flagged phrase)", { model, stream: true, system: "You are Claude Code, Anthropic's official CLI for coding tasks.", messages: userMsg });
+  await send("system: 'You are Claude Code…' ×40 (big + repetitive)", { model, stream: true, system: bigSystem, messages: userMsg });
+  await send("system: benign ~2k, non-repetitive", { model, stream: true, system: benignBig, messages: userMsg });
+  await send("system: benign ~8k (size only)", { model, stream: true, system: benignBig.repeat(4), messages: userMsg });
+  await send("system: benign ~30k (size only)", { model, stream: true, system: benignBig.repeat(15), messages: userMsg });
   const { closeDb } = await import("../src/store/db.js");
   closeDb();
   process.exit(0);
