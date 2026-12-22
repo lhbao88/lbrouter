@@ -365,7 +365,13 @@ try {
    * the streak, and a scan keeps the off-flag so it does not silently return.
    */
   {
-    const { noteModelFailure, noteModelSuccess } = await import("../src/strategies/retire.js");
+    const { noteModelFailure, noteModelSuccess, isPerModelRefusal } = await import("../src/strategies/retire.js");
+    check("a generic 'Too many requests' 429 is not a per-model refusal", !isPerModelRefusal(429, "An error occurred in model serving, error message is: [Too many requests.]"));
+    check("a bare 'Resource has been exhausted' 429 is not a per-model refusal", !isPerModelRefusal(429, "Resource has been exhausted (e.g. check quota)"));
+    check("an insufficient-balance 429 is a per-model refusal", isPerModelRefusal(429, "insufficient balance"));
+    check("an exhausted-quota 429 is a per-model refusal", isPerModelRefusal(429, "exceeded your current quota"));
+    check("a 402 is a per-model refusal", isPerModelRefusal(402, "Payment Required"));
+    check("a 5xx is never a per-model refusal", !isPerModelRefusal(503, "No capacity available for model x"));
     const c = createConnection({
       provider: "groq", label: "model-fail", authType: "apikey", credentials: { apiKey: "k" },
       priority: 0, models: [{ id: "flaky-model", name: "F" }, { id: "other-model", name: "O" }],
@@ -373,9 +379,9 @@ try {
     made.push(c.id);
     const off = (id: string) => getConnectionById(c.id)?.models.find((m) => m.id === id);
 
-    const first = noteModelFailure(c.id, "flaky-model", 429, "Resource has been exhausted");
+    const first = noteModelFailure(c.id, "flaky-model", 429, "insufficient balance");
     check("one failure does not disable the model", first === false && off("flaky-model")?.enabled !== false, `enabled=${off("flaky-model")?.enabled}`);
-    const second = noteModelFailure(c.id, "flaky-model", 429, "Resource has been exhausted");
+    const second = noteModelFailure(c.id, "flaky-model", 429, "insufficient balance");
     check("a second consecutive failure disables it", second === true && off("flaky-model")?.enabled === false, `enabled=${off("flaky-model")?.enabled}`);
     check("the failure count is recorded for the dashboard", off("flaky-model")?.lastTest?.failures === 2, String(off("flaky-model")?.lastTest?.failures));
     check("the sibling model is untouched", off("other-model")?.enabled !== false);
@@ -387,10 +393,68 @@ try {
       priority: 0, models: [{ id: "streaky", name: "S" }],
     });
     made.push(c2.id);
-    noteModelFailure(c2.id, "streaky", 503, "No capacity available");
+    noteModelFailure(c2.id, "streaky", 429, "insufficient balance");
     noteModelSuccess(c2.id, "streaky");
-    const afterReset = noteModelFailure(c2.id, "streaky", 503, "No capacity available");
+    const afterReset = noteModelFailure(c2.id, "streaky", 429, "insufficient balance");
     check("a success resets the streak", afterReset === false && getConnectionById(c2.id)?.models[0].enabled !== false);
+
+    // A plain rate-limit 429 ("Too many requests") is a momentary throttle of a
+    // healthy model and must never accrue toward the auto-disable.
+    const c1b = createConnection({
+      provider: "groq", label: "model-ratelimit", authType: "apikey", credentials: { apiKey: "krl" },
+      priority: 0, models: [{ id: "busy-model", name: "B" }],
+    });
+    made.push(c1b.id);
+    const r1 = noteModelFailure(c1b.id, "busy-model", 429, "An error occurred in model serving, error message is: [Too many requests.]");
+    const r2 = noteModelFailure(c1b.id, "busy-model", 429, "An error occurred in model serving, error message is: [Too many requests.]");
+    const r3 = noteModelFailure(c1b.id, "busy-model", 429, "Resource has been exhausted (e.g. check quota)");
+    check(
+      "plain rate-limit 429s never disable a model",
+      r1 === false && r2 === false && r3 === false &&
+        getConnectionById(c1b.id)?.models[0].enabled !== false,
+      `r1=${r1} r2=${r2} r3=${r3} enabled=${getConnectionById(c1b.id)?.models[0].enabled}`
+    );
+
+    /**
+     * A transient connection / upstream error is not evidence about the model.
+     * A 5xx, timeout or network error can hit a healthy model and must never
+     * count toward the auto-disable.
+     */
+    const c3 = createConnection({
+      provider: "groq", label: "model-transient", authType: "apikey", credentials: { apiKey: "k3" },
+      priority: 0, models: [{ id: "healthy-model", name: "H" }],
+    });
+    made.push(c3.id);
+    const s1 = noteModelFailure(c3.id, "healthy-model", 502, "Bad Gateway");
+    const s2 = noteModelFailure(c3.id, "healthy-model", 503, "Service Unavailable");
+    const s3 = noteModelFailure(c3.id, "healthy-model", 503, "No capacity available");
+    const s4 = noteModelFailure(c3.id, "healthy-model", 0, "fetch failed");
+    check(
+      "transient upstream/network errors never disable a model",
+      s1 === false && s2 === false && s3 === false && s4 === false &&
+        getConnectionById(c3.id)?.models[0].enabled !== false,
+      `s1=${s1} s2=${s2} s3=${s3} s4=${s4} enabled=${getConnectionById(c3.id)?.models[0].enabled}`
+    );
+
+    /**
+     * A stale streak from a past incident must not make the next lone 429 look
+     * like the second failure in a row.
+     */
+    const c4 = createConnection({
+      provider: "groq", label: "model-stale", authType: "apikey", credentials: { apiKey: "k4" },
+      priority: 0, models: [{
+        id: "old-blip", name: "O",
+        lastTest: { ok: false, at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), failures: 1, status: 429, error: "old" },
+      }],
+    });
+    made.push(c4.id);
+    const afterStale = noteModelFailure(c4.id, "old-blip", 429, "Too Many Requests");
+    check(
+      "a streak older than the window starts over",
+      afterStale === false && getConnectionById(c4.id)?.models[0].enabled !== false &&
+        getConnectionById(c4.id)?.models[0].lastTest?.failures === 1,
+      `disabled=${afterStale} failures=${getConnectionById(c4.id)?.models[0].lastTest?.failures}`
+    );
   }
 } finally {
   for (const name of ["rr", "rr2", "wt", "fu", "ch"]) {
